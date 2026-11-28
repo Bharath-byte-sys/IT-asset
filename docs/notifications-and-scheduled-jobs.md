@@ -24,7 +24,7 @@ Notification content is immutable. The only permitted update is the one-way `rea
 | Explicitly unpaid invoice exceeds configured period | `payment_pending` | Active permanent Admins and responsible IT Manager | invoice |
 | Allocation or reservation commits | `license_allocated` | Operator and responsible IT Manager | allocation |
 | Revocation/reassignment commits | `license_revoked` | Operator and responsible IT Manager | allocation |
-| Employee exit flags open assignments | `employee_exit_licenses` | Active permanent Admins and all IT Managers | employee + exit date |
+| Employee exit flags open assignments | `employee_exit_licenses` | Active permanent Admins and IT Managers with `licenses.view` | employee + exit date |
 | Weekly active-pool unused capacity strictly exceeds the configured percentage | `unused_capacity` | Active permanent Admins and the responsible IT Manager | pool + scheduled week + threshold |
 | Approval action commits | `approval_requested`, `approved`, `rejected`, `returned`, `withdrawn` | Existing approval recipients | approval history row |
 

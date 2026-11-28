@@ -33,6 +33,9 @@ async function fixture(db) {
     const [id] = await db('roles').insert({ code, name: code });
     roles[code] = id;
   }
+  const [licenseRead] = await db('permissions').insert({ code: 'licenses.view' });
+  await db('role_permissions').insert({ role_id: roles.admin, permission_id: licenseRead });
+
   async function employee(tag) {
     const [id] = await db('employees').insert({ employee_code: 'NOTICE-' + tag,
       full_name: 'Notification ' + tag, work_email: tag.toLowerCase() + '@example.invalid' });
@@ -198,7 +201,9 @@ test('isolated MySQL verifies centralized notifications, scheduled recovery, lif
 
     assert.ok(await db('notification_logs').where('notification_type', 'license_allocated').first('id'));
     assert.ok(await db('notification_logs').where('notification_type', 'license_revoked').first('id'));
-    assert.ok(await db('notification_logs').where('notification_type', 'employee_exit_licenses').first('id'));
+    const exitRecipients = await db('notification_logs').where('notification_type', 'employee_exit_licenses')
+      .pluck('recipient_user_id');
+    assert.deepEqual(exitRecipients, [fx.admin.id]);
     const audits = await db('audit_logs').whereIn('action', [
       'license_allocated', 'license_revoked', 'license_reassigned', 'employee_exited',
       'employee_exit_licenses_revoked', 'notification_settings_updated',

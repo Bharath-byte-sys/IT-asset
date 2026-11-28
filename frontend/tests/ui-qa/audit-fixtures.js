@@ -160,7 +160,8 @@ export async function useSyntheticApi(page, baseURL = 'http://127.0.0.1:5176') {
             return respond(200, path === '/licenses/pools'
                 ? { types: [], pools: [], pagination: { page: 1, pageSize: 15, total: 0, totalPages: 1 },
                     actions: { create: false, createType: false, revise: false } }
-                : { items: [], total: 0, page: 1, pageSize: 15, actions: { revoke: false } });
+                : { items: [], total: 0, page: 1, pageSize: 15, actions: { revoke: false },
+                    summary: { employeesAwaitingDeallocation: 0, outstandingLicenses: 0, assignedLicenses: 0, pendingReservations: 0 } });
         }
         if (path === '/licenses/allocations' && method === 'GET') {
             if (!['admin', 'it_manager'].includes(state.role) || state.changeRequired)

@@ -34,11 +34,16 @@ function fixture({ url, role = 'admin', canWrite = true, failBatch = false }) {
         if (['/org/buh', '/org/divisions', '/org/departments'].includes(request)) return { data: { items: [] } };
         if (request === '/employees') return { data: employeeDirectoryFixture([employee], { markExited: canWrite }, params) };
         if (request === '/licenses/exit-queue') {
+            const outstanding = queue.flatMap(item => item.allocations);
+            const pendingReservations = outstanding.filter(row => row.status === 'pending').length;
+            const summary = { employeesAwaitingDeallocation: queue.length, outstandingLicenses: outstanding.length,
+                assignedLicenses: outstanding.length - pendingReservations, pendingReservations };
             const items = queue.map(item => {
                 const allocations = item.allocations.filter(row => !params.status || row.status === params.status);
                 return { ...item, allocations, outstandingCount: allocations.length };
             }).filter(item => item.outstandingCount);
-            return { data: { items, total: items.length, page: params.page, pageSize: params.pageSize, actions: { revoke: canWrite } } };
+            return { data: { items, total: items.length, page: params.page, pageSize: params.pageSize,
+                summary, actions: { revoke: canWrite } } };
         }
         if (request === '/licenses/allocations/55') return { data: { item: allocation } };
         throw new Error('Unexpected fixture GET ' + request);

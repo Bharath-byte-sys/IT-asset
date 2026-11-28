@@ -46,7 +46,7 @@ function readAllocationChange(body, actorUserId, action) {
     throw invalidAllocation('Send the allocation fields for this action.');
   }
   const input = {
-    reason: readAllocationText(body.reason ?? (action === 'revokeAll' ? 'Employee exit' : undefined), 'a reason', 400),
+    reason: readAllocationText(body.reason, 'a reason', 400),
     actorUserId: readId(actorUserId, 'operator'),
   };
   if (action === 'revoke' || action === 'revokeAll') {

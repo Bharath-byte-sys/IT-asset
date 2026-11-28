@@ -81,6 +81,12 @@ test('Exit Queue filters nested allocations and retains the full Revoke All coun
   let filter;
   compiler.client.runner = query => ({ async run() {
     const { sql, bindings } = query.toSQL();
+    if (sql.includes('as ' + quoted('employeesAwaitingDeallocation'))) {
+      assert.match(sql, /count\(distinct `a`\.`employee_id`\)/iu);
+      assert.match(sql, /\x60e\x60\.\x60exit_date\x60 is not null/u);
+      assert.deepEqual(bindings, [true, 'pending', 'allocated', 1]);
+      return { employeesAwaitingDeallocation: '1', outstandingLicenses: '2', assignedLicenses: '1', pendingReservations: '1' };
+    }
     if (sql.includes('from ' + quoted('employees') + ' as ' + quoted('e'))) {
       assert.ok(sql.includes(quoted('flagged') + '.' + quoted('status') + (filter ? ' = ?' : ' in (?, ?)')));
       if (filter) assert.ok(bindings.includes(filter));
@@ -107,6 +113,7 @@ test('Exit Queue filters nested allocations and retains the full Revoke All coun
     assert.deepEqual(result, {
       items: [{ employeeId: 88, totalOutstandingCount: 2, outstandingCount: expected.length, allocations: expected }],
       total: 1, page: 1, pageSize: 15,
+      summary: { employeesAwaitingDeallocation: 1, outstandingLicenses: 2, assignedLicenses: 1, pendingReservations: 1 },
     });
   }
 });
@@ -186,7 +193,9 @@ test('explicit employee exit flags open rows and bulk revocation rolls back on a
   } });
 
   const exit = createLicenseExitService(() => db);
-  const reclaim = { revocationDate: today };
+  const reclaim = { revocationDate: today, reason: 'Employee exit' };
+  await assert.rejects(() => exit.revokeAll('88', { revocationDate: today }, '9'), { status: 400 });
+  await assert.rejects(() => exit.revokeAll('88', { ...reclaim, reason: ' ' }, '9'), { status: 400 });
   await assert.rejects(() => exit.revokeAll('88', reclaim, '9'), { status: 409, code: 'LICENSE_EMPLOYEE_EXIT_REQUIRED' });
   await assert.rejects(() => exit.markExited('88', { exitDate: '2026-11-27', remarks: 'Fixture exit' }, '9'), { status: 400 });
   const result = await exit.markExited('88', { exitDate: today, remarks: 'Fixture exit' }, '9');

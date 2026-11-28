@@ -123,7 +123,8 @@ async function fixture(t, poolId) {
   };
   const exit = {
     async list(query) {
-      return { items: [], total: 0, page: Number(query.page ?? 1), pageSize: 15 };
+      return { items: [], total: 0, page: Number(query.page ?? 1), pageSize: 15,
+        summary: { employeesAwaitingDeallocation: 0, outstandingLicenses: 0, assignedLicenses: 0, pendingReservations: 0 } };
     },
     async markExited(id, body, actorId) {
       controls.changes.push({ action: 'markExited', id, body, actorId });
@@ -407,7 +408,9 @@ test('Exit Queue honors license roles, only Admin records employee exits, and re
   for (const [role, revoke] of [['admin', false], ['it_manager', true]]) {
     const page = await request(queue + '?page=2', role);
     assert.equal(page.status, 200);
-    assert.deepEqual(await page.json(), { items: [], total: 0, page: 2, pageSize: 15, actions: { revoke } });
+    assert.deepEqual(await page.json(), { items: [], total: 0, page: 2, pageSize: 15,
+      summary: { employeesAwaitingDeallocation: 0, outstandingLicenses: 0, assignedLicenses: 0, pendingReservations: 0 },
+      actions: { revoke } });
   }
   const directory = await request('/employees', 'admin');
   const employeeList = await directory.json();

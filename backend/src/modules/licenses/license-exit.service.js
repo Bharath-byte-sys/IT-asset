@@ -48,10 +48,24 @@ function queueEmployees(db, { q, status }, hideEmployeeCode) {
   return employees;
 }
 
+async function readQueueSummary(db) {
+  const totals = await outstanding(db('license_allocations as a'), 'a')
+    .innerJoin('employees as e', 'e.id', 'a.employee_id').whereNotNull('e.exit_date')
+    .countDistinct('a.employee_id as employeesAwaitingDeallocation')
+    .count('a.id as outstandingLicenses')
+    .select(
+      db.raw("COUNT(CASE WHEN a.status = 'allocated' THEN 1 END) AS assignedLicenses"),
+      db.raw("COUNT(CASE WHEN a.status = 'pending' THEN 1 END) AS pendingReservations"),
+    ).first();
+  return Object.fromEntries(Object.entries(totals).map(([key, value]) => [key, Number(value)]));
+}
+
 async function readExitQueue(db, filters, hideEmployeeCode) {
   const employees = queueEmployees(db, filters, hideEmployeeCode);
-  const { total: count } = await employees.clone().count('e.id as total').first();
-  const total = Number(count);
+  const summary = await readQueueSummary(db);
+  const total = filters.q || filters.status !== undefined
+    ? Number((await employees.clone().count('e.id as total').first()).total)
+    : summary.employeesAwaitingDeallocation;
   const { pageSize } = filters;
   const page = Math.min(filters.page, Math.max(1, Math.ceil(total / pageSize)));
   // Revoke All always acts on every open assignment, regardless of the list filter.
@@ -72,7 +86,7 @@ async function readExitQueue(db, filters, hideEmployeeCode) {
     .leftJoin('employees as code_owner', 'code_owner.employee_code', 'org_buh.buh_code')
     .select(fields).orderBy('e.exit_date', 'desc').orderBy('e.id', 'desc')
     .limit(pageSize).offset((page - 1) * pageSize);
-  if (!rows.length) return { items: [], total, page, pageSize };
+  if (!rows.length) return { items: [], total, page, pageSize, summary };
 
   const allocations = await outstanding(linkedAllocations(db), 'a', filters.status)
     .whereIn('a.employee_id', rows.map(row => row.employeeId))
@@ -89,7 +103,7 @@ async function readExitQueue(db, filters, hideEmployeeCode) {
       return { ...row, totalOutstandingCount: Number(row.totalOutstandingCount),
         outstandingCount: items.length, allocations: items };
     }),
-    total, page, pageSize,
+    total, page, pageSize, summary,
   };
 }
 
@@ -137,7 +151,9 @@ async function markExit(db, employeeId, { exitDate, remarks, actorUserId }, audi
   const flaggedAllocations = await db('license_allocations')
     .where({ employee_id: employeeId }).whereIn('status', openStatuses).update({ pending_deallocation: true });
   if (flaggedAllocations > 0 && db.client?.config?.connection != null) {
-    const recipientIds = await eligibleRecipientIds(db, { includeAdmins: true, includeManagers: true });
+    const recipientIds = await eligibleRecipientIds(db, {
+      includeAdmins: true, includeManagers: true, permission: 'licenses.view',
+    });
     await writeNotifications(db, {
       recipientIds, type: 'employee_exit_licenses', title: 'Employee exit has outstanding licenses',
       message: 'An employee exit has outstanding licenses requiring review in the License Exit Queue.',

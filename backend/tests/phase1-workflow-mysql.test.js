@@ -43,7 +43,7 @@ const fixturePassword = 'Phase one fixture use only!';
 const origin = 'http://localhost:5173';
 const roles = {
   admin: ['settings.manage', 'requests.monitor', 'dashboard.admin.view', 'licenses.view', 'licenses.allocate', 'licenses.revoke'],
-  it_manager: ['requests.submit', 'subscriptions.view', 'subscriptions.update'],
+  it_manager: ['requests.submit', 'subscriptions.view', 'subscriptions.update', 'licenses.view'],
   business_user: ['organization.finance.view'],
 };
 
@@ -69,12 +69,16 @@ async function seedIdentities(db) {
   const employees = await db('employees').insert({ employee_code: 'PHASE1-ADMIN', full_name: 'Fixture Admin',
     work_email: 'phase1-admin@example.invalid' });
   const principal = {};
+  const permissions = new Map();
   const passwordHash = await hashPassword(fixturePassword);
   for (const [code, grants] of Object.entries(roles)) {
     const [roleId] = await db('roles').insert({ code, name: code });
     for (const grant of grants) {
-      const [permissionId] = await db('permissions').insert({ code: grant });
-      await db('role_permissions').insert({ role_id: roleId, permission_id: permissionId });
+      if (!permissions.has(grant)) {
+        const [permissionId] = await db('permissions').insert({ code: grant });
+        permissions.set(grant, permissionId);
+      }
+      await db('role_permissions').insert({ role_id: roleId, permission_id: permissions.get(grant) });
     }
     const [employeeId] = code === 'admin' ? employees : await db('employees').insert({
       employee_code: 'PHASE1-' + code, full_name: 'Fixture ' + code, work_email: 'phase1-' + code + '@example.invalid',
@@ -304,32 +308,104 @@ async function verifyWorkflow(db, fixture) {
 
   const secondAssignment = await allocations.allocate({ poolId: secondary.pool.id, employeeId: workers.Replacement,
     effectiveDate: renewalDay, reason: 'Fixture second assignment before exit' }, manager.id);
-  const futureAssignment = await allocations.allocate({ poolId: additionalPool.id, employeeId: workers.Replacement,
-    effectiveDate: '2027-01-28', reason: 'Fixture future reservation before exit' }, manager.id);
-  const exitAllocationIds = [replacement.id, secondAssignment.id, futureAssignment.id];
+  const thirdAssignment = await allocations.allocate({ poolId: additionalPool.id, employeeId: workers.Replacement,
+    effectiveDate: renewalDay, reason: 'Fixture third assignment before exit' }, manager.id);
+  const exitAllocationIds = [replacement.id, secondAssignment.id, thirdAssignment.id];
   const exitRows = () => db('license_allocations').where('employee_id', workers.Replacement).whereIn('id', exitAllocationIds)
     .select('status', 'pending_deallocation').orderBy('id');
-  assert.deepEqual((await exitRows()).map(row => row.status), ['allocated', 'allocated', 'pending']);
+  const availability = async () => new Map((await report('license-utilization', { vendorId: String(vendor.id) }))
+    .rows.map(row => [row.poolId, row.unusedSeats]));
+  const poolIds = [main.pool.id, secondary.pool.id, additionalPool.id];
+  const beforeExit = await availability();
+  assert.deepEqual(poolIds.map(id => beforeExit.get(id)), [28, 0, 1]);
+  assert.deepEqual((await exitRows()).map(row => row.status), ['allocated', 'allocated', 'allocated']);
   const exits = createLicenseExitService(database);
+  const queueSummary = (assignedLicenses, pendingReservations = 0) => ({
+    employeesAwaitingDeallocation: Number(assignedLicenses + pendingReservations > 0),
+    outstandingLicenses: assignedLicenses + pendingReservations, assignedLicenses, pendingReservations,
+  });
+  assert.deepEqual((await exits.list({})).summary, queueSummary(0));
+  const employee = () => organization.getEmployee(workers.Replacement, { includeAllocations: true });
+  const { organizationHistory } = await employee();
   assert.equal((await exits.markExited(workers.Replacement, { exitDate: renewalDay,
     remarks: 'Fixture exit' }, admin.id)).flaggedAllocations, 3);
-  assert.deepEqual((await exitRows()).map(row => Boolean(row.pending_deallocation)), [true, true, true]);
+  const exitedEmployee = await employee();
+  assert.equal(exitedEmployee.exitDate, renewalDay);
+  assert.equal(exitedEmployee.exitRemarks, 'Fixture exit');
+  assert.deepEqual(await availability(), beforeExit);
+  const queueWithThree = await exits.list({ q: 'PHASE1-Replacement', status: 'allocated' });
+  assert.deepEqual(queueWithThree.summary, queueSummary(3));
+  assert.equal(queueWithThree.total, 1);
+  const [queueEntry] = queueWithThree.items;
+  assert.equal(queueEntry.employeeId, workers.Replacement);
+  assert.equal(queueEntry.outstandingCount, 3);
+  assert.equal(queueEntry.totalOutstandingCount, 3);
+  assert.deepEqual(queueEntry.allocations.map(item => item.id).sort((left, right) => left - right), exitAllocationIds);
+  assert.deepEqual((await exitRows()).map(row => [row.status, Boolean(row.pending_deallocation)]),
+    [['allocated', true], ['allocated', true], ['allocated', true]]);
+  await assert.rejects(allocations.allocate({ poolId: additionalPool.id, employeeId: workers.Replacement,
+    effectiveDate: renewalDay, reason: 'Fixture allocation to exited employee' }, manager.id),
+  { code: 'LICENSE_ALLOCATION_INELIGIBLE' });
   const notices = await db('notification_logs').where({ notification_type: 'employee_exit_licenses',
     source_module: 'employees', source_record_id: workers.Replacement }).select('recipient_user_id',
     db.raw("JSON_UNQUOTE(JSON_EXTRACT(payload, '$.outstandingCount')) AS outstandingCount")).orderBy('recipient_user_id');
   assert.deepEqual(notices.map(row => [row.recipient_user_id, Number(row.outstandingCount)]), [[admin.id, 3], [manager.id, 3]]);
 
-  const availability = async () => new Map((await report('license-utilization', { vendorId: String(vendor.id) }))
-    .rows.map(row => [row.poolId, row.unusedSeats]));
-  const beforeExit = await availability();
-  assert.equal((await exits.revokeAll(workers.Replacement, { revocationDate: renewalDay,
-    reason: 'Fixture reclaim after exit' }, admin.id)).reclaimedCount, 3);
+  const revoke = { revocationDate: renewalDay, reason: 'Fixture reclaim after exit' };
+  assert.equal((await allocations.revoke(String(replacement.id), revoke, manager.id)).status, 'revoked');
+  const afterSingle = await availability();
+  assert.deepEqual(poolIds.map(id => afterSingle.get(id)), [29, 0, 1]);
+  const remaining = await exits.list({});
+  assert.deepEqual(remaining.summary, queueSummary(2));
+  assert.equal(remaining.items[0].outstandingCount, 2);
+  await assert.rejects(allocations.revoke(String(replacement.id), revoke, manager.id), { code: 'LICENSE_ALLOCATION_CLOSED' });
+  assert.deepEqual(await availability(), afterSingle);
+
+  assert.deepEqual(await exits.revokeAll(workers.Replacement, revoke, admin.id), { reclaimedCount: 2 });
+  assert.deepEqual(await exits.revokeAll(workers.Replacement, revoke, admin.id), { reclaimedCount: 0 });
   assert.deepEqual((await exitRows()).map(row => row.status), ['revoked', 'revoked', 'revoked']);
   const afterExit = await availability();
-  for (const poolId of [main.pool.id, secondary.pool.id, additionalPool.id]) {
-    assert.equal(afterExit.get(poolId), beforeExit.get(poolId) + 1);
+  assert.deepEqual(poolIds.map(id => afterExit.get(id)), [29, 1, 2]);
+  const emptyQueue = await exits.list({});
+  assert.deepEqual(emptyQueue.items, []);
+  assert.deepEqual(emptyQueue.summary, queueSummary(0));
+  const exited = await employee();
+  assert.deepEqual(exited.organizationHistory, organizationHistory);
+  assert.deepEqual(exited.allocations.active, []);
+  for (const allocationId of exitAllocationIds) {
+    assert.ok(exited.allocations.history.some(row => row.id === allocationId && row.status === 'revoked'));
+    const history = (await allocations.get(String(allocationId))).history;
+    const revocations = history.filter(event => event.eventType === 'revoked');
+    const actor = allocationId === replacement.id ? manager : admin;
+    assert.equal(revocations.length, 1);
+    assert.equal(revocations[0].actorUserId, actor.id);
+    assert.equal(revocations[0].remarks, revoke.reason);
   }
-  assert.ok(await db('audit_logs').where({ action: 'employee_exit_licenses_revoked', record_id: workers.Replacement }).first('id'));
+  for (const [action, record_id, actor_user_id] of [
+    ['employee_exited', workers.Replacement, admin.id],
+    ['license_revoked', replacement.id, manager.id],
+    ['employee_exit_licenses_revoked', workers.Replacement, admin.id],
+  ]) {
+    assert.equal((await db('audit_logs').where({ action, record_id, actor_user_id }).select('id')).length, 1);
+  }
+  const revocationRecipients = id => db('notification_logs').where({
+    notification_type: 'license_revoked', source_module: 'license_allocations', source_record_id: id,
+  }).orderBy('recipient_user_id').pluck('recipient_user_id');
+  assert.deepEqual(await revocationRecipients(replacement.id), [manager.id]);
+  assert.deepEqual(await revocationRecipients(secondAssignment.id), [admin.id, manager.id]);
+
+  const pending = await allocations.allocate({ poolId: additionalPool.id, employeeId: workers.Source,
+    effectiveDate: '2027-01-28', reason: 'Fixture future reservation before exit' }, manager.id);
+  assert.equal((await exits.markExited(workers.Source, { exitDate: renewalDay,
+    remarks: 'Fixture exit with pending license' }, admin.id)).flaggedAllocations, 1);
+  const pendingQueue = await exits.list({ status: 'pending' });
+  assert.deepEqual(pendingQueue.summary, queueSummary(0, 1));
+  assert.equal(pendingQueue.items[0].allocations[0].id, pending.id);
+  const assignedQueue = await exits.list({ status: 'allocated' });
+  assert.deepEqual(assignedQueue.items, []);
+  assert.deepEqual(assignedQueue.summary, queueSummary(0, 1));
+  assert.deepEqual(await exits.revokeAll(workers.Source, revoke, admin.id), { reclaimedCount: 1 });
+  assert.deepEqual(await availability(), afterExit);
   assert.ok(await db('audit_logs').where({ action: 'subscription_renewed', record_id: renewed.item.renewalId }).first('id'));
   const eligibilityCheck = { poolId: secondary.pool.id, employeeId: southEmployee, effectiveDate: renewalDay,
     reason: 'Fixture subscription eligibility check' };

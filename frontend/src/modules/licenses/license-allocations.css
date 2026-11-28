@@ -160,10 +160,16 @@
 }
 .license-action-notice .admin-records-save-status { margin: 0; }
 
+.admin-overview__metrics.license-exit-summary {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr));
+  margin-block-end: 1rem;
+}
+
 .admin-data-table.license-exit-table { min-width: 62rem; }
 .license-exit-assignments { display: grid; gap: 12px; margin: 0; padding: 0; width: 100%; list-style: none; }
 .license-exit-assignments li { border: 1px solid var(--ui-border); border-radius: var(--ui-radius-sm); padding: 10px; }
 .license-exit-assignments .admin-records-actions { margin-top: 8px; }
+.license-exit-assignments dd { overflow-wrap: anywhere; }
 .license-action-selection { overflow-wrap: anywhere; }
 .license-reclamation-label { display: block; margin-top: 4px; color: var(--ui-muted); }
 .license-action-issues { margin: 0; padding-inline-start: 1rem; color: var(--ui-muted); }

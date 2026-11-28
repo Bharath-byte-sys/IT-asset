@@ -29,8 +29,14 @@ function activeStaff(db) {
   return activeNotificationUsers(db).whereIn('role.code', ['admin', 'it_manager']);
 }
 
-async function eligibleRecipientIds(db, { includeAdmins = false, includeManagers = false, userIds = [], employeeIds = [] } = {}) {
+async function eligibleRecipientIds(db, {
+  includeAdmins = false, includeManagers = false, userIds = [], employeeIds = [], permission,
+} = {}) {
   const query = activeStaff(db).distinct('u.id');
+  if (permission) {
+    query.whereExists(db('role_permissions as grant').join('permissions as p', 'p.id', 'grant.permission_id')
+      .whereColumn('grant.role_id', 'u.role_id').where('p.code', permission).select('p.id'));
+  }
   query.where(group => {
     let clauses = 0;
     if (includeAdmins) { group.orWhere('role.code', 'admin'); clauses++; }

@@ -40,7 +40,9 @@ async function mutate(path, payload) {
 async function listExitQueue(signal, query) {
     const params = Object.fromEntries(Object.entries(query).filter(([, value]) => value !== ''));
     const { data } = await apiClient.get(exitQueuePath, { signal, params });
-    if (!Array.isArray(data?.items) || ![data.total, data.page, data.pageSize].every(isCount) ||
+    const summary = data?.summary;
+    if (!Array.isArray(data?.items) || ![data.total, data.page, data.pageSize, summary?.employeesAwaitingDeallocation,
+        summary?.outstandingLicenses, summary?.assignedLicenses, summary?.pendingReservations].every(isCount) ||
         !data.page || !data.pageSize) {
         throw new Error('The API did not return a valid Exit Queue.');
     }

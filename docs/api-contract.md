@@ -177,8 +177,8 @@ allowed Origin, and CSRF token. Business Users receive HTTP 403.
 | `POST /licenses/allocations/:id/revoke` | Close an open assignment with `revocationDate` and `reason`. |
 | `POST /licenses/allocations/:id/reassign` | Replace the current assignment in its same seat with `employeeId`, `effectiveDate`, `reason`, and optional `notes`. |
 | `POST /employees/:id/exit` | Admin with `users.manage` records `exitDate` and `remarks`. Outstanding assignments are flagged. |
-| `GET /licenses/exit-queue` | Shows employees with an explicit recorded exit and flagged open assignments. Supports `q`, `status`, `page`, and `pageSize`. |
-| `POST /licenses/exit-queue/:employeeId/revoke-all` | Reclaims all remaining flagged seats atomically with `revocationDate` and optional `reason`. A repeat returns zero reclaimed seats when the batch is already closed. |
+| `GET /licenses/exit-queue` | Shows employees with an explicit recorded exit and flagged open assignments. Supports `q`, `status`, `page`, and `pageSize`. The `summary` includes `employeesAwaitingDeallocation`, `outstandingLicenses`, `assignedLicenses`, and `pendingReservations` across the full active queue. |
+| `POST /licenses/exit-queue/:employeeId/revoke-all` | Reclaims all remaining flagged seats atomically with `revocationDate` and `reason`. A repeat returns zero reclaimed seats when the batch is already closed. |
 
 Future-effective allocations reserve seats as Pending. The server checks for
 due activation and expiry every 30 seconds. Expiry includes the selected UTC
