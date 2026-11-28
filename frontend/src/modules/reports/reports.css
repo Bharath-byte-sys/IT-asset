@@ -1,0 +1,63 @@
+.report-subgrid {
+  margin-block-start: 14px;
+}
+
+.report-period-note,
+.report-year-note,
+.report-context-note {
+  color: var(--ui-muted);
+  font-size: .875rem;
+}
+
+.report-period-note,
+.report-filter-actions {
+  margin: 14px var(--tool-padding-inline) 0;
+}
+
+.report-context-note {
+  margin: 0 var(--tool-padding-inline) 16px;
+}
+
+.report-year-note {
+  align-self: end;
+  margin: 0 0 8px;
+}
+
+.report-summary {
+  display: grid;
+  gap: .75rem;
+  margin: 0 var(--tool-padding-inline) 16px;
+}
+
+.report-summary-group {
+  padding: .75rem;
+  border: 1px solid var(--ui-border);
+  border-radius: var(--ui-radius-sm);
+  background: var(--ui-subtle, var(--ui-surface));
+}
+
+.report-summary p { margin: 0; color: var(--ui-muted); }
+
+.report-summary h3 {
+  margin: 0 0 .5rem;
+  font-size: .9375rem;
+}
+
+.report-summary-grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
+}
+
+.report-organization-text {
+  display: block;
+  min-width: 18rem;
+  max-width: 28rem;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
+.report-table td[data-format="integer"],
+.report-table td[data-format="money"],
+.report-table td[data-format="percent"] {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}

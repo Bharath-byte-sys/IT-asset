@@ -1,0 +1,152 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const test = require('node:test');
+const { calendarMonth } = require('../src/modules/finance/cost-calculation.service.js');
+const { calculateCostAllocationPreview } = require('../src/modules/finance/cost-allocation-preview.service.js');
+const { buildDailySeatUsage } = require('../src/modules/finance/cost-allocation-seat-history.js');
+
+const month = '2026-12';
+const starts = month + '-01';
+const ends = month + '-31';
+const organization = (departmentId, departmentName) => ({
+  departmentId, departmentName, divisionId: departmentId + 10, divisionName: 'Division ' + departmentId,
+  buhId: departmentId + 20, buhName: 'BUH ' + departmentId,
+});
+const engineering = organization(1, 'Engineering');
+const it = organization(2, 'IT');
+const operations = organization(3, 'Operations');
+const organizations = new Map([engineering, it, operations].map(item => [item.departmentId, item]));
+const subscription = { id: 1, owningDepartmentId: 1, costCenterId: 9 };
+const period = { id: 1, currency: 'INR', quantity: 100, billingCycle: 'monthly', pricingModel: 'per_seat',
+  monthlyEquivalent: '10000.00', effectiveFrom: starts };
+const allDays = calendarMonth(month);
+const book = (method, options = {}) => ({ id: 1, method, effectiveFrom: starts, effectiveTo: null, targets: [], ...options });
+const targets = [{ departmentId: 1 }, { departmentId: 2 }, { departmentId: 3 }];
+const rows = (items, pending = 0, unknown = 0) => ({ allocated: items.map(([org, count]) => ({ organization: org, count })), pending, unknown });
+const usageByDay = (make, window = allDays) => new Map(Array.from({ length: window.calendarDays }, (_, offset) =>
+  [window.first + offset, typeof make === 'function' ? make(offset) : make]));
+
+function preview(method, options = {}) {
+  return calculateCostAllocationPreview({
+    subscription, month, periods: [period], rules: [book(method)], organizations, asOf: '2027-01-01', ...options,
+  });
+}
+
+function allocated(result) {
+  return result.lines.filter(line => line.bucket === 'allocated').map(line => [line.departmentName, line.amount]);
+}
+
+test('dedicated attribution assigns the complete recognized cost and retains only the owning Cost Center', () => {
+  const detail = preview('dedicated');
+  assert.deepEqual(allocated(detail), [['Engineering', '10000.00']]);
+  assert.equal(detail.lines[0].costCenterId, 9);
+  assert.equal(detail.lines[0].buhId, 21);
+  assert.equal(detail.lines[0].divisionId, 11);
+  assert.equal(detail.totals[0].reconciled, true);
+  assert.deepEqual(detail.issues, []);
+});
+
+test('shared per-seat allocates using purchased seats and keeps unused and pending costs separate', () => {
+  const verified = rows([[engineering, 40], [it, 25], [operations, 20]]);
+  const detail = preview('seat_based', { usageByDay: usageByDay(verified) });
+  assert.deepEqual(allocated(detail), [['Engineering', '4000.00'], ['IT', '2500.00'], ['Operations', '2000.00']]);
+  assert.deepEqual(detail.totals, [{
+    currency: 'INR', recognizedAmount: '10000.00', allocatedAmount: '8500.00', unusedAmount: '1500.00',
+    pendingAmount: '0.00', unattributedAmount: '0.00', reconciled: true,
+  }]);
+  const pending = preview('seat_based', { usageByDay: usageByDay({ ...verified, pending: 5 }) });
+  assert.equal(pending.totals[0].pendingAmount, '500.00');
+  assert.equal(pending.totals[0].unusedAmount, '1000.00');
+  assert.ok(pending.lines.filter(line => line.bucket === 'pending').every(line => !line.departmentId));
+});
+
+test('fixed equal, percentage and license-based methods distribute according to their recorded weights', () => {
+  const fixed = { ...period, pricingModel: 'fixed' };
+  const equal = preview('equal', { periods: [fixed], rules: [book('equal', { targets })] });
+  assert.deepEqual(allocated(equal), [['Engineering', '3333.34'], ['IT', '3333.33'], ['Operations', '3333.33']]);
+  const percentage = preview('percentage', { periods: [fixed], rules: [book('percentage', { targets: [
+    { departmentId: 1, percentage: '55.5555' }, { departmentId: 2, percentage: '44.4445' },
+  ] })] });
+  assert.deepEqual(allocated(percentage), [['Engineering', '5555.55'], ['IT', '4444.45']]);
+  const license = preview('license_based', { periods: [fixed], rules: [book('license_based', { targets })],
+    usageByDay: usageByDay(rows([[engineering, 40], [it, 30]], 10)) });
+  assert.deepEqual(allocated(license), [['Engineering', '5000.00'], ['IT', '3750.00']]);
+  assert.equal(license.totals[0].pendingAmount, '1250.00');
+  assert.equal(license.totals[0].unusedAmount, '0.00');
+  assert.equal(license.totals[0].reconciled, true);
+});
+
+test('manual amounts reconcile exactly across financial periods with mid-month price changes', () => {
+  const fixed = { ...period, pricingModel: 'fixed', monthlyEquivalent: '3100.00' };
+  const rules = [book('manual', { effectiveTo: ends, targets: [
+    { departmentId: 1, amount: '3333.33' }, { departmentId: 2, amount: '1366.67' },
+  ] })];
+  const periods = [{ ...fixed, effectiveTo: '2026-12-15' },
+    { ...fixed, id: 2, effectiveFrom: '2026-12-16', monthlyEquivalent: '6200.00' }];
+  const manual = preview('manual', { periods, rules });
+  assert.deepEqual(manual.financialPeriodIds, [1, 2]);
+  assert.deepEqual(manual.lines.map(line => [line.financialPeriodId, line.departmentId, line.amount]), [
+    [1, 1, '1063.83'], [1, 2, '436.17'], [2, 1, '2269.50'], [2, 2, '930.50'],
+  ]);
+  assert.equal(manual.totals[0].recognizedAmount, '4700.00');
+  assert.equal(manual.totals[0].reconciled, true);
+  const mismatch = preview('manual', { periods, rules: [{ ...rules[0], targets: [{ departmentId: 1, amount: '4699.99' }] }] });
+  assert.equal(mismatch.totals[0].unattributedAmount, '4700.00');
+  assert.ok(mismatch.issues.some(issue => issue.code === 'MANUAL_ALLOCATION_MISMATCH'));
+});
+
+test('historic organization transfer and actual pending activation divide a partial service window', () => {
+  const activeMembership = (employeeId, org, from, to) => ({ employeeId, ...org, effectiveFrom: from, effectiveTo: to });
+  const daily = buildDailySeatUsage({
+    ...allDays,
+    allocations: [
+      { id: 1, poolId: 3, seatNumber: 1, employeeId: 1, allocatedDate: starts, effectiveDate: starts },
+      { id: 2, poolId: 3, seatNumber: 2, employeeId: 2, allocatedDate: '2026-12-10', effectiveDate: '2026-12-11' },
+    ],
+    events: [
+      { allocationId: 1, eventType: 'allocated', newStatus: 'allocated', occurredDate: starts },
+      { allocationId: 2, eventType: 'reserved', newStatus: 'pending', occurredDate: '2026-12-10' },
+      { allocationId: 2, eventType: 'activated', previousStatus: 'pending', newStatus: 'allocated', occurredDate: '2026-12-13' },
+    ],
+    memberships: [
+      activeMembership(1, engineering, starts, '2026-12-13'), activeMembership(1, operations, '2026-12-13', null),
+      activeMembership(2, it, starts, null),
+    ],
+  });
+  const result = preview('seat_based', { periods: [{ ...period, monthlyEquivalent: '6200.00', quantity: 2,
+    serviceStart: '2026-12-10', serviceEnd: '2026-12-15' }], usageByDay: daily });
+  assert.deepEqual(allocated(result), [['Engineering', '300.00'], ['IT', '300.00'], ['Operations', '300.00']]);
+  assert.deepEqual(result.totals, [{
+    currency: 'INR', recognizedAmount: '1200.00', allocatedAmount: '900.00', unusedAmount: '0.00',
+    pendingAmount: '300.00', unattributedAmount: '0.00', reconciled: true,
+  }]);
+});
+
+test('the preview preserves organization-history gaps and future seat days without attributing to current staff', () => {
+  const previousMonth = '2026-11';
+  const window = calendarMonth(previousMonth);
+  const result = preview('seat_based', {
+    month: previousMonth, asOf: '2026-11-27',
+    periods: [{ ...period, monthlyEquivalent: '3000.00', quantity: 1, effectiveFrom: '2026-11-26' }],
+    rules: [{ ...book('seat_based'), effectiveFrom: '2026-11-01' }],
+    usageByDay: usageByDay(rows([[engineering, 1]]), window),
+  });
+  assert.deepEqual(allocated(result), [['Engineering', '100.00']]);
+  assert.equal(result.totals[0].unattributedAmount, '400.00');
+  assert.equal(result.totals[0].recognizedAmount, '500.00');
+  assert.deepEqual(result.issues.map(issue => issue.code), ['ORGANIZATION_HISTORY_UNAVAILABLE', 'SEAT_HISTORY_UNAVAILABLE']);
+});
+
+test('overlapping rules and missing or invalid configurations flag issues while keeping recognized cost reconciled', () => {
+  const fixed = { ...period, pricingModel: 'fixed' };
+  const rule = book('percentage', { targets: [{ departmentId: 1, percentage: '99' }] });
+  const invalid = preview('percentage', { periods: [fixed], rules: [rule] });
+  assert.equal(invalid.issues[0].code, 'INVALID_RULE_PERCENTAGES');
+  const overlap = preview('percentage', { periods: [fixed], rules: [rule, { ...rule, id: 2 }] });
+  assert.equal(overlap.issues[0].code, 'OVERLAPPING_RULES');
+  assert.equal(overlap.totals[0].unattributedAmount, '10000.00');
+  assert.ok(overlap.totals[0].reconciled);
+  const noRule = preview('dedicated', { rules: [] });
+  assert.equal(noRule.issues[0].code, 'ALLOCATION_RULE_UNAVAILABLE');
+});

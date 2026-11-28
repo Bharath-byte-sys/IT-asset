@@ -1,0 +1,875 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const { once } = require('node:events');
+const { createServer } = require('node:http');
+const { test } = require('node:test');
+const knex = require('knex');
+const express = require('express');
+const { createApiRoutes } = require('../src/api/index.js');
+const { errorHandler } = require('../src/middleware/errorHandler.js');
+const { newAuthToken } = require('../src/modules/auth/auth.service.js');
+const { createSubscriptionService } = require('../src/modules/subscriptions/subscription.service.js');
+const { createSubscriptionRepository } = require('../src/modules/subscriptions/subscription.repository.js');
+const { packDraftNotes } = require('../src/modules/subscriptions/subscription-draft.validation.js');
+
+const frontend = 'http://127.0.0.1:5173';
+const permission = 'dashboard.admin.view';
+
+async function api(t, repository, { employeeCodePasswordsEnabled = false, purchase } = {}) {
+  const sessions = new Map();
+  const permissions = new Map();
+  function grant(role, grants = [permission], restrictions = {}) {
+    const token = newAuthToken();
+    const id = String(sessions.size + 1);
+    sessions.set(token, { user: { id, role }, ...restrictions });
+    permissions.set(id, grants);
+    return token;
+  }
+
+  const auth = {
+    enabled: true,
+    origin: frontend,
+    secureCookies: false,
+    employeeCodePasswordsEnabled,
+    service: { async getSession(token) { return sessions.get(token) ?? null; } },
+  };
+  const app = express();
+  app.use(express.json());
+  const loadPermissions = async id => permissions.get(id) ?? [];
+  app.use('/api/v1', createApiRoutes(auth, loadPermissions, undefined, undefined, undefined,
+    createSubscriptionService(repository, purchase)));
+  app.use(errorHandler);
+  const server = createServer(app);
+  const listening = once(server, 'listening');
+  server.listen(0, '127.0.0.1');
+  await listening;
+  t.after(() => new Promise(resolve => {
+    server.close(resolve);
+    server.closeAllConnections();
+  }));
+
+  function request(path, { token, method = 'GET', origin = frontend, csrf = false, body } = {}) {
+    const headers = new Headers();
+    if (origin) headers.set('Origin', origin);
+    const cookies = token ? ['iam_session=' + token] : [];
+    if (csrf) {
+      const csrfToken = newAuthToken();
+      headers.set('X-CSRF-Token', csrfToken);
+      cookies.push('iam_csrf=' + csrfToken);
+    }
+    if (cookies.length) headers.set('Cookie', cookies.join('; '));
+    if (body !== undefined) headers.set('Content-Type', 'application/json');
+    return fetch('http://127.0.0.1:' + server.address().port + '/api/v1' + path, {
+      headers, method, body: JSON.stringify(body),
+    });
+  }
+  return { request, grant };
+}
+
+async function expectError(response, status, code) {
+  assert.equal(response.status, status);
+  assert.equal((await response.json()).error.code, code);
+}
+
+test('subscription reads require a full authorized Admin or Manager session', async t => {
+  let reads = 0;
+  const read = async () => { reads++; return []; };
+  const { request, grant } = await api(t, { list: read, catalog: read, get: read });
+  const admin = grant('admin');
+  const manager = grant('it_manager', [permission]);
+  const businessUser = grant('business_user');
+  const missingGrant = grant('admin', []);
+  const temporary = grant('admin', [permission], { passwordChangeRequired: true });
+  const preview = grant('admin', [permission], { developmentEmployeeCodeLogin: true });
+
+  for (const path of ['/subscriptions', '/subscriptions/catalog', '/subscriptions/1']) {
+    await expectError(await request(path), 401, 'UNAUTHENTICATED');
+    await expectError(await request(path, { token: manager }), 403, 'FORBIDDEN');
+    await expectError(await request(path, { token: businessUser }), 403, 'FORBIDDEN');
+    await expectError(await request(path, { token: missingGrant }), 403, 'FORBIDDEN');
+    await expectError(await request(path, { token: temporary }), 403, 'PASSWORD_CHANGE_REQUIRED');
+    await expectError(await request(path, { token: preview }), 403, 'DEVELOPMENT_PREVIEW_READ_ONLY');
+    await expectError(await request(path, { token: admin, origin: 'http://example.test' }), 403, 'ORIGIN_REJECTED');
+
+    const preflight = await request(path, { method: 'OPTIONS' });
+    assert.equal(preflight.status, 204);
+    assert.equal(preflight.headers.get('Access-Control-Allow-Methods'), path.endsWith('/1') ? 'GET, PATCH, OPTIONS' : path.endsWith('/catalog') ? 'GET, OPTIONS' : 'GET, POST, OPTIONS');
+    assert.equal(preflight.headers.get('Access-Control-Allow-Origin'), frontend);
+    for (const method of ['PUT', 'DELETE']) {
+      assert.equal((await request(path, { token: admin, method })).status, 404);
+    }
+  }
+  assert.equal(reads, 0);
+});
+
+test('regular register pages are validated and preserve dashboard scope and session authorization', async t => {
+  const pagination = { page: 2, pageSize: 15, total: 16, totalPages: 2 };
+  const calls = [];
+  const { request, grant } = await api(t, {
+    list: async () => [],
+    listPage: async (page, options) => { calls.push({ page, options }); return { items: [], pagination }; },
+  });
+  const token = grant('it_manager', ['subscriptions.view']);
+  const denied = grant('business_user', ['subscriptions.view']);
+  const url = '/subscriptions?page=2&pageSize=15&q=Tagged%20record&sort=vendorName&direction=desc&status=archived&buhId=13';
+  await expectError(await request(url, { token: denied }), 403, 'FORBIDDEN');
+  for (const query of ['page=0', 'page=1&page=2', 'pageSize=101', 'sort=plan', 'direction=down', 'q=bad%0Dvalue',
+    'minCost=1', 'minCost=2&maxCost=1&costCurrency=USD', 'renewalTo=2026-02-31', 'billingCycle=unsupported']) {
+    await expectError(await request('/subscriptions?' + query, { token }), 400, 'INVALID_SUBSCRIPTION_REGISTER_QUERY');
+  }
+  const response = await request(url, { token });
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { items: [], pagination, actions: { create: false, edit: false } });
+  assert.deepEqual(calls.map(({ page, options }) => ({ page, filters: options.filters, archivedOnly: options.archivedOnly })), [{
+    page: { q: 'Tagged record', page: 2, pageSize: 15, sort: 'vendorName', direction: 'desc' },
+    filters: { buhId: 13, status: 'archived' }, archivedOnly: true,
+  }]);
+  assert.deepEqual(await (await request('/subscriptions', { token })).json(), { items: [], actions: { create: false, edit: false } });
+  assert.equal(calls.length, 1);
+});
+
+test('subscription API preserves saved contract amounts and missing fields on list and detail reads', async t => {
+  const draft = {
+    id: 1, subscriptionName: 'Example draft', subscriptionReferenceId: null, vendorId: 2, vendorName: 'Example vendor',
+    productId: 3, productName: 'Example product', billingCycle: 'monthly', cost: null, buhId: null, buhCode: null,
+    buhHeadName: null, divisionId: 4, divisionName: 'Example division', departmentId: null, departmentName: null, status: 'draft',
+  };
+  const active = {
+    ...draft, id: 2, subscriptionName: 'Example active', status: 'active',
+    buhId: 7, buhHeadName: 'Example head', cost: { currency: 'INR', totalAmount: '0.00', monthlyEquivalent: '0.00' },
+  };
+  const items = [draft, active];
+  const { request, grant } = await api(t, {
+    async list(options) {
+      assert.deepEqual(options, { hideEmployeeBuhCodes: true });
+      return items;
+    },
+    async get(id, options) {
+      assert.deepEqual(options, { hideEmployeeBuhCodes: true, nonDomainOnly: true });
+      return items.find(item => item.id === id);
+    },
+  }, { employeeCodePasswordsEnabled: true });
+  const token = grant('admin');
+
+  for (const [path, body] of [['/subscriptions', { items }], ['/subscriptions/2', { item: active }]]) {
+    const response = await request(path, { token });
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('Cache-Control'), 'no-store');
+    assert.equal(response.headers.get('Access-Control-Allow-Credentials'), 'true');
+    assert.deepEqual(await response.json(), { ...body, actions: { create: false, edit: false } });
+  }
+  await expectError(await request('/subscriptions/3', { token }), 404, 'SUBSCRIPTION_NOT_FOUND');
+  for (const invalid of ['0', '1x', '4294967296']) {
+    await expectError(await request('/subscriptions/' + invalid, { token }), 400, 'INVALID_SUBSCRIPTION_ID');
+  }
+});
+
+test('subscription reads expose Finance Terms and calendar renewal dates and keep source identifiers out of the register', async t => {
+  const builder = knex({ client: 'mysql2' });
+  t.after(() => builder.destroy());
+  const base = { id: 1, subscriptionName: 'Example registration', status: 'draft', currency: null, renewalDate: null };
+  const withRenewal = {
+    ...base, id: 2, renewalDate: '2027-01-01',
+    internalNotes: packDraftNotes({ scopeType: 'unassigned', sourceCost: null }, null, {
+      expenseClassification: 'OPEX', recordType: 'website_tracking', workbookSource: { values: { 'Domain ID': 'test-domain.example' } },
+    }),
+  };
+  const rows = [base, withRenewal];
+  builder.client.runner = query => ({ async run() {
+    const compiled = query.toSQL();
+    assert.ok(compiled.sql.includes("DATE_FORMAT(t.renewal_date, '%Y-%m-%d') as renewalDate"));
+    assert.match(compiled.sql, /TRIM\(t\.status\) = 'current'/u);
+    if (compiled.method === 'first') return rows.find(row => row.id === compiled.bindings.find(Number.isInteger));
+    return rows;
+  } });
+  const { request, grant } = await api(t, createSubscriptionRepository(() => builder));
+  const token = grant('admin');
+  const { items } = await (await request('/subscriptions', { token })).json();
+  assert.deepEqual(items.map(item => [item.expenseClassification, item.renewalDate]), [[null, null], ['OPEX', '2027-01-01']]);
+  assert.ok(items.every(item => !Object.hasOwn(item, 'sourceIdentifier') && !Object.hasOwn(item, 'internalNotes')
+    && !Object.hasOwn(item, 'sourceRecordType')));
+  const { item } = await (await request('/subscriptions/2', { token })).json();
+  assert.equal(item.renewalDate, '2027-01-01');
+  assert.equal(item.sourceIdentifier, 'test-domain.example');
+  assert.equal(item.sourceRecordType, 'website_tracking');
+  assert.equal(item.expenseClassification, 'OPEX');
+  assert.equal(Object.hasOwn(item, 'internalNotes'), false);
+  assert.equal(Object.hasOwn(item, 'workbookSource'), false);
+});
+
+test('subscription list and detail provide individual workbook entries without exposing private import metadata', async t => {
+  const builder = knex({ client: 'mysql2' });
+  t.after(() => builder.destroy());
+  const grouped = {
+    id: 9, subscriptionName: 'Example service review', status: 'draft', currency: null,
+    internalNotes: packDraftNotes({ scopeType: 'unassigned', sourceCost: null }, 'private internal text', {
+      sourceKey: 'GROUP-001', recordType: 'service_review', billingEvidence: 'private evidence',
+      workbookSources: [{
+        sourceKey: 'SRC-001', filename: 'private source filename', checksum: 'private hash', sheet: 'private sheet',
+        values: {
+          Domain: 'Example service', 'Domain ID': 'account@example.test', Renewal: 'Monthly', '3year': 123, '2year': null,
+          'Yearly INR Amount': null, 'Monthly INR Amount': 0, 'Yearly USD Amount': null, 'Monthly usd': 27.72,
+          Division: 'Example division', Department: 'Example department', 'Dep-Heads': 'Example head', 'Finance Terms': 'COS',
+          'Not a workbook field': 'private note',
+        },
+      }, {
+        sourceKey: 'SRC-002',
+        values: { 'Domain ID': 'another-account@example.test', 'Yearly USD Amount': '120.00' },
+      }],
+    }),
+  };
+  builder.client.runner = query => ({
+    async run() { return query.toSQL().method === 'first' ? grouped : [grouped]; },
+  });
+  const { request, grant } = await api(t, createSubscriptionRepository(() => builder));
+  const token = grant('admin');
+
+  for (const path of ['/subscriptions', '/subscriptions/9']) {
+    await expectError(await request(path), 401, 'UNAUTHENTICATED');
+    const response = await request(path, { token });
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('Cache-Control'), 'no-store');
+    const data = await response.json();
+    const item = data.item ?? data.items[0];
+    assert.deepEqual(item.sourceEntries, [{
+      sourceKey: 'SRC-001', sourceService: 'Example service', identifier: 'account@example.test', billingCycle: 'Monthly',
+      threeYear: 123, twoYear: null, yearlyInrAmount: null, monthlyInrAmount: 0, yearlyUsdAmount: null, monthlyUsdAmount: 27.72,
+      division: 'Example division', department: 'Example department', sourceHead: 'Example head', financeTerms: 'COS',
+    }, {
+      sourceKey: 'SRC-002', sourceService: null, identifier: 'another-account@example.test', billingCycle: null,
+      threeYear: null, twoYear: null, yearlyInrAmount: null, monthlyInrAmount: null, yearlyUsdAmount: '120.00', monthlyUsdAmount: null,
+      division: null, department: null, sourceHead: null, financeTerms: null,
+    }]);
+    assert.equal(item.cost, null);
+    assert.doesNotMatch(JSON.stringify(item), /private|workbookSources|provenance/u);
+  }
+});
+
+test('subscription API reports an unavailable schema without exposing database details', async t => {
+  const { request, grant } = await api(t, {
+    async list() {
+      throw Object.assign(new Error('private database detail'), { code: 'ER_NO_SUCH_TABLE' });
+    },
+  });
+  const response = await request('/subscriptions', { token: grant('admin') });
+  assert.equal(response.status, 503);
+  assert.deepEqual(await response.json(), {
+    error: { code: 'SUBSCRIPTION_SCHEMA_UNAVAILABLE', message: 'The subscription tables or links are unavailable.' },
+  });
+});
+
+const validDraft = {
+  subscriptionName: 'Fixture Subscription', vendorId: 2, productId: 3,
+  billingCycle: 'monthly', scopeType: 'department', scopeId: 7,
+  sourceCost: { currency: 'INR', monthlyAmount: '1000.00', equivalentCurrency: 'USD', equivalentAmount: '12.00' },
+  revision: null,
+};
+
+test('draft mutations require an IT Admin write grant, full session, verified origin and CSRF', async t => {
+  let writes = 0;
+  const record = (value, { userId, ipAddress }) => {
+    writes += 1;
+    assert.equal(userId, '1');
+    assert.equal(typeof ipAddress, 'string');
+    assert.deepEqual(value, validDraft);
+    return { id: 1, ...value, status: 'draft', cost: null };
+  };
+  const { request, grant } = await api(t, {
+    createDraft: record,
+    updateDraft(id, value, options) {
+      assert.equal(id, 1);
+      return record(value, options);
+    },
+    get: async () => ({ id: 2, status: 'active' }),
+    list: async () => [],
+  });
+  const full = grant('admin', [permission, 'settings.manage']);
+  const readOnly = grant('admin');
+  const writeOnly = grant('admin', ['settings.manage']);
+  const manager = grant('it_manager', [permission, 'settings.manage']);
+  const preview = grant('admin', [permission, 'settings.manage'], { developmentEmployeeCodeLogin: true });
+
+  for (const [method, path] of [['POST', '/subscriptions'], ['PATCH', '/subscriptions/1']]) {
+    const send = (token, opts = {}) => request(path, { method, token, body: validDraft, ...opts });
+    await expectError(await send(), 401, 'UNAUTHENTICATED');
+    for (const token of [readOnly, writeOnly, manager]) {
+      await expectError(await send(token, { csrf: true }), 403, 'FORBIDDEN');
+    }
+    await expectError(await send(preview, { csrf: true }), 403, 'DEVELOPMENT_PREVIEW_READ_ONLY');
+    await expectError(await send(full, { csrf: true, origin: 'http://example.test' }), 403, 'ORIGIN_REJECTED');
+    await expectError(await send(full, { csrf: true, origin: null }), 403, 'CSRF_REJECTED');
+    await expectError(await send(full), 403, 'CSRF_REJECTED');
+    const result = await send(full, { csrf: true });
+    assert.equal(result.status, method === 'POST' ? 201 : 200);
+    assert.deepEqual(await result.json(), { item: { id: 1, ...validDraft, status: 'draft', cost: null } });
+  }
+  assert.equal(writes, 2);
+  assert.deepEqual(await (await request('/subscriptions', { token: full })).json(),
+    { items: [], actions: { create: true, edit: true, editActive: true } });
+  assert.deepEqual(await (await request('/subscriptions/2', { token: full })).json(),
+    { item: { id: 2, status: 'active' }, actions: { create: true, edit: true } });
+});
+
+test('Manager grants independently control create and edit for subscriptions and domains', async t => {
+  const calls = [];
+  const { request, grant } = await api(t, {
+    list: async () => Array.from({ length: 17 }, (_, index) => ({ id: index + 1, status: 'draft' })),
+    listDomains: async () => ({ items: Array.from({ length: 31 }, (_, index) => ({ id: index + 50, status: 'draft' })) }),
+    domainCatalog: async () => ({ vendors: [], products: [] }),
+    get: async id => ({ id, status: id === 2 ? 'active' : 'draft' }),
+    createDraft(draft, options) {
+      calls.push({ op: 'create', options });
+      return { id: 3, ...draft, status: 'draft' };
+    },
+    updateDraft(id, draft, options) {
+      calls.push({ op: 'edit', options });
+      return { id, ...draft, status: 'draft' };
+    },
+  });
+  const view = 'subscriptions.view';
+  const create = 'subscriptions.create';
+  const update = 'subscriptions.update';
+  const full = grant('it_manager', [view, create, update]);
+  const readOnly = grant('it_manager', [view]);
+  const canCreate = grant('it_manager', [view, create]);
+  const canEdit = grant('it_manager', [view, update]);
+  const noView = grant('it_manager', [create, update]);
+  const business = grant('business_user', [view, create, update]);
+
+  for (const [path, count, domain] of [['/subscriptions', 17, false], ['/subscriptions/domains', 31, true]]) {
+    await expectError(await request(path, { token: business }), 403, 'FORBIDDEN');
+    for (const [token, flags] of [[full, { create: true, edit: true }], [readOnly, { create: false, edit: false }],
+      [canCreate, { create: true, edit: false }], [canEdit, { create: false, edit: true }]]) {
+      const listing = await request(path, { token });
+      assert.equal(listing.status, 200);
+      assert.deepEqual((await listing.json()).actions, { ...flags, ...(!domain && flags.edit && { editActive: true }) });
+    }
+    const result = await (await request(path, { token: full })).json();
+    assert.equal(result.items.length, count);
+    const active = await (await request(path + '/2', { token: full })).json();
+    assert.deepEqual(active.actions, { create: true, edit: !domain });
+
+    for (const [endpoint, method, allowed, refused] of [[path, 'POST', canCreate, canEdit], [path + '/1', 'PATCH', canEdit, canCreate]]) {
+      const send = (token, options = {}) => request(endpoint, { token, method, body: validDraft, csrf: true, ...options });
+      for (const token of [refused, business, noView, readOnly]) {
+        await expectError(await send(token), 403, 'FORBIDDEN');
+      }
+      await expectError(await send(allowed, { csrf: false }), 403, 'CSRF_REJECTED');
+      const saved = await send(allowed);
+      assert.equal(saved.status, method === 'POST' ? 201 : 200);
+      assert.equal((await saved.json()).item.status, 'draft');
+      const { options } = calls.at(-1);
+      assert.equal(domain ? options.domainOnly : options.nonDomainOnly, true);
+    }
+  }
+  assert.equal(calls.length, 4);
+});
+
+test('Manager editor lookups require a write grant and validate cascading filters', async t => {
+  const calls = [];
+  const { request, grant } = await api(t, {
+    lookups(kind, filters) {
+      calls.push([kind, filters]);
+      return [{ id: 7, fullName: 'Fixture Employee' }];
+    },
+  });
+  const full = grant('it_manager', ['subscriptions.view', 'subscriptions.create']);
+  const editor = grant('it_manager', ['subscriptions.view', 'subscriptions.update']);
+  const readOnly = grant('it_manager', ['subscriptions.view']);
+  const noView = grant('it_manager', ['subscriptions.update']);
+  const denied = grant('business_user', ['subscriptions.view', 'subscriptions.create']);
+  const path = '/subscriptions/lookups/';
+  await expectError(await request(path + 'buhs'), 401, 'UNAUTHENTICATED');
+  for (const token of [denied, noView, readOnly]) {
+    await expectError(await request(path + 'buhs', { token }), 403, 'FORBIDDEN');
+  }
+  for (const suffix of ['buhs', 'divisions?buhId=1', 'departments?buhId=1&divisionId=2', 'employees?departmentId=3']) {
+    const response = await request(path + suffix, { token: suffix.startsWith('employees') ? editor : full });
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('Cache-Control'), 'no-store');
+    assert.deepEqual(await response.json(), { items: [{ id: 7, fullName: 'Fixture Employee' }] });
+  }
+  assert.deepEqual(calls, [['buhs', {}], ['divisions', { buhId: 1 }],
+    ['departments', { buhId: 1, divisionId: 2 }], ['employees', { departmentId: 3 }]]);
+  for (const suffix of ['employees', 'employees?departmentId=3&email=test', 'buhs?limit=500']) {
+    await expectError(await request(path + suffix, { token: full }), 400, 'INVALID_SUBSCRIPTION_LOOKUP');
+  }
+  await expectError(await request(path + 'employees?departmentId=1&departmentId=2', { token: full }),
+    400, 'INVALID_ORGANIZATION_INPUT');
+  await expectError(await request(path + 'unknown', { token: full }), 404, 'SUBSCRIPTION_LOOKUP_NOT_FOUND');
+  assert.equal((await request(path + 'employees?departmentId=3', { method: 'POST', token: full })).status, 404);
+  assert.equal(calls.length, 4);
+});
+
+test('employee lookup selects only active names and IDs in the requested department', async t => {
+  const db = knex({ client: 'mysql2' });
+  t.after(() => db.destroy());
+  db.client.runner = query => ({ async run() {
+    assert.deepEqual(query.toSQL().bindings, [3, true]);
+    const { sql } = query.toSQL();
+    assert.match(sql, /select .id., .full_name. as .fullName. from .employees. where .department_id. = \? and .is_active. = \?/u);
+    assert.doesNotMatch(sql, /employee_code|email|password/u);
+    return [{ id: 7, fullName: 'Fixture Employee' }];
+  } });
+  const repo = createSubscriptionRepository(() => db);
+  assert.deepEqual(await repo.lookups('employees', { departmentId: 3 }), [{ id: 7, fullName: 'Fixture Employee' }]);
+});
+
+test('draft validation rejects state changes, invented provenance and malformed scope or source costs', async t => {
+  let writes = 0;
+  const { request, grant } = await api(t, {
+    createDraft() {
+      writes += 1;
+    },
+  });
+  const token = grant('admin', [permission, 'settings.manage']);
+  const invalid = [
+    { ...validDraft, status: 'active' },
+    { ...validDraft, provenance: { sourceKey: 'SRC-001' } },
+    { ...validDraft, sourceCostAttribution: 'invalid' },
+    { ...validDraft, subscriptionName: ' ' },
+    { ...validDraft, productId: '3' },
+    { ...validDraft, billingCycle: 'unknown' },
+    { ...validDraft, scopeType: 'organization' },
+    { ...validDraft, scopeId: null },
+    { ...validDraft, costCenterId: '3' },
+    { ...validDraft, costCenterId: 0 },
+    { ...validDraft, scopeType: 'organization', scopeId: null, costCenterId: 1 },
+    { ...validDraft, sourceCost: { currency: 'USD', monthlyAmount: '1.234' } },
+    { ...validDraft, sourceCost: { currency: 'USD', monthlyAmount: '1.00', equivalentCurrency: 'USD', equivalentAmount: '1.00' } },
+    { ...validDraft, sourceCost: { currency: 'USD', monthlyAmount: '1.00', equivalentCurrency: 'INR' } },
+    { ...validDraft, revision: 'invalid' },
+  ];
+  for (const body of invalid) {
+    const result = await request('/subscriptions', { method: 'POST', token, csrf: true, body });
+    await expectError(result, 400, 'INVALID_SUBSCRIPTION_DRAFT');
+  }
+  assert.equal(writes, 0);
+});
+
+test('private draft import validates and keeps original money and attribution separate from editable notes', async () => {
+  let batch;
+  const service = createSubscriptionService({
+    createImportedDrafts(entries) {
+      batch = entries;
+      return [];
+    },
+  });
+  const entries = [{
+    draft: validDraft,
+    provenance: {
+      sourceKey: 'SRC-003', sourceCostAttribution: 'Example Head', expenseClassification: 'COS',
+      expectedDivisionId: 12, expectedVendorName: 'Example Vendor', expectedProductName: 'Example Product',
+    },
+  }];
+  assert.throws(() => service.createImportedDrafts([...entries, ...entries]), { code: 'SUBSCRIPTION_DUPLICATE_SOURCE' });
+  assert.deepEqual(await service.createImportedDrafts(entries), []);
+  assert.deepEqual(batch[0].draft, validDraft);
+  assert.equal(batch[0].expectedDivisionId, 12);
+  const { packDraftNotes, readDraftNotes } = require('../src/modules/subscriptions/subscription-draft.validation.js');
+  const initial = packDraftNotes(validDraft, 'a legacy note', batch[0].provenance);
+  const revised = packDraftNotes({ ...validDraft, sourceCost: null }, initial);
+  assert.deepEqual(readDraftNotes(revised), {
+    original: 'a legacy note',
+    metadata: { organizationWide: false, sourceCost: null, provenance: batch[0].provenance },
+  });
+  assert.deepEqual(batch[0].provenance.originalSourceCost, validDraft.sourceCost);
+});
+
+test('domain reads use shared grants and pass validated filters and scope', async t => {
+  const calls = [];
+  const page = {
+    items: [], pagination: { page: 1, pageSize: 15, total: 0, totalPages: 1 },
+    summary: { total: 0, upcomingRenewals: 0, byVendor: [] },
+  };
+  const catalog = { vendors: [], products: [] };
+  const { request, grant } = await api(t, {
+    listDomains(filters, options) {
+      calls.push({ filters, options });
+      return page;
+    },
+    domainCatalog: async () => catalog,
+    get(id, options) {
+      assert.equal(id, 5);
+      assert.deepEqual(options, { domainOnly: true, hideEmployeeBuhCodes: true });
+      return { id, domainId: id, domainName: 'existing-domain.example', status: 'draft' };
+    },
+  }, { employeeCodePasswordsEnabled: true });
+  const admin = grant('admin');
+  const manager = grant('it_manager');
+  const preview = grant('admin', [permission], { developmentEmployeeCodeLogin: true });
+  for (const endpoint of ['/subscriptions/domains', '/subscriptions/domains/catalog', '/subscriptions/domains/5']) {
+    await expectError(await request(endpoint), 401, 'UNAUTHENTICATED');
+    await expectError(await request(endpoint, { token: manager }), 403, 'FORBIDDEN');
+    await expectError(await request(endpoint, { token: preview }), 403, 'DEVELOPMENT_PREVIEW_READ_ONLY');
+  }
+
+  const response = await request('/subscriptions/domains?q=%20example%20&vendorId=6&billingCycle=yearly&status=draft&page=2&pageSize=10',
+    { token: admin });
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('Cache-Control'), 'no-store');
+  assert.deepEqual(await response.json(), { ...page, actions: { create: false, edit: false } });
+  assert.deepEqual(calls, [{
+    filters: { q: 'example', vendorId: 6, billingCycle: 'yearly', status: 'draft', page: 2, pageSize: 10 },
+    options: { domainOnly: true, hideEmployeeBuhCodes: true },
+  }]);
+  assert.deepEqual(await (await request('/subscriptions/domains/catalog', { token: admin })).json(), catalog);
+  assert.deepEqual(await (await request('/subscriptions/domains/5', { token: admin })).json(), {
+    item: { id: 5, domainId: 5, domainName: 'existing-domain.example', status: 'draft' },
+    actions: { create: false, edit: false },
+  });
+
+  for (const invalid of ['vendorId=0', 'billingCycle=invalid', 'status=active&status=draft', 'page=-1',
+    'pageSize=101', 'q=%0A', 'unexpected=value']) {
+    await expectError(await request('/subscriptions/domains?' + invalid, { token: admin }), 400, 'INVALID_DOMAIN_FILTER');
+  }
+  assert.equal(calls.length, 1);
+});
+
+function withTestTransaction(builder, checkOptions = () => {}) {
+  const database = (...args) => builder(...args);
+  database.raw = (...args) => builder.raw(...args);
+  database.transaction = async (operation, options) => {
+    checkOptions(options);
+    return operation(database);
+  };
+  return database;
+}
+
+test('domain repository paginates by linked category and counts only stored upcoming dates', async t => {
+  const db = knex({ client: 'mysql2' });
+  t.after(() => db.destroy());
+  const database = withTestTransaction(db, options => {
+    assert.deepEqual(options, { isolationLevel: 'repeatable read' });
+  });
+  let rowQuery = 0;
+  let countQuery = 0;
+  let summaryQuery = 0;
+  const domainFilters = ['%used!%!_name!!%', 6, 'yearly', 'draft'];
+  db.client.runner = query => ({ async run() {
+    const { method, sql, bindings } = query.toSQL();
+    assert.match(sql, /inner join .products. as .p. on .p.\..id. = .s.\..product_id. and .p.\..vendor_id. = .s.\..vendor_id./u);
+    assert.match(sql, /inner join .product_categories. as .pc. on .pc.\..id. = .p.\..category_id./u);
+    assert.match(sql, /TRIM\(t\.status\) = 'current'/u);
+    assert.ok(bindings.includes('Domain Registration'));
+    if (sql.includes('group by')) {
+      summaryQuery++;
+      assert.match(sql, /t\.renewal_date BETWEEN CURRENT_DATE AND DATE_ADD\(CURRENT_DATE, INTERVAL 30 DAY\)/u);
+      assert.match(sql, /s\.status NOT IN \('cancelled', 'archived'\)/u);
+      assert.ok(domainFilters.every(binding => !bindings.includes(binding)));
+      return [
+        { id: 6, name: 'Example vendor', count: '20', upcomingRenewals: '2' },
+        { id: 3, name: 'Other vendor', count: '11', upcomingRenewals: '1' },
+      ];
+    }
+    assert.match(sql, /LIKE \? ESCAPE '!'/u);
+    assert.ok(domainFilters.every(binding => bindings.includes(binding)));
+    if (method === 'first') {
+      countQuery++;
+      assert.ok(sql.includes('count('));
+      return { total: '16' };
+    }
+    rowQuery++;
+    assert.match(sql, /order by .s.\..subscription_name. asc, .s.\..id. asc limit \? offset \?$/u);
+    assert.deepEqual(bindings.slice(-2), [15, 15]);
+    return [{ id: 17, subscriptionName: 'saved-domain.example', status: 'draft', currency: null, renewalDate: null }];
+  } });
+  const repo = createSubscriptionRepository(() => database);
+  const result = await repo.listDomains({ q: 'used%_name!', vendorId: 6, billingCycle: 'yearly', status: 'draft',
+    page: 50, pageSize: 15 });
+  assert.deepEqual([countQuery, rowQuery, summaryQuery], [1, 1, 1]);
+  assert.deepEqual(result.pagination, { page: 2, pageSize: 15, total: 16, totalPages: 2 });
+  assert.deepEqual(result.summary, {
+    total: 31, upcomingRenewals: 3,
+    byVendor: [{ id: 6, name: 'Example vendor', count: 20 }, { id: 3, name: 'Other vendor', count: 11 }],
+  });
+  assert.deepEqual(result.items.map(({ domainId, domainName, renewalDate }) => ({ domainId, domainName, renewalDate })),
+    [{ domainId: 17, domainName: 'saved-domain.example', renewalDate: null }]);
+});
+
+test('scoped domain writes preserve CSRF protection and reject unlinked products and existing non-domains', async t => {
+  const db = knex({ client: 'mysql2' });
+  t.after(() => db.destroy());
+  const database = withTestTransaction(db);
+  let productChecks = 0;
+  let recordChecks = 0;
+  db.client.runner = query => ({ async run() {
+    const { sql, bindings, method } = query.toSQL();
+    assert.ok(['select', 'first'].includes(method), 'Non-domain records must never be written');
+    if (sql.includes('from ' + db.ref('vendors').toSQL().sql)) return [{ id: 2, status: 'active' }];
+    if (sql.includes('from ' + db.ref('products').toSQL().sql)) {
+      productChecks++;
+      assert.match(sql, /inner join .product_categories./u);
+      assert.ok(bindings.includes('Domain Registration'));
+      assert.deepEqual(bindings.filter(Number.isInteger).slice(0, 2).sort((left, right) => left - right), [2, 3]);
+      return undefined;
+    }
+    if (!sql.includes('inner join')) return { vendor_id: 2 };
+    recordChecks++;
+    assert.match(sql, /inner join .product_categories./u);
+    assert.ok(bindings.includes('Domain Registration'));
+    return undefined;
+  } });
+  const { request, grant } = await api(t, createSubscriptionRepository(() => database));
+  const readOnly = grant('admin');
+  const full = grant('admin', [permission, 'settings.manage']);
+  const write = (method, path, token, csrf) => request(path, { method, token, csrf, body: validDraft });
+  for (const [method, path] of [['POST', '/subscriptions/domains'], ['PATCH', '/subscriptions/domains/1']]) {
+    await expectError(await write(method, path, undefined, false), 401, 'UNAUTHENTICATED');
+    await expectError(await write(method, path, readOnly, true), 403, 'FORBIDDEN');
+    await expectError(await write(method, path, full, false), 403, 'CSRF_REJECTED');
+  }
+  await expectError(await request('/subscriptions/domains', { method: 'POST', token: full, csrf: true,
+    body: { ...validDraft, costCenterId: 1 } }), 400, 'INVALID_SUBSCRIPTION_DRAFT');
+  await expectError(await write('POST', '/subscriptions/domains', full, true), 400, 'INVALID_SUBSCRIPTION_PRODUCT');
+  await expectError(await write('PATCH', '/subscriptions/domains/1', full, true), 404, 'SUBSCRIPTION_NOT_FOUND');
+  assert.deepEqual([productChecks, recordChecks], [1, 1]);
+});
+
+test('a scoped Add Domain saves its normal subscription and term when the product belongs to the category', async t => {
+  const db = knex({ client: 'mysql2' });
+  t.after(() => db.destroy());
+  const database = withTestTransaction(db);
+  const draft = { ...validDraft, subscriptionName: 'new-domain.example', scopeType: 'unassigned', scopeId: null };
+  const inserted = [];
+  db.client.runner = query => ({ async run() {
+    const { method, sql, bindings } = query.toSQL();
+    if (method === 'insert') {
+      if (sql.startsWith('insert into ' + db.ref('subscriptions').toSQL().sql + ' ')) {
+        assert.ok(bindings.includes(draft.subscriptionName));
+        inserted.push('subscriptions');
+        return [23];
+      }
+      if (sql.startsWith('insert into ' + db.ref('audit_logs').toSQL().sql + ' ')) {
+        const saved = query._single.insert;
+        assert.equal(saved.module, 'subscriptions');
+        assert.equal(saved.action, 'draft_created');
+        assert.equal(saved.record_id, 23);
+        inserted.push('audit_logs');
+        return [44];
+      }
+      assert.ok(sql.startsWith('insert into ' + db.ref('subscription_terms').toSQL().sql + ' '));
+      assert.deepEqual(bindings, ['monthly', 23]);
+      inserted.push('subscription_terms');
+      return [35];
+    }
+    if (sql.includes('from ' + db.ref('vendors').toSQL().sql)) {
+      return [{ id: draft.vendorId, status: 'active' }];
+    }
+    if (sql.includes('from ' + db.ref('products').toSQL().sql)) {
+      assert.ok(bindings.includes('Domain Registration'));
+      return { id: draft.productId, status: 'active' };
+    }
+    if (sql.includes('TRIM(' + db.ref('s.subscription_name').toSQL().sql + ')')) return [];
+    assert.ok(bindings.includes('Domain Registration') && bindings.includes(23));
+    return {
+      id: 23, subscriptionName: draft.subscriptionName, status: 'draft', billingCycle: 'monthly', currency: null,
+      vendorId: draft.vendorId, productId: draft.productId, internalNotes: packDraftNotes(draft),
+    };
+  } });
+  const { request, grant } = await api(t, createSubscriptionRepository(() => database));
+  const token = grant('admin', [permission, 'settings.manage']);
+  const result = await request('/subscriptions/domains', { method: 'POST', token, csrf: true, body: draft });
+  assert.equal(result.status, 201);
+  const { item } = await result.json();
+  assert.deepEqual(inserted, ['subscriptions', 'subscription_terms', 'audit_logs']);
+  assert.deepEqual([item.domainId, item.domainName, item.status], [23, draft.subscriptionName, 'draft']);
+});
+
+test('Cost Center assignments require an active center in the selected department and preserve an unchanged inactive assignment', async t => {
+  const db = knex({ client: 'mysql2' });
+  t.after(() => db.destroy());
+  const database = withTestTransaction(db);
+  const centers = [
+    { id: 3, department_id: 7, status: 'active' },
+    { id: 4, department_id: 8, status: 'active' },
+    { id: 5, department_id: 7, status: 'inactive' },
+  ];
+  let savedCenter;
+  let linkedCenter = null;
+  let reads = 0;
+  const row = () => ({
+    id: 23, ...validDraft, departmentId: validDraft.scopeId, status: 'draft', costCenterId: linkedCenter,
+    costCenterStatus: centers.find(center => center.id === linkedCenter)?.status,
+  });
+  db.client.runner = query => ({ async run() {
+    const { sql, bindings, method } = query.toSQL();
+    const ref = column => db.ref(column).toSQL().sql;
+    if (sql.includes('from ' + ref('vendors'))) return [{ id: 2, status: 'active' }];
+    if (sql.includes('from ' + ref('products'))) return { id: 3, status: 'active' };
+    if (sql.includes('from ' + ref('departments'))) return { id: bindings[0] };
+    if (sql.includes('from ' + ref('cost_centers'))) {
+      reads++;
+      assert.match(sql, /(?:for share|lock in share mode)$/u);
+      const [centerId, departmentId, status] = bindings;
+      assert.equal(status, 'active');
+      return centers.find(center => center.id === centerId && center.department_id === departmentId && center.status === status);
+    }
+    if (method === 'insert' && sql.startsWith('insert into ' + ref('subscriptions'))) {
+      assert.ok(sql.includes(ref('cost_center_id')));
+      assert.ok(bindings.includes(3) && bindings.includes(7));
+      savedCenter = linkedCenter = 3;
+      return [23];
+    }
+    if (method === 'insert' && sql.startsWith('insert into ' + ref('subscription_terms'))) return [24];
+    if (method === 'update' && sql.startsWith('update ' + ref('subscriptions'))) {
+      assert.ok(!sql.includes(ref('cost_center_id')), 'An unchanged assignment must be preserved without rewriting it');
+      return 1;
+    }
+    if (sql.includes('TRIM(' + ref('s.subscription_name') + ')')) return [];
+    if (sql.includes('exists (select ' + ref('child.id'))) return undefined;
+    if (sql.endsWith('for update') && sql.includes('from ' + ref('subscription_terms'))) return { id: 24, billing_cycle: 'monthly' };
+    if (sql.endsWith('for update') || sql.includes('left join ' + ref('cost_centers'))) return row();
+    if (sql.startsWith('select ' + ref('vendor_id'))) return { vendor_id: 2 };
+    assert.fail('Unexpected query: ' + sql);
+  } });
+  const service = createSubscriptionService(createSubscriptionRepository(() => database));
+  for (const costCenterId of [4, 5, 6]) {
+    await assert.rejects(service.createDraft({ ...validDraft, costCenterId }, { nonDomainOnly: true }),
+      { code: 'INVALID_SUBSCRIPTION_COST_CENTER' });
+    assert.equal(savedCenter, undefined);
+  }
+  const item = await service.createDraft({ ...validDraft, costCenterId: 3 }, { nonDomainOnly: true });
+  assert.equal(item.costCenterId, 3);
+  assert.equal(item.costCenterStatus, 'active');
+  centers[0].status = 'inactive';
+  const preserved = await service.updateDraft('23', { ...validDraft, revision: item.revision }, { nonDomainOnly: true });
+  assert.equal(preserved.costCenterId, 3);
+  assert.equal(preserved.costCenterStatus, 'inactive');
+  await assert.rejects(service.updateDraft('23', { ...validDraft, scopeId: 8 }, { nonDomainOnly: true }),
+    { code: 'INVALID_SUBSCRIPTION_COST_CENTER' });
+  assert.equal(reads, 5);
+});
+
+test('the subscription register and archived history always exclude domain products from the same vendor', async t => {
+  const db = knex({ client: 'mysql2' });
+  t.after(() => db.destroy());
+  const services = [
+    { id: 1, subscriptionName: 'Example website', productName: 'Website Subscription', vendorId: 2,
+      vendorName: 'Example registrar', status: 'active', currency: null,
+      subscriptionReferenceId: 'DEMO-LICENSE-ORIGINAL-1', category: 'Website Services' },
+    { id: 2, subscriptionName: 'example.test', productName: 'Domain Registration', vendorId: 2,
+      vendorName: 'Example registrar', status: 'draft', currency: null, category: 'Domain Registration' },
+  ];
+  const archived = [
+    { id: 3, subscriptionName: 'Legacy example', status: 'archived',
+      subscriptionReferenceId: 'DEMO-LICENSE-MS365', category: 'Website Services' },
+    { id: 4, subscriptionName: 'legacy.test', status: 'archived', category: 'Domain Registration' },
+  ];
+  db.client.runner = query => ({ async run() {
+    const { sql, bindings } = query.toSQL();
+    if (sql.includes('from ' + db.ref('cost_centers').toSQL().sql)) {
+      assert.deepEqual(bindings, ['active']);
+      return [{ id: 10, departmentId: 7, costCenterCode: 'FIX-01', costCenterName: 'Fixture Procurement', status: 'active' }];
+    }
+    if (['buh_master', 'divisions', 'departments'].some(table => sql.includes('from ' + db.ref(table).toSQL().sql))) return [];
+    assert.match(sql, /inner join .product_categories. as .pc. on .pc.\..id. = .p.\..category_id./u);
+    assert.match(sql, /.pc.\..category_name. <> \?/u);
+    assert.equal(bindings[0], 'Domain Registration');
+    if (sql.includes('from ' + db.ref('products').toSQL().sql)) {
+      return [{ vendorId: 2, vendorName: 'Example registrar', vendorStatus: 'active',
+        productId: 3, productName: 'Website Subscription', productStatus: 'active' }];
+    }
+    assert.match(sql, /inner join .products. as .p. on .p.\..id. = .s.\..product_id. and .p.\..vendor_id. = .s.\..vendor_id./u);
+    const archive = sql.includes('`s`.`status` = ?');
+    if (!archive) assert.match(sql, /`s`\.`status` <> \?/u);
+    assert.deepEqual(bindings, ['Domain Registration', 'archived']);
+    return (archive ? archived : services).filter(row => row.category !== bindings[0])
+      .map(({ category, ...row }) => row);
+  } });
+  const repository = createSubscriptionRepository(() => db);
+  const { request, grant } = await api(t, repository);
+  const token = grant('admin');
+  for (const path of ['/subscriptions', '/subscriptions?includeDomains=true']) {
+    const list = await request(path, { token });
+    assert.equal(list.status, 200);
+    assert.deepEqual((await list.json()).items.map(item => [item.id, item.vendorId, item.productName, item.isDemoLicense]),
+      [[1, 2, 'Website Subscription', true]]);
+  }
+  const catalog = await request('/subscriptions/catalog', { token });
+  assert.equal(catalog.status, 200);
+  assert.deepEqual(await catalog.json(), {
+    vendors: [{ id: 2, vendorName: 'Example registrar', status: 'active' }],
+    products: [{ id: 3, vendorId: 2, productName: 'Website Subscription', status: 'active' }],
+    costCenters: [{ id: 10, departmentId: 7, costCenterCode: 'FIX-01', costCenterName: 'Fixture Procurement', status: 'active' }],
+    owners: [], responsibleManagers: [], registerFilters: { buhs: [], divisions: [], departments: [] },
+  });
+  assert.deepEqual((await repository.list()).map(item => item.id), [1]);
+  const history = await request('/subscriptions?includeDomains=true&status=archived', { token });
+  assert.equal(history.status, 200);
+  assert.deepEqual((await history.json()).items.map(item => [item.id, item.status, item.isDemoLicense]),
+    [[3, 'archived', true]]);
+});
+
+test('the non-domain routes reject Domain Registration products and changes to existing domains', async t => {
+  const db = knex({ client: 'mysql2' });
+  t.after(() => db.destroy());
+  const database = withTestTransaction(db);
+  let productChecks = 0;
+  let recordChecks = 0;
+  db.client.runner = query => ({ async run() {
+    const { sql, bindings, method } = query.toSQL();
+    assert.ok(['select', 'first'].includes(method), 'Domain records must never be written through All Subscriptions');
+    if (sql.includes('from ' + db.ref('vendors').toSQL().sql)) return [{ id: 2, status: 'active' }];
+    if (sql.includes('from ' + db.ref('products').toSQL().sql)) {
+      productChecks++;
+      assert.match(sql, /inner join .product_categories. as .pc. on .pc.\..id. = .products.\..category_id./u);
+      assert.match(sql, /.pc.\..category_name. <> \?/u);
+      assert.ok(bindings.includes('Domain Registration'));
+      return undefined;
+    }
+    if (!sql.includes('inner join')) return { vendor_id: 2 };
+    recordChecks++;
+    assert.match(sql, /.pc.\..category_name. <> \?/u);
+    assert.ok(bindings.includes('Domain Registration'));
+    return undefined;
+  } });
+  const { request, grant } = await api(t, createSubscriptionRepository(() => database));
+  const token = grant('admin', [permission, 'settings.manage']);
+  await expectError(await request('/subscriptions', { token, method: 'POST', csrf: true, body: validDraft }),
+    400, 'INVALID_SUBSCRIPTION_PRODUCT');
+  await expectError(await request('/subscriptions/1', { token, method: 'PATCH', csrf: true, body: validDraft }),
+    404, 'SUBSCRIPTION_NOT_FOUND');
+  await expectError(await request('/subscriptions/1', { token }), 404, 'SUBSCRIPTION_NOT_FOUND');
+  assert.deepEqual([productChecks, recordChecks], [1, 2]);
+});
+
+test('Save & Activate is advertised only to fully authorized Admins and requires CSRF', async t => {
+  const calls = [];
+  const draft = { id: 4, status: 'draft' };
+  const active = { id: 5, status: 'active' };
+  const demo = { id: 6, status: 'draft', isDemoLicense: true };
+  const item = { subscriptionId: 4, status: 'active', termId: 10, financialPeriodId: 20, poolId: 30, purchasedQuantity: 3 };
+  const { request, grant } = await api(t, {
+    list: async () => [draft, active, demo],
+    get: async id => [draft, active, demo].find(row => row.id === id),
+  }, { purchase: { async activate(id, body, userId, audit) { calls.push({ id, body, userId, audit }); return item; } } });
+  const full = grant('admin', [permission, 'settings.manage', 'licenses.view']);
+  const settingsOnly = grant('admin', [permission, 'settings.manage']);
+  const manager = grant('it_manager', ['subscriptions.view', 'settings.manage', 'licenses.view']);
+  const preview = grant('admin', [permission, 'settings.manage', 'licenses.view'], { developmentEmployeeCodeLogin: true });
+
+  for (const path of ['/subscriptions', '/subscriptions/4']) {
+    assert.equal((await (await request(path, { token: full })).json()).actions.activate, true);
+    assert.equal((await (await request(path, { token: settingsOnly })).json()).actions.activate, undefined);
+    assert.equal((await (await request(path, { token: manager })).json()).actions.activate, undefined);
+  }
+  for (const path of ['/subscriptions/5', '/subscriptions/6']) {
+    assert.equal((await (await request(path, { token: full })).json()).actions.activate, undefined);
+  }
+  const body = { verified: true };
+  const post = (token, options = {}) => request('/subscriptions/4/activate-license-purchase',
+    { token, method: 'POST', body, ...options });
+  await expectError(await post(), 401, 'UNAUTHENTICATED');
+  await expectError(await post(full), 403, 'CSRF_REJECTED');
+  await expectError(await post(settingsOnly, { csrf: true }), 403, 'FORBIDDEN');
+  await expectError(await post(manager, { csrf: true }), 403, 'FORBIDDEN');
+  await expectError(await post(preview, { csrf: true }), 403, 'DEVELOPMENT_PREVIEW_READ_ONLY');
+  await expectError(await post(full, { csrf: true, origin: 'http://example.test' }), 403, 'ORIGIN_REJECTED');
+  assert.deepEqual(calls, []);
+  const response = await post(full, { csrf: true });
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { item });
+  assert.deepEqual(calls, [{ id: '4', body, userId: '1', audit: { ipAddress: '127.0.0.1' } }]);
+});

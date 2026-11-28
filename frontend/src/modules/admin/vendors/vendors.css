@@ -1,0 +1,124 @@
+.vendor-table {
+  min-width: 69rem;
+}
+
+.vendor-table :is(th, td) {
+  vertical-align: middle;
+}
+
+.vendor-table :is(th, td):is(:nth-child(1), :nth-child(8), :nth-child(10)) {
+  text-align: center;
+}
+
+.vendor-table :is(th, td):nth-child(9) {
+  min-width: 9rem;
+}
+
+.vendor-table th:last-child {
+  text-align: center;
+}
+
+.vendor-table .admin-records-actions {
+  justify-content: center;
+}
+
+.vendor-dialog {
+  width: min(640px, calc(100% - 24px));
+}
+
+.vendor-dialog-content {
+  justify-items: stretch;
+  overflow-wrap: anywhere;
+}
+
+.vendor-dialog-content > h2 {
+  padding-inline-end: 40px;
+}
+
+.vendor-dialog-content > .admin-records-button {
+  justify-self: start;
+}
+
+.vendor-details,
+.vendor-details :is(ul, section),
+.vendor-editor,
+.vendor-editor-fields {
+  display: grid;
+  gap: 12px;
+}
+
+.vendor-details > .admin-records-details,
+.vendor-editor-fields {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.vendor-details section {
+  border-top: 1px solid var(--ui-border);
+  padding-top: 12px;
+}
+
+.vendor-details h3,
+.vendor-details ul {
+  margin: 0;
+}
+
+.vendor-details ul {
+  padding-inline-start: 20px;
+}
+
+.vendor-editor-fields {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.vendor-editor-fields label {
+  display: grid;
+  gap: 6px;
+  font-size: .875rem;
+  font-weight: 650;
+}
+
+.vendor-editor-notes {
+  grid-column: 1 / -1;
+}
+
+.vendor-editor-fields :is(input, select, textarea) {
+  min-height: var(--ui-control-size);
+  min-width: 0;
+  padding: 8px 11px;
+  border: 1px solid var(--ui-control-border);
+  border-radius: var(--ui-radius-sm);
+  color: var(--ui-text);
+  background: var(--ui-input, var(--ui-surface));
+  font: inherit;
+  font-weight: 400;
+}
+
+.vendor-editor-fields textarea {
+  resize: vertical;
+}
+
+.vendor-dialog :is(input, textarea, button):focus-visible {
+  outline: 2px solid var(--ui-focus);
+  outline-offset: 2px;
+}
+
+.vendor-dialog-content .vendor-error {
+  color: var(--ui-danger, var(--ui-accent));
+}
+
+.vendor-saved-message {
+  margin: 0;
+  padding: 0 clamp(14px, 3vw, 24px) 12px;
+  color: var(--ui-text);
+  font-size: .875rem;
+}
+
+@media (max-width: 520px) {
+  .vendor-details > .admin-records-details,
+  .vendor-editor-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

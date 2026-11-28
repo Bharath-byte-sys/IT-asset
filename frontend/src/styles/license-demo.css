@@ -1,0 +1,16 @@
+.license-demo-banner {
+    position: fixed;
+    inset-block-end: .5rem;
+    inset-inline-start: 50%;
+    z-index: 2;
+    transform: translateX(-50%);
+    padding: .35rem .75rem;
+    border: 1px solid var(--ui-control-border, #c48a27);
+    border-radius: .5rem;
+    background: var(--ui-surface, #fff8dd);
+    color: var(--ui-text, #332408);
+    font-size: .8125rem;
+    font-weight: 650;
+    white-space: nowrap;
+    pointer-events: none;
+}

@@ -1,0 +1,74 @@
+import { apiClient } from './client.js';
+
+const allocationPath = '/licenses/allocations';
+const exitQueuePath = '/licenses/exit-queue';
+const isCount = value => Number.isSafeInteger(value) && value >= 0;
+
+async function listAllocations(signal, query) {
+    const params = Object.fromEntries(Object.entries(query).filter(([, value]) => value !== ''));
+    const { data } = await apiClient.get(allocationPath, { signal, params });
+    const summary = data?.summary;
+    if (!Array.isArray(data?.items) || !Array.isArray(data?.filterOptions?.licenseTypes)
+        || !Array.isArray(data?.filterOptions?.statuses)
+        || ![data?.total, data?.page, data?.pageSize,
+            summary?.totalPurchased, summary?.totalAllocated, summary?.totalAvailable].every(isCount)
+        || data.page < 1 || data.pageSize < 1) {
+        throw new Error('The API did not return a valid license allocation list.');
+    }
+    return data;
+}
+
+async function getAllocation(id, signal) {
+    const { data } = await apiClient.get(allocationPath + '/' + encodeURIComponent(id), { signal });
+    if (data?.item?.id == null || String(data.item.id) !== String(id)) {
+        throw new Error('The API did not return the requested allocation.');
+    }
+    return data.item;
+}
+
+async function lookupAllocations(kind, q, signal) {
+    const { data } = await apiClient.get(allocationPath + '/lookups', { signal, params: { kind, q } });
+    if (!Array.isArray(data?.items)) throw new Error('The API did not return a valid license lookup.');
+    return data.items;
+}
+
+async function mutate(path, payload) {
+    const { data: { csrfToken } } = await apiClient.get('/auth/csrf');
+    return (await apiClient.post(path, payload, { headers: { 'X-CSRF-Token': csrfToken } })).data;
+}
+
+async function listExitQueue(signal, query) {
+    const params = Object.fromEntries(Object.entries(query).filter(([, value]) => value !== ''));
+    const { data } = await apiClient.get(exitQueuePath, { signal, params });
+    if (!Array.isArray(data?.items) || ![data.total, data.page, data.pageSize].every(isCount) ||
+        !data.page || !data.pageSize) {
+        throw new Error('The API did not return a valid Exit Queue.');
+    }
+    return data;
+}
+
+async function revokeAll(employeeId, payload) {
+    const data = await mutate(exitQueuePath + '/' + encodeURIComponent(employeeId) + '/revoke-all', payload);
+    if (!isCount(data?.reclaimedCount)) throw new Error('The API did not confirm the license reclamation.');
+    return data;
+}
+
+async function saveAllocation(path, payload, existingId) {
+    const data = await mutate(path, payload);
+    if (!Number.isSafeInteger(Number(data?.item?.id)) || Number(data.item.id) <= 0 ||
+        (existingId != null && String(data.item.id) !== String(existingId))) {
+        throw new Error('The API did not confirm the license change.');
+    }
+    return data.item;
+}
+
+export const licenseApi = {
+    listAllocations,
+    getAllocation,
+    lookupAllocations,
+    listExitQueue,
+    revokeAll,
+    allocate: payload => saveAllocation(allocationPath, payload),
+    revoke: (id, payload) => saveAllocation(allocationPath + '/' + encodeURIComponent(id) + '/revoke', payload, id),
+    reassign: (id, payload) => saveAllocation(allocationPath + '/' + encodeURIComponent(id) + '/reassign', payload),
+};

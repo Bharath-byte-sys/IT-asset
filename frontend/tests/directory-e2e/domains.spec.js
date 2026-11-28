@@ -1,0 +1,330 @@
+import { expect, test } from '@playwright/test';
+import { catalogChoices } from './catalog-choices.fixture.js';
+
+const allUrl = '/dashboard/admin/subscriptions';
+const domainsUrl = allUrl + '/domains';
+const user = { id: 'domains-test', email: 'domains@example.test', displayName: 'Domains test admin', role: 'admin' };
+const vendors = [
+    { id: 61, vendorName: 'GoDaddy', status: 'active' },
+    { id: 62, vendorName: 'Hostinger PTE', status: 'active' },
+    { id: 63, vendorName: 'Additional Registrar', status: 'active' },
+];
+const products = vendors.map((vendor, index) => ({
+    id: index + 71,
+    vendorId: vendor.id,
+    vendorName: vendor.vendorName,
+    productName: index === 2 ? 'Domain Registration Plus' : 'Domain Registration',
+    categoryName: 'Domain Registration',
+    status: 'active',
+}));
+const columns = ['Domain ID', 'Domain Name', 'Vendor', 'Billing Cycle', 'BUH', 'Division',
+    'Department', 'Finance Terms', 'Available Cost', 'Renewal Date', 'Status', 'Actions'];
+const nextRenewal = new Date(Date.now() + 7 * 86400_000).toISOString().slice(0, 10);
+const longDomain = 'g-d-01-deliberately-long-domain-name-for-mobile-overflow.example';
+
+function domainRow(index, vendor, product, options = {}) {
+    const name = options.name ?? 'domain-' + index + '.example';
+    return {
+        id: index, domainId: index, subscriptionName: name, domainName: name, sourceIdentifier: name,
+        vendorId: vendor.id, vendorName: vendor.vendorName, productId: product.id, productName: product.productName,
+        categoryName: product.categoryName,
+        subscriptionReferenceId: null, renewalDate: options.renewalDate ?? null, revision: 'domain-test-' + index,
+        expenseClassification: 'COS', sourceCost: { currency: 'USD', monthlyAmount: '12.50' }, cost: null,
+        billingCycle: options.billingCycle ?? 'yearly', status: options.status ?? 'draft',
+        scopeType: 'unassigned', scopeId: null, buhId: null, buhCode: null, buhHeadName: null,
+        divisionId: null, divisionName: null, departmentId: null, departmentName: null,
+    };
+}
+
+function originalDomains() {
+    return [
+        ...Array.from({ length: 24 }, (_, index) => domainRow(100 + index, vendors[0], products[0], {
+            name: index === 0 ? longDomain : 'g-d-' + String(index + 1).padStart(2, '0') + '.example',
+            billingCycle: index === 23 ? 'two_year' : 'yearly',
+            status: index === 23 ? 'active' : 'draft',
+            renewalDate: index === 23 ? nextRenewal : null,
+        })),
+        ...Array.from({ length: 7 }, (_, index) => domainRow(200 + index, vendors[1], products[1], {
+            name: 'host-' + String(index + 1).padStart(2, '0') + '.example',
+        })),
+    ];
+}
+
+const isDomain = item => item.categoryName === 'Domain Registration';
+
+function directory(table, query) {
+    const q = (query.q ?? '').toLowerCase();
+    const all = table.filter(isDomain).sort((left, right) => left.domainName.localeCompare(right.domainName));
+    const filtered = all.filter(item =>
+        (!q || item.domainName.toLowerCase().includes(q)) &&
+        (!query.vendorId || item.vendorId === Number(query.vendorId)) &&
+        (!query.billingCycle || item.billingCycle === query.billingCycle) &&
+        (!query.status || item.status === query.status));
+    const pageSize = Number(query.pageSize) || 15;
+    const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
+    const page = Math.min(Number(query.page) || 1, totalPages);
+    const items = filtered.slice(pageSize * (page - 1), pageSize * page)
+        .map(({ sourceIdentifier: _sourceIdentifier, ...item }) => item);
+    const byVendor = vendors.flatMap(vendor => {
+        const count = all.filter(item => item.vendorId === vendor.id).length;
+        return count ? [{ id: vendor.id, name: vendor.vendorName, count }] : [];
+    });
+    return {
+        items,
+        pagination: { page, pageSize, total: filtered.length, totalPages },
+        summary: { total: all.length, upcomingRenewals: all.filter(item => item.renewalDate === nextRenewal).length, byVendor },
+    };
+}
+
+async function useDomainResponses(page) {
+    const state = { domains: originalDomains(), reads: [], writes: [], catalogs: 0, unavailable: false, canEdit: true,
+        otherServices: [
+            { id: 901, subscriptionName: 'Website fixture', vendorName: 'WIX', productName: 'Website Subscription',
+                categoryName: 'Website Services', status: 'draft' },
+            { id: 902, subscriptionName: 'Software fixture', vendorId: 61, vendorName: 'GoDaddy', productName: 'Software licence',
+                categoryName: 'Software', status: 'draft' },
+        ],
+    };
+    const records = () => [...state.otherServices, ...state.domains];
+    const root = '/subscriptions/domains';
+    await page.route('**/api/v1/**', async route => {
+        const request = route.request();
+        const method = request.method();
+        const url = new URL(request.url());
+        const endpoint = url.pathname.slice('/api/v1'.length);
+        const send = (data, status = 200) => route.fulfill({ status, json: data });
+        const actions = { create: state.canEdit, edit: state.canEdit };
+        if (endpoint === '/auth/me') return send({ user, passwordChangeRequired: false });
+        if (endpoint === '/dashboards/admin') return send({ user, role: 'admin', capabilities: ['dashboard.admin.view'] });
+        if (endpoint === '/auth/csrf') return send({ csrfToken: 'domains-test-csrf' });
+        if (endpoint === '/notifications') return send({ items: [], unreadCount: 0, availableTypes: [],
+            configuration: { paymentReminderConfigured: false, unusedCapacityConfigured: false, missing: [] },
+            pagination: { page: 1, pageSize: 5, total: 0, totalPages: 1 } });
+        if (endpoint === '/subscriptions' && method === 'GET') return send({ items: records().filter(row => !isDomain(row)), actions });
+        if (endpoint === '/subscriptions/catalog' && method === 'GET') {
+            return send({ vendors: [vendors[0]], products: [
+                { id: 81, vendorId: 61, productName: 'Software licence', status: 'active' },
+            ] });
+        }
+        if (endpoint === root + '/catalog' && method === 'GET') {
+            state.catalogs++;
+            return send(catalogChoices(url.searchParams, { vendors, products }));
+        }
+        if (endpoint === root && method === 'GET') {
+            const query = Object.fromEntries(url.searchParams);
+            state.reads.push(query);
+            if (state.unavailable) return send({ error: { code: 'UNAVAILABLE', message: 'Domains are temporarily unavailable.' } }, 503);
+            return send({ ...directory(records(), query), actions });
+        }
+        const id = endpoint.startsWith(root + '/') ? Number(endpoint.slice(root.length + 1)) : null;
+        const current = state.domains.find(item => item.id === id);
+        if (id && method === 'GET') {
+            if (!current) return send({ error: { code: 'NOT_FOUND', message: 'Domain not found.' } }, 404);
+            return send({ item: current, actions });
+        }
+        if ((endpoint === root && method === 'POST') || (id && method === 'PATCH')) {
+            expect(request.headers()['x-csrf-token']).toBe('domains-test-csrf');
+            const draft = request.postDataJSON();
+            const vendor = vendors.find(vendor => vendor.id === draft.vendorId);
+            const product = products.find(item => item.id === draft.productId && item.vendorId === draft.vendorId);
+            expect(vendor).toBeTruthy();
+            expect(product).toBeTruthy();
+            expect(method === 'POST' || current?.status === 'draft').toBe(true);
+            state.writes.push({ method, id, draft });
+            const item = {
+                ...domainRow(id ?? 301, vendor, product, { name: draft.subscriptionName, billingCycle: draft.billingCycle }),
+                ...(!current ? {} : { sourceIdentifier: current.sourceIdentifier }),
+                scopeId: draft.scopeId, scopeType: draft.scopeType, sourceCost: draft.sourceCost,
+            };
+            state.domains = [...state.domains.filter(row => row.id !== item.id), item];
+            return send({ item }, method === 'POST' ? 201 : 200);
+        }
+        throw new Error('Unexpected Domains fixture request ' + method + ' ' + endpoint);
+    });
+    return state;
+}
+
+const tableOf = page => page.getByRole('table', { name: 'Domain directory', exact: true });
+const rowsOf = page => tableOf(page).locator('tbody tr');
+
+async function expectCards(page, counts) {
+    for (const [index, label] of ['Total Domains', 'GoDaddy Domains', 'Hostinger Domains', 'Upcoming Renewals'].entries()) {
+        const card = page.getByText(label, { exact: true }).locator('..');
+        await expect(card.locator('dd').first()).toHaveText(String(counts[index]));
+    }
+}
+
+async function searchDomains(page, term) {
+    await page.getByRole('searchbox', { name: 'Search domains', exact: true }).fill(term);
+    await page.getByRole('button', { name: 'Search', exact: true }).click();
+}
+
+test('Domains uses category data, summary counts, server filters and pagination with mobile overflow contained', async ({ page }) => {
+    const state = await useDomainResponses(page);
+    await page.goto(domainsUrl);
+    const table = tableOf(page);
+    await expect(page.getByRole('heading', { name: 'Domains', exact: true })).toBeVisible();
+    const link = page.getByRole('link', { name: 'Domains', exact: true });
+    await expect(link).toHaveAttribute('aria-current', 'page');
+    await expect(link.locator('svg.lucide-globe')).toHaveAttribute('aria-hidden', 'true');
+    const subscriptionsNav = page.getByRole('navigation', { name: 'Admin navigation' }).getByRole('list')
+        .filter({ has: page.getByRole('link', { name: 'All Subscriptions', exact: true }) });
+    await expect(subscriptionsNav.getByRole('link')).toHaveText([
+        'All Subscriptions', 'Cost Allocation', 'Domains', 'Approval Requests', 'Renewals',
+    ]);
+    await expectCards(page, [31, 24, 7, 1]);
+    await expect(table.getByRole('columnheader')).toHaveText(columns);
+    await expect(rowsOf(page)).toHaveCount(15);
+    await expect(table.getByRole('cell', { name: 'Website fixture', exact: true })).toHaveCount(0);
+    await expect(table.getByRole('cell', { name: 'Software fixture', exact: true })).toHaveCount(0);
+    const firstRow = table.getByRole('row').filter({ hasText: longDomain });
+    await expect(firstRow.getByRole('cell', { name: /USD 12\.50 monthly equivalent.*Unverified source/ })).toBeVisible();
+    await expect(firstRow.getByRole('cell', { name: 'Not set', exact: true })).toBeVisible();
+    const view = firstRow.getByRole('button', { name: 'View ' + longDomain });
+    const edit = firstRow.getByRole('button', { name: 'Edit ' + longDomain });
+    await expect(view.locator('svg.lucide-eye')).toHaveAttribute('aria-hidden', 'true');
+    await expect(edit.locator('svg.lucide-pencil')).toHaveAttribute('aria-hidden', 'true');
+
+    const pagination = page.getByRole('navigation', { name: /Pagination/i });
+    await pagination.getByRole('button', { name: 'Next', exact: true }).click();
+    await expect(pagination.getByRole('button', { name: 'Page 2', exact: true })).toHaveAttribute('aria-current', 'page');
+    expect(state.reads.at(-1)).toMatchObject({ page: '2' });
+    await pagination.getByRole('button', { name: 'Page 3', exact: true }).click();
+    await expect(rowsOf(page)).toHaveCount(1);
+    await expect(table.getByRole('cell', { name: 'host-07.example', exact: true })).toBeVisible();
+
+    await page.getByRole('combobox', { name: 'Vendor', exact: true }).selectOption({ label: 'GoDaddy' });
+    await expect(rowsOf(page)).toHaveCount(15);
+    expect(Number(state.reads.at(-1).page ?? 1)).toBe(1);
+    expect(state.reads.at(-1)).toMatchObject({ vendorId: '61' });
+    await page.getByRole('combobox', { name: 'Billing cycle', exact: true }).selectOption('two_year');
+    await expect(table.getByRole('cell', { name: 'g-d-24.example', exact: true })).toBeVisible();
+    expect(state.reads.at(-1)).toMatchObject({ vendorId: '61', billingCycle: 'two_year' });
+    await expect(table.getByRole('cell', { name: nextRenewal, exact: true })).toBeVisible();
+    await page.getByRole('combobox', { name: 'Status', exact: true }).selectOption({ label: 'Draft' });
+    await expect(page.getByText('No domains found.', { exact: true })).toBeVisible();
+    expect(state.reads.at(-1)).toMatchObject({ status: 'draft', billingCycle: 'two_year', vendorId: '61' });
+    await expectCards(page, [31, 24, 7, 1]);
+
+    await page.getByRole('button', { name: 'Clear search and filters', exact: true }).click();
+    await searchDomains(page, 'HOST-07');
+    await expect(rowsOf(page)).toHaveCount(1);
+    await expect(table.getByRole('cell', { name: 'host-07.example', exact: true })).toBeVisible();
+    expect(state.reads.at(-1).q.toLowerCase()).toBe('host-07');
+    await page.getByRole('button', { name: 'Clear search and filters', exact: true }).click();
+
+    await page.setViewportSize({ width: 375, height: 850 });
+    await page.reload();
+    await expect(rowsOf(page)).toHaveCount(15);
+    const region = page.getByRole('region', { description: 'Scroll to see more columns' });
+    expect(await region.evaluate(element => element.scrollWidth > element.clientWidth)).toBe(true);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    const nameCell = firstRow.getByRole('cell', { name: longDomain, exact: true });
+    const wordStyle = await nameCell.evaluate(cell => {
+        const { overflowWrap, wordBreak } = getComputedStyle(cell);
+        return { overflowWrap, wordBreak };
+    });
+    expect(wordStyle.overflowWrap).not.toBe('anywhere');
+    expect(wordStyle.wordBreak).not.toBe('break-all');
+    expect((await view.boundingBox()).y).toBe((await edit.boundingBox()).y);
+});
+
+test('Add, View and Edit use a domain-only catalog and scoped mutations while All Subscriptions keeps other services', async ({ page }) => {
+    const state = await useDomainResponses(page);
+    await page.goto(domainsUrl);
+    const addButton = page.getByRole('button', { name: 'Add Domain', exact: true });
+    await addButton.click();
+    const add = page.getByRole('dialog', { name: 'Add Domain', exact: true });
+    const vendor = add.getByRole('combobox', { name: 'Vendor', exact: true });
+    const product = add.getByRole('combobox', { name: 'Product', exact: true });
+    await expect(product).toBeDisabled();
+    await vendor.selectOption({ label: 'Additional Registrar' });
+    await expect(vendor.getByRole('option', { name: 'WIX', exact: true })).toHaveCount(0);
+    await product.selectOption({ label: 'Domain Registration Plus' });
+    await add.getByLabel('Domain name', { exact: true }).fill('aa-new-domain.example');
+    await add.getByRole('combobox', { name: 'Billing cycle', exact: true }).selectOption({ label: 'Yearly' });
+    await add.getByRole('button', { name: 'Save Draft', exact: true }).click();
+    await expect(add).toBeHidden();
+    expect(state.writes.at(-1)).toMatchObject({ method: 'POST', draft: {
+        subscriptionName: 'aa-new-domain.example', vendorId: 63, productId: 73, billingCycle: 'yearly', scopeType: 'unassigned',
+    } });
+    await expectCards(page, [32, 24, 7, 1]);
+
+    const table = tableOf(page);
+    const row = table.getByRole('row').filter({ hasText: 'aa-new-domain.example' });
+    await expect(row.getByRole('cell', { name: 'Additional Registrar', exact: true })).toBeVisible();
+    const openView = row.getByRole('button', { name: 'View aa-new-domain.example', exact: true });
+    await openView.click();
+    const view = page.getByRole('dialog', { name: 'aa-new-domain.example', exact: true });
+    await expect(view.getByText('Additional Registrar', { exact: true })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(openView).toBeFocused();
+
+    await row.getByRole('button', { name: 'Edit aa-new-domain.example', exact: true }).click();
+    const edit = page.getByRole('dialog', { name: 'Edit Domain', exact: true });
+    await expect(edit.getByRole('combobox', { name: 'Vendor', exact: true })).toHaveValue('63');
+    await expect(edit.getByRole('combobox', { name: 'Product', exact: true })).toHaveValue('73');
+    await edit.getByLabel('Domain name', { exact: true }).fill('aa-renamed-domain.example');
+    await edit.getByRole('button', { name: 'Save Draft', exact: true }).click();
+    await expect(edit).toBeHidden();
+    expect(state.writes.at(-1)).toMatchObject({ method: 'PATCH', id: 301, draft: {
+        subscriptionName: 'aa-renamed-domain.example', vendorId: 63, productId: 73, revision: 'domain-test-301',
+    } });
+    expect(state.catalogs).toBeGreaterThanOrEqual(2);
+
+    await page.reload();
+    await expect(table.getByRole('cell', { name: 'aa-renamed-domain.example', exact: true })).toBeVisible();
+    await expect(table.getByRole('cell', { name: 'aa-new-domain.example', exact: true })).toHaveCount(0);
+    await page.goto(allUrl);
+    const all = page.getByRole('table', { name: 'Subscription register', exact: true });
+    await expect(all.locator('tbody tr')).toHaveCount(2);
+    await expect(all.getByRole('cell', { name: 'Website fixture', exact: true })).toBeVisible();
+    await expect(all.getByRole('cell', { name: 'Software fixture', exact: true })).toBeVisible();
+    await expect(all.getByRole('cell', { name: 'aa-renamed-domain.example', exact: true })).toHaveCount(0);
+});
+
+test('All Subscriptions paginates and filters the non-domain collection', async ({ page }) => {
+    const state = await useDomainResponses(page);
+    state.otherServices.push(...Array.from({ length: 14 }, (_, index) => ({
+        id: 910 + index,
+        subscriptionName: 'Future GoDaddy service ' + String(index + 1).padStart(2, '0'),
+        vendorId: 61, vendorName: 'GoDaddy', productName: 'Software licence', categoryName: 'Software',
+        status: index === 13 ? 'active' : 'draft',
+    })));
+    await page.goto(allUrl);
+    const table = page.getByRole('table', { name: 'Subscription register', exact: true });
+    const rows = table.locator('tbody tr');
+    await expect(rows).toHaveCount(15);
+    await page.getByRole('button', { name: 'Next', exact: true }).click();
+    await expect(rows).toHaveCount(1);
+    await expect(table.getByRole('cell', { name: 'Future GoDaddy service 14', exact: true })).toBeVisible();
+    await page.getByRole('searchbox', { name: 'Search subscriptions', exact: true }).fill('Future GoDaddy service');
+    await page.getByRole('button', { name: 'Search', exact: true }).click();
+    await expect(rows).toHaveCount(14);
+    await page.getByRole('button', { name: 'Filter', exact: true }).click();
+    await page.getByRole('combobox', { name: 'Status', exact: true }).selectOption('Active');
+    await expect(rows).toHaveCount(1);
+    await expect(table.getByRole('cell', { name: 'Future GoDaddy service 14', exact: true })).toBeVisible();
+    await page.reload();
+    await expect(rows).toHaveCount(15);
+    await expect(table.getByRole('cell', { name: longDomain, exact: true })).toHaveCount(0);
+});
+
+test('Domains distinguishes unavailable data from an empty result and respects read-only access', async ({ page }) => {
+    const state = await useDomainResponses(page);
+    state.unavailable = true;
+    state.canEdit = false;
+    await page.goto(domainsUrl);
+    await expect(page.getByRole('alert')).toContainText('Domains are temporarily unavailable.');
+    await expect(page.getByText('No domains found.', { exact: true })).toHaveCount(0);
+
+    state.unavailable = false;
+    await page.getByRole('button', { name: 'Retry', exact: true }).click();
+    await expect(rowsOf(page)).toHaveCount(15);
+    const add = page.getByRole('button', { name: 'Add Domain', exact: true });
+    if (await add.count()) await expect(add).toBeDisabled();
+    const edit = rowsOf(page).first().getByRole('button', { name: /^Edit / });
+    if (await edit.count()) await expect(edit).toBeDisabled();
+    await expect(rowsOf(page).first().getByRole('button', { name: /^View / })).toBeEnabled();
+    expect(state.writes).toHaveLength(0);
+});

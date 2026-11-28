@@ -1,0 +1,102 @@
+'use strict';
+
+const { subscriptionScope } = require('../finance/financial-read.service.js');
+const { calculateLicenseSeatMetrics, readOperationalPoolMetrics } = require('../licenses/license-operational-metrics.js');
+const { createOrganizationRepository } = require('../organization/organization.repository.js');
+const { statuses } = require('../reports/reports.definition.js');
+const { operationalSubscriptions } = require('../subscriptions/subscription-demo.repository.js');
+const { filterDashboardSubscriptions, organizationFields } = require('./it-dashboard-scope.js');
+
+async function readItDashboardFilterOptions(db, { asOf, filters, mayReadSubscriptions, mayReadLicenses, mayReadExpenditure }) {
+  let buhs = [], divisions = [], departments = [], vendors = [];
+  const calendarYears = new Set([Number(asOf.slice(0, 4))]);
+  if (filters.calendarYear !== undefined) calendarYears.add(filters.calendarYear);
+  if (mayReadSubscriptions || mayReadLicenses) {
+    const directory = createOrganizationRepository(() => db);
+    const options = { hideEmployeeBuhCodes: true };
+    const vendorOptions = db('vendors as v').select('v.id', 'v.vendor_name as name').orderBy('v.vendor_name').orderBy('v.id');
+    if (!mayReadSubscriptions) {
+      vendorOptions.whereExists(db('subscriptions as s')
+        .join('subscription_license_pools as pool', 'pool.subscription_id', 's.id')
+        .join('license_types as lt', 'lt.id', 'pool.license_type_id')
+        .whereColumn('s.vendor_id', 'v.id').where({ 's.status': 'active', 'pool.status': 'active', 'lt.status': 'active' })
+        .select(db.raw('1')));
+    }
+    const [buhRows, divisionRows, departmentRows, vendorRows] = await Promise.all([
+      directory.listBuh(options), directory.listDivisions(options), directory.listDepartments(options), vendorOptions,
+    ]);
+    buhs = buhRows.map(row => ({ id: Number(row.id), name: row.displayLabel ?? row.buhName ?? row.buhCode ?? 'BUH ' + row.id }));
+    divisions = divisionRows.map(row => ({ id: Number(row.id), name: row.divisionName, buhId: row.buh ? Number(row.buh.id) : null }));
+    departments = departmentRows.map(row => ({
+      id: Number(row.id), name: row.departmentName, divisionId: row.division ? Number(row.division.id) : null,
+      buhId: row.buh ? Number(row.buh.id) : null,
+    }));
+    vendors = vendorRows.map(row => ({ ...row, id: Number(row.id) }));
+  }
+  if (mayReadSubscriptions) {
+    const invoices = await db('subscription_invoices').whereNotNull('invoice_date')
+      .distinct(db.raw('YEAR(invoice_date) AS year'));
+    for (const { year } of invoices) calendarYears.add(Number(year));
+  }
+  if (mayReadExpenditure) {
+    const postings = await db('subscription_cost_allocation_months').whereNotNull('posted_at')
+      .whereRaw('CHAR_LENGTH(TRIM(approval_reference)) > 0').distinct(db.raw('YEAR(period_month) AS year'));
+    for (const { year } of postings) calendarYears.add(Number(year));
+  }
+  return { calendarYears: [...calendarYears].sort((a, b) => b - a), financialYearStartMonth: null, buhs, divisions, departments,
+    vendors, statuses };
+}
+
+function currentPortfolio(db, filters, asOf) {
+  return filterDashboardSubscriptions(db, operationalSubscriptions(subscriptionScope(db)), filters, asOf);
+}
+
+async function readItDashboardPortfolio(db, filters, asOf) {
+  return currentPortfolio(db, filters, asOf).select('s.id', 's.status');
+}
+
+async function countActiveVendors(db, filters, asOf) {
+  const query = db('vendors as v').where('v.status', 'active');
+  if (filters.vendorId !== undefined) query.where('v.id', filters.vendorId);
+  if (filters.status !== undefined || organizationFields.some(key => filters[key] !== undefined)) {
+    query.whereExists(currentPortfolio(db, filters, asOf).whereColumn('s.vendor_id', 'v.id').select(db.raw('1')));
+  }
+  const { total } = await query.count('* as total').first();
+  return Number(total);
+}
+
+function seatRollup(purchased, assigned, occupied) {
+  const usage = calculateLicenseSeatMetrics(purchased, occupied);
+  return {
+    purchased: usage.totalPurchased, assigned, pending: occupied - assigned, occupied,
+    available: usage.totalAvailable, unallocatedPercentage: usage.unallocatedPercentage,
+    utilization: calculateLicenseSeatMetrics(purchased, assigned).utilizationPercentage,
+    occupancyPercentage: usage.utilizationPercentage,
+  };
+}
+
+function summarizePoolRows(rows) {
+  const totals = { purchased: 0, assigned: 0, occupied: 0 };
+  for (const { purchasedSeats, assignedSeats, occupiedSeats } of rows) {
+    totals.purchased += purchasedSeats;
+    totals.assigned += assignedSeats;
+    totals.occupied += occupiedSeats;
+  }
+  return seatRollup(totals.purchased, totals.assigned, totals.occupied);
+}
+
+async function readItDashboardSeats(db, subscriptionIds) {
+  const rows = await readOperationalPoolMetrics(db, { subscriptionIds });
+  const bySubscription = new Map();
+  for (const pool of rows) {
+    const group = bySubscription.get(pool.subscriptionId) ?? { subscriptionName: pool.subscriptionName, rows: [] };
+    group.rows.push(pool);
+    bySubscription.set(pool.subscriptionId, group);
+  }
+  const items = [...bySubscription].map(([subscriptionId, group]) => ({
+    subscriptionId, subscriptionName: group.subscriptionName, ...summarizePoolRows(group.rows),
+  })).sort((a, b) => a.subscriptionName.localeCompare(b.subscriptionName) || a.subscriptionId - b.subscriptionId);
+  return { totals: { activePools: rows.length, ...summarizePoolRows(rows) }, items };
+}
+
+module.exports = { readItDashboardFilterOptions, readItDashboardPortfolio, countActiveVendors, readItDashboardSeats };

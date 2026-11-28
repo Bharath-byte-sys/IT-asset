@@ -1,0 +1,238 @@
+.user-access-page,
+.user-access-dialog {
+  --access-inline: clamp(14px, 3vw, 24px);
+}
+
+.user-access-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: end;
+  padding: 0 var(--access-inline) 18px;
+}
+
+.user-access-filters > label {
+  flex: 1 1 120px;
+}
+
+.user-access-search-field {
+  flex: 1 1 245px;
+}
+
+.user-access-search {
+  display: flex;
+  gap: 6px;
+  min-width: 0;
+}
+
+.user-access-search button {
+  flex: none;
+}
+
+.user-access-note,
+.user-access-error {
+  margin: 0 var(--access-inline) 14px;
+  padding: 10px 12px;
+  border-radius: var(--ui-radius-sm);
+  background: var(--ui-accent-soft);
+  color: var(--ui-text);
+  font-size: .875rem;
+  overflow-wrap: anywhere;
+}
+
+.user-access-error {
+  color: var(--ui-danger);
+  background: color-mix(in srgb, var(--ui-danger) 8%, var(--ui-surface));
+}
+
+.user-access-error p {
+  margin: 0 0 7px;
+}
+
+.user-access-page .admin-data-table tbody th {
+  background: transparent;
+}
+
+.user-access-page .admin-data-table tbody td {
+  vertical-align: top;
+}
+
+.user-access-page .admin-data-table tbody td small {
+  color: var(--ui-muted);
+  white-space: nowrap;
+}
+
+.user-access-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 220px;
+}
+
+.user-access-scope-summary {
+  display: grid;
+  gap: 5px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.user-access-dialog {
+  width: min(580px, calc(100% - 24px));
+}
+
+.user-access-dialog .admin-records-dialog-content {
+  justify-items: stretch;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.user-access-dialog h2 {
+  padding-inline-end: 36px;
+}
+
+.user-access-dialog h3 {
+  margin: 0;
+  font-size: 1rem;
+}
+
+.user-access-form,
+.user-access-form fieldset,
+.user-access-scope-fields {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+
+.user-access-form fieldset,
+.permission-matrix fieldset {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.user-access-form textarea,
+.user-access-search input {
+  min-width: 0;
+  width: 100%;
+  min-height: var(--ui-control-size);
+  box-sizing: border-box;
+  padding: 8px 11px;
+  border: 1px solid var(--ui-control-border);
+  border-radius: var(--ui-radius-sm);
+  background: var(--ui-input);
+  color: var(--ui-text);
+  font: inherit;
+  font-weight: 400;
+}
+
+.user-access-dialog :is(input, select, textarea, button):focus-visible,
+.permission-matrix :is(input, select, textarea, button):focus-visible {
+  outline: 2px solid var(--ui-focus);
+  outline-offset: 2px;
+}
+
+.user-access-dialog .user-access-error {
+  margin: 0;
+  color: var(--ui-danger);
+}
+
+.user-access-callout {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: var(--ui-radius-sm);
+  background: var(--ui-accent-soft);
+  font-size: .875rem;
+}
+
+.user-access-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(190px, 100%), 1fr));
+  gap: 12px;
+  margin: 0;
+}
+
+.user-access-facts dt {
+  font-weight: 650;
+}
+
+.user-access-facts dd {
+  margin: 2px 0 0;
+  color: var(--ui-muted);
+  overflow-wrap: anywhere;
+}
+
+.user-access-form ul {
+  margin: 0;
+  padding-inline-start: 20px;
+}
+
+.user-access-form .user-access-scope-list {
+  padding: 0;
+  list-style: none;
+}
+
+.user-access-scope-list li {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 0;
+  border-block-start: 1px solid var(--ui-border);
+}
+
+.user-access-role-editor {
+  display: grid;
+  gap: 12px;
+  padding-inline: var(--access-inline);
+  padding-block-end: 18px;
+}
+
+.user-access-role-editor p {
+  margin: 0;
+}
+
+.user-access-role-editor .user-access-filters {
+  max-width: 440px;
+  padding: 0;
+}
+
+.permission-matrix .admin-data-table {
+  min-width: 560px;
+}
+
+.permission-matrix th code {
+  display: block;
+  color: var(--ui-muted);
+  font-size: .78rem;
+}
+
+.permission-matrix .permission-matrix__group th {
+  background: var(--ui-accent-soft);
+  color: var(--ui-text);
+}
+
+.permission-matrix__grant {
+  width: 16%;
+  white-space: nowrap;
+}
+
+.permission-matrix__grant input {
+  width: 17px;
+  height: 17px;
+  accent-color: var(--ui-accent);
+}
+
+.permission-matrix__granted {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.permission-matrix__granted svg {
+  color: var(--ui-accent);
+}
+
+.permission-matrix__missing {
+  color: var(--ui-muted);
+}

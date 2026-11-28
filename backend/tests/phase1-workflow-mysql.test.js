@@ -1,0 +1,489 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const { randomBytes } = require('node:crypto');
+const { once } = require('node:events');
+const { readdirSync } = require('node:fs');
+const path = require('node:path');
+const test = require('node:test');
+const express = require('express');
+const knex = require('knex');
+const ExcelJS = require('exceljs');
+const PDFDocument = require('pdfkit');
+const { readDatabaseConfig } = require('../src/config/database.js');
+const { loadEnvironment } = require('../src/config/env.js');
+const { errorHandler } = require('../src/middleware/errorHandler.js');
+const { createApprovalsService } = require('../src/modules/approvals/approvals.service.js');
+const { createAuthRepository } = require('../src/modules/auth/auth.repository.js');
+const { createAuthService, hashPassword } = require('../src/modules/auth/auth.service.js');
+const { createCostAllocationService } = require('../src/modules/cost-allocation/cost-allocation.service.js');
+const { createBusinessDashboardService } = require('../src/modules/dashboard/business-dashboard.service.js');
+const { createLicenseAllocationRepository } = require('../src/modules/licenses/license-allocation.repository.js');
+const { createLicenseAllocationRoutes } = require('../src/modules/licenses/license-allocation.routes.js');
+const { createLicenseAllocationService } = require('../src/modules/licenses/license-allocation.service.js');
+const { createLicenseExitService } = require('../src/modules/licenses/license-exit.service.js');
+const { createLicenseSetupService } = require('../src/modules/licenses/license-setup.service.js');
+const { jobKeys, runNotificationJobs } = require('../src/modules/notifications/notification-jobs.js');
+const { createOrganizationAccessPolicy } = require('../src/modules/organization-access/organization-access.policy.js');
+const { createOrganizationAccessRepository } = require('../src/modules/organization-access/organization-access.repository.js');
+const { createOrganizationRepository } = require('../src/modules/organization/organization.repository.js');
+const { createOrganizationService } = require('../src/modules/organization/organization.service.js');
+const { createRenewalService } = require('../src/modules/renewals/renewal.service.js');
+const { getReportDefinition, reports: reportDefinitions } = require('../src/modules/reports/reports.definition.js');
+const { exportReport } = require('../src/modules/reports/reports.export.js');
+const { readLicenseReport } = require('../src/modules/reports/license-reports.repository.js');
+const { sortReportRows } = require('../src/modules/reports/report-sort.js');
+const { createReportsService } = require('../src/modules/reports/reports.service.js');
+const { createSubscriptionRepository } = require('../src/modules/subscriptions/subscription.repository.js');
+const { createSubscriptionService } = require('../src/modules/subscriptions/subscription.service.js');
+const { createCatalogRepository } = require('../src/modules/vendors/catalog.repository.js');
+const { createCatalogService } = require('../src/modules/vendors/catalog.service.js');
+
+const fixturePassword = 'Phase one fixture use only!';
+const origin = 'http://localhost:5173';
+const roles = {
+  admin: ['settings.manage', 'requests.monitor', 'dashboard.admin.view', 'licenses.view', 'licenses.allocate', 'licenses.revoke'],
+  it_manager: ['requests.submit', 'subscriptions.view', 'subscriptions.update'],
+  business_user: ['organization.finance.view'],
+};
+
+async function migrateFixture(db) {
+  const directory = path.resolve(__dirname, '../database/migrations');
+  await db.migrate.latest({ migrationSource: {
+    getMigrations: () => readdirSync(directory).filter(file => file.endsWith('.cjs')).sort(),
+    getMigrationName: file => file,
+    // Staging retirement is expressly restricted to the configured main schema.
+    getMigration: file => file === '20261118000012_drop_employee_import_staging.cjs'
+      ? { up: async () => {}, down: async () => {} } : require(path.join(directory, file)),
+  } });
+}
+
+async function seedIdentities(db) {
+  const units = {};
+  for (const name of ['North', 'South']) {
+    const [buhId] = await db('buh_master').insert({ buh_code: 'PHASE1-' + name });
+    const [divisionId] = await db('divisions').insert({ division_name: name + ' Division', buh_id: buhId });
+    const [departmentId] = await db('departments').insert({ department_name: name + ' Department', division_id: divisionId });
+    units[name] = { buhId, divisionId, departmentId };
+  }
+  const employees = await db('employees').insert({ employee_code: 'PHASE1-ADMIN', full_name: 'Fixture Admin',
+    work_email: 'phase1-admin@example.invalid' });
+  const principal = {};
+  const passwordHash = await hashPassword(fixturePassword);
+  for (const [code, grants] of Object.entries(roles)) {
+    const [roleId] = await db('roles').insert({ code, name: code });
+    for (const grant of grants) {
+      const [permissionId] = await db('permissions').insert({ code: grant });
+      await db('role_permissions').insert({ role_id: roleId, permission_id: permissionId });
+    }
+    const [employeeId] = code === 'admin' ? employees : await db('employees').insert({
+      employee_code: 'PHASE1-' + code, full_name: 'Fixture ' + code, work_email: 'phase1-' + code + '@example.invalid',
+    });
+    const [id] = await db('users').insert({ employee_id: employeeId, role_id: roleId, password_hash: passwordHash,
+      status: 'active', password_change_required: false });
+    principal[code] = { id, employeeId, role: code };
+  }
+  const buh = principal.business_user;
+  await db('user_organization_scopes').insert({ user_id: buh.id, buh_id: units.North.buhId });
+  const [departmentEmployee] = await db('employees').insert({ employee_code: 'PHASE1-DEPT-HEAD',
+    full_name: 'Fixture Department Head', work_email: 'phase1-dept-head@example.invalid' });
+  const [departmentHeadId] = await db('users').insert({ employee_id: departmentEmployee,
+    role_id: db('roles').where('code', 'business_user').select('id').limit(1), password_hash: passwordHash,
+    status: 'active', password_change_required: false });
+  await db('user_organization_scopes').insert({ user_id: departmentHeadId, department_id: units.North.departmentId });
+  return { admin: principal.admin, manager: principal.it_manager, buh,
+    departmentHead: { id: departmentHeadId, role: 'business_user' }, ...units };
+}
+
+async function newEmployees(db, names, departmentId) {
+  const ids = {};
+  for (const name of names) {
+    [ids[name]] = await db('employees').insert({ employee_code: 'PHASE1-' + name, full_name: 'Fixture ' + name,
+      work_email: 'phase1-' + name.toLowerCase() + '@example.invalid', department_id: departmentId });
+  }
+  return ids;
+}
+
+async function setClock(db, date) {
+  await db.raw('SET timestamp = ?', [Date.parse(date + 'T13:00:00Z') / 1000]);
+  const [[{ today }]] = await db.raw("SELECT DATE_FORMAT(UTC_DATE(), '%Y-%m-%d') AS today");
+  assert.equal(today, date);
+}
+
+async function verifyWorkflow(db, fixture) {
+  const { admin, manager, buh, departmentHead, North, South } = fixture;
+  const database = () => db;
+  const catalog = createCatalogService(createCatalogRepository(database));
+  const subscriptions = createSubscriptionService(createSubscriptionRepository(database));
+  const approvals = createApprovalsService({ database });
+  const setup = createLicenseSetupService(database);
+  const allocations = createLicenseAllocationService(createLicenseAllocationRepository(database));
+  const organization = createOrganizationService(createOrganizationRepository(database));
+  const reports = createReportsService({ database });
+  const report = (name, filters) => reports.report(getReportDefinition(name), filters);
+  const unapprovedCosts = createCostAllocationService({ database });
+  const business = createBusinessDashboardService(createOrganizationAccessPolicy(createOrganizationAccessRepository(database)));
+  const start = '2026-12-01';
+  const revisionDay = '2027-01-05';
+  const renewalDay = '2027-01-27';
+  const december = { month: '2026-12' };
+  const audit = { actorUserId: admin.id };
+
+  await setClock(db, start);
+  const workers = await newEmployees(db, ['Source', 'Replacement'], null);
+  for (const employeeId of [workers.Source, workers.Replacement]) {
+    await organization.updateEmployee(employeeId, North.departmentId, {}, admin.id);
+  }
+  const vendor = await catalog.createVendor({ vendorName: 'Fixture Supplier', vendorCode: 'PHASE1-SUP' }, audit);
+  assert.ok(await db('audit_logs').where({ action: 'vendor_created', record_id: vendor.id }).first('id'));
+  const category = await catalog.createProductCategory({ categoryName: 'Fixture Software' });
+  const product = await catalog.createProduct({ productName: 'Fixture Software A', vendorId: vendor.id, categoryId: category.id }, audit);
+  const otherProduct = await catalog.createProduct({ productName: 'Fixture Software B', vendorId: vendor.id, categoryId: category.id }, audit);
+  assert.notEqual(product.id, otherProduct.id);
+  assert.deepEqual(await db('products').where('vendor_id', vendor.id).orderBy('id').pluck('id'), [product.id, otherProduct.id]);
+  await assert.rejects(db('products').insert({ vendor_id: vendor.id + 1000, category_id: category.id,
+    product_name: 'Fixture missing vendor' }), { code: 'ER_NO_REFERENCED_ROW_2' });
+  const secondVendor = await catalog.createVendor({ vendorName: 'Fixture Second Supplier' }, audit);
+  await assert.rejects(db('subscriptions').insert({ vendor_id: secondVendor.id, product_id: product.id,
+    subscription_name: 'Fixture mismatched product' }), { code: 'ER_NO_REFERENCED_ROW_2' });
+  const type = await setup.createType({ code: 'PHASE1-SEAT', name: 'Fixture Named Seat', isExclusive: false });
+  const extraType = await setup.createType({ code: 'PHASE1-EXTRA', name: 'Fixture Additional Seat', isExclusive: false });
+  await approvals.saveSettings(admin, { mode: 'always_required', approverUserIds: [admin.id], expectedRevision: null });
+
+  async function approvePurchase(name, purchasedQuantity, unitPrice, departmentId = null) {
+    const options = { userId: manager.id, nonDomainOnly: true };
+    const draft = await subscriptions.createDraft({ subscriptionName: name, vendorId: vendor.id, productId: product.id,
+      billingCycle: 'monthly', scopeType: departmentId ? 'department' : 'organization', scopeId: departmentId }, options);
+    // The draft editor doesn't set these contacts. Seed them for the notification and renewal checks.
+    await db('subscriptions').where('id', draft.id).update({ owner_employee_id: manager.employeeId,
+      responsible_it_manager_user_id: manager.id });
+    const saved = await subscriptions.get(draft.id, options);
+    const planName = `${name} plan`;
+    const pending = await approvals.submitSubscription(manager, draft.id, { revision: saved.revision, planName,
+      licenseTypeId: type.id, purchasedQuantity, currency: 'USD', billingCycle: 'monthly', effectiveFrom: start,
+      renewalDate: renewalDay, unitPrice, verified: true, reason: 'Fixture only' });
+    assert.equal(pending.subscriptionStatus, 'pending_approval');
+    assert.equal(await db('subscription_license_pools').where('subscription_id', draft.id).first('id'), undefined);
+    assert.throws(() => approvals.decide(manager, pending.item.id, 'approve', { remarks: null }), { status: 403 });
+    const result = await approvals.decide(admin, pending.item.id, 'approve', { remarks: null });
+    assert.equal(result.item.status, 'approved');
+    const subscription = await subscriptions.get(draft.id, options);
+    assert.equal(subscription.status, 'active');
+    const term = await db('subscription_terms').where('subscription_id', draft.id).first('id', 'plan_name');
+    assert.equal(term.plan_name, planName);
+    const pool = await db('subscription_license_pools').where('subscription_id', draft.id).first('id', 'purchased_quantity');
+    const period = await db('subscription_financial_history').where('subscription_term_id', term.id).first('id', 'total_amount');
+    assert.equal(pool.purchased_quantity, purchasedQuantity);
+    assert.equal(await db('notification_logs').where({ source_module: 'approvals', source_record_id: pending.item.id,
+      notification_type: 'approved', recipient_user_id: manager.id }).first('recipient_user_id').then(row => row.recipient_user_id), manager.id);
+    return { subscription, term, pool, period };
+  }
+
+  const main = await approvePurchase('Fixture shared purchase', 20, '500');
+  assert.equal(main.period.total_amount, '10000.00');
+  const secondary = await approvePurchase('Fixture secondary purchase', 1, '10', South.departmentId);
+  assert.equal(secondary.period.total_amount, '10.00');
+  assert.deepEqual(await db('subscriptions').where('product_id', product.id).orderBy('id').pluck('id'),
+    [main.subscription.id, secondary.subscription.id]);
+  await assert.rejects(db('vendors').where('id', vendor.id).delete(), { code: 'ER_ROW_IS_REFERENCED_2' });
+  const additionalPool = await setup.createPool({ subscriptionId: secondary.subscription.id, subscriptionRevision: secondary.subscription.revision,
+    purchasedQuantity: 2, licenseTypeId: extraType.id, verified: true, contractBoundaryVerified: true });
+  assert.equal((await db('subscription_license_pools').where('subscription_id', secondary.subscription.id)).length, 2);
+
+  const assigned = await allocations.allocate({ poolId: main.pool.id, employeeId: workers.Source,
+    effectiveDate: start, reason: 'Fixture original allocation' }, manager.id);
+  const replacement = await allocations.reassign(String(assigned.id), { employeeId: workers.Replacement,
+    effectiveDate: start, reason: 'Fixture reassignment' }, manager.id);
+  assert.equal((await allocations.get(String(assigned.id))).status, 'revoked');
+  const beforeTransfer = await report('employee-allocations', { vendorId: String(vendor.id) });
+  assert.ok(beforeTransfer.rows.some(row => row.employeeId === workers.Replacement && row.departmentName === 'North Department'));
+  const [southEmployee] = Object.values(await newEmployees(db, ['South-Worker'], null));
+  await organization.updateEmployee(southEmployee, South.departmentId, {}, admin.id);
+  await allocations.allocate({ poolId: main.pool.id, employeeId: southEmployee, effectiveDate: start,
+    reason: 'Fixture South allocation' }, manager.id);
+
+  await unapprovedCosts.addRule(main.subscription.id, { method: 'seat_based', effectiveFrom: start, targets: [] }, admin.id);
+  await setClock(db, revisionDay);
+  const preview = await unapprovedCosts.preview(main.subscription.id, { ...december, recognitionMethod: 'calendar_days' });
+  assert.deepEqual(preview.issues, []);
+  assert.deepEqual(preview.totals, [{ currency: 'USD', recognizedAmount: '10000.00', allocatedAmount: '1000.00',
+    unusedAmount: '9000.00', pendingAmount: '0.00', unattributedAmount: '0.00', reconciled: true }]);
+  assert.ok(preview.lines.some(line => line.departmentId === North.departmentId && Number(line.amount) > 0),
+    JSON.stringify(preview.lines));
+  assert.ok(preview.lines.some(line => line.departmentId === South.departmentId && Number(line.amount) > 0));
+  assert.ok(preview.lines.some(line => line.departmentId === null && Number(line.amount) > 0));
+  const reportFilters = { from: start, to: '2026-12-31', vendorId: String(vendor.id) };
+  assert.equal((await report('department-expenditure', reportFilters)).pagination.total, 0);
+  await assert.rejects(unapprovedCosts.post(main.subscription.id, december, admin.id), { code: 'ACCOUNTING_POLICY_APPROVAL_REQUIRED' });
+  const approvedFixtureCosts = createCostAllocationService({ database,
+    approvedPolicy: async () => ({ ...preview.assumptions, closingMethod: 'completed_month', approvalReference: 'Isolated fixture' }),
+  });
+  assert.equal((await approvedFixtureCosts.post(main.subscription.id, december, admin.id)).status, 'posted');
+  assert.equal((await approvedFixtureCosts.close(main.subscription.id, december, admin.id)).status, 'closed');
+  const [departmentRows, divisionRows, buhRows] = await Promise.all(['department', 'division', 'buh']
+    .map(level => report(level + '-expenditure', reportFilters).then(result => result.rows)));
+  const sum = rows => rows.reduce((total, row) => total + Math.round(Number(row.amount) * 100), 0);
+  assert.deepEqual(departmentRows.map(row => [row.departmentName, row.amount]).sort(),
+    [['North Department', '500.00'], ['South Department', '500.00']]);
+  assert.equal(sum(departmentRows), sum(divisionRows));
+  assert.equal(sum(divisionRows), sum(buhRows));
+  const session = user => ({ user, passwordChangeRequired: false });
+  for (const principal of [buh, departmentHead]) {
+    const dashboard = await business.getReport(session(principal), { month: december.month, departmentId: String(North.departmentId) });
+    assert.ok(dashboard.expenditure.currentMonth.some(row => Number(row.amount) > 0));
+    await assert.rejects(business.getReport(session(principal), { month: december.month,
+      departmentId: String(South.departmentId) }), { status: 403 });
+  }
+
+  const pool = (await setup.list({ canCreate: false, canRevise: true })).pools.find(row => row.id === main.pool.id);
+  assert.equal(pool.canRevise, true, pool.revisionUnavailableReason);
+  await setup.reviseCapacity(main.pool.id, { revision: pool.revision, purchasedQuantity: 25, effectiveFrom: revisionDay,
+    unitPrice: '550', reason: 'Fixture capacity and price revision' }, manager.id);
+  assert.deepEqual((await report('department-expenditure', reportFilters)).rows, departmentRows);
+
+  await organization.transferEmployee(workers.Replacement, { expectedDepartmentId: North.departmentId,
+    departmentId: South.departmentId, divisionId: South.divisionId, buhId: South.buhId, effectiveDate: revisionDay,
+    reason: 'Fixture employee changed departments' }, admin.id, {});
+  assert.deepEqual((await report('department-expenditure', reportFilters)).rows, departmentRows);
+  const histories = await report('license-movements', { vendorId: String(vendor.id) });
+  assert.ok(histories.rows.some(row => row.eventType === 'reassigned' && row.relatedAllocationId != null));
+  assert.ok(histories.rows.some(row => row.employeeName === 'Fixture Replacement' && row.departmentName === 'North Department'));
+
+  const exportFilters = { ...reportFilters, departmentId: String(North.departmentId) };
+  const definition = getReportDefinition('department-expenditure');
+  const source = (await reports.report(definition, exportFilters)).rows;
+  assert.equal(source.length, 1);
+  const [row] = source;
+  const expectedCells = [row.buhName, row.divisionName, row.departmentName, row.month, row.subscriptionCount,
+    row.currency, row.currency + ' ' + row.amount, row.currency + ' ' + row.annualizedAmount];
+  const workbook = new ExcelJS.Workbook();
+  const excelData = await reports.exportData(definition, { ...exportFilters, format: 'xlsx' });
+  assert.deepEqual(excelData.rows, source);
+  await workbook.xlsx.load((await exportReport(excelData)).buffer);
+  const sheet = workbook.getWorksheet('Report');
+  assert.equal(sheet.actualRowCount, 2);
+  assert.deepEqual(sheet.getRow(2).values.slice(1), expectedCells);
+
+  const pdfData = await reports.exportData(definition, { ...exportFilters, format: 'pdf' });
+  assert.deepEqual(pdfData.rows, source);
+  // Observe the text drawn by the real PDFKit renderer while it writes the file.
+  const drawText = test.mock.method(PDFDocument.prototype, 'text');
+  try {
+    const { buffer } = await exportReport(pdfData);
+    assert.equal(buffer.subarray(0, 5).toString(), '%PDF-');
+    const tableCells = drawText.mock.calls.filter(call => call.arguments[3]?.paragraphGap === 0)
+      .map(call => call.arguments[0]);
+    assert.deepEqual(tableCells, [...definition.columns.map(column => column.label), ...expectedCells.map(String)]);
+  } finally {
+    drawText.mock.restore();
+  }
+
+  await runNotificationJobs(db, { asOf: '2027-01-12', jobs: [jobKeys.renewal], force: true });
+  assert.ok(await db('notification_logs').where({ notification_type: 'renewal_due', source_record_id: main.term.id }).first('id'));
+  await setClock(db, renewalDay);
+  const renewals = createRenewalService({ database });
+  const original = await renewals.detail(main.term.id);
+  const reviewed = await renewals.review(main.term.id, { revision: original.revision, expectedRenewalCost: '18000.00',
+    renewalCurrency: 'USD', expectedSeats: 30, remarks: 'Fixture renewal quote' }, manager.id);
+  const queued = await renewals.submit(main.term.id, { revision: reviewed.revision }, manager.id);
+  await approvals.decide(admin, queued.approvalRequestId, 'approve', { remarks: null });
+  const approved = await renewals.detail(main.term.id);
+  const renewed = await renewals.complete(main.term.id, { revision: approved.revision, verified: true,
+    planName: 'Fixture renewed agreement', billingCycle: 'monthly', effectiveFrom: renewalDay, endDate: '2028-01-27',
+    renewalDate: '2027-02-27', currency: 'USD', pricingModel: 'per_seat', purchasedQuantity: 30, unitPrice: '600',
+    reason: 'Fixture verified renewal', autoRenewal: false }, admin.id);
+  assert.notEqual(renewed.successorTermId, main.term.id);
+  const periods = await db('subscription_financial_history').whereIn('subscription_term_id', [main.term.id, renewed.successorTermId])
+    .select('quantity', 'total_amount', db.raw("DATE_FORMAT(effective_to, '%Y-%m-%d') AS lastDay")).orderBy('effective_from');
+  assert.deepEqual(periods, [
+    { quantity: 20, total_amount: '10000.00', lastDay: '2027-01-04' },
+    { quantity: 25, total_amount: '13750.00', lastDay: '2027-01-26' },
+    { quantity: 30, total_amount: '18000.00', lastDay: null },
+  ]);
+  assert.deepEqual((await report('department-expenditure', reportFilters)).rows, departmentRows);
+
+  const secondAssignment = await allocations.allocate({ poolId: secondary.pool.id, employeeId: workers.Replacement,
+    effectiveDate: renewalDay, reason: 'Fixture second assignment before exit' }, manager.id);
+  const futureAssignment = await allocations.allocate({ poolId: additionalPool.id, employeeId: workers.Replacement,
+    effectiveDate: '2027-01-28', reason: 'Fixture future reservation before exit' }, manager.id);
+  const exitAllocationIds = [replacement.id, secondAssignment.id, futureAssignment.id];
+  const exitRows = () => db('license_allocations').where('employee_id', workers.Replacement).whereIn('id', exitAllocationIds)
+    .select('status', 'pending_deallocation').orderBy('id');
+  assert.deepEqual((await exitRows()).map(row => row.status), ['allocated', 'allocated', 'pending']);
+  const exits = createLicenseExitService(database);
+  assert.equal((await exits.markExited(workers.Replacement, { exitDate: renewalDay,
+    remarks: 'Fixture exit' }, admin.id)).flaggedAllocations, 3);
+  assert.deepEqual((await exitRows()).map(row => Boolean(row.pending_deallocation)), [true, true, true]);
+  const notices = await db('notification_logs').where({ notification_type: 'employee_exit_licenses',
+    source_module: 'employees', source_record_id: workers.Replacement }).select('recipient_user_id',
+    db.raw("JSON_UNQUOTE(JSON_EXTRACT(payload, '$.outstandingCount')) AS outstandingCount")).orderBy('recipient_user_id');
+  assert.deepEqual(notices.map(row => [row.recipient_user_id, Number(row.outstandingCount)]), [[admin.id, 3], [manager.id, 3]]);
+
+  const availability = async () => new Map((await report('license-utilization', { vendorId: String(vendor.id) }))
+    .rows.map(row => [row.poolId, row.unusedSeats]));
+  const beforeExit = await availability();
+  assert.equal((await exits.revokeAll(workers.Replacement, { revocationDate: renewalDay,
+    reason: 'Fixture reclaim after exit' }, admin.id)).reclaimedCount, 3);
+  assert.deepEqual((await exitRows()).map(row => row.status), ['revoked', 'revoked', 'revoked']);
+  const afterExit = await availability();
+  for (const poolId of [main.pool.id, secondary.pool.id, additionalPool.id]) {
+    assert.equal(afterExit.get(poolId), beforeExit.get(poolId) + 1);
+  }
+  assert.ok(await db('audit_logs').where({ action: 'employee_exit_licenses_revoked', record_id: workers.Replacement }).first('id'));
+  assert.ok(await db('audit_logs').where({ action: 'subscription_renewed', record_id: renewed.item.renewalId }).first('id'));
+  const eligibilityCheck = { poolId: secondary.pool.id, employeeId: southEmployee, effectiveDate: renewalDay,
+    reason: 'Fixture subscription eligibility check' };
+  for (const status of ['suspended', 'expired', 'cancelled']) {
+    const restoreActive = new Error('Restore the active fixture subscription');
+    await assert.rejects(db.transaction(async branch => {
+      const updated = await branch('subscriptions').where({ id: secondary.subscription.id, status: 'active' }).update({ status });
+      assert.equal(updated, 1);
+      const service = createLicenseAllocationService(createLicenseAllocationRepository(() => branch));
+      await assert.rejects(service.allocate(eligibilityCheck, manager.id), { code: 'LICENSE_ALLOCATION_INELIGIBLE', status: 409 });
+      assert.equal(await branch('license_allocations').where({ license_pool_id: secondary.pool.id,
+        employee_id: southEmployee }).first('id'), undefined);
+      throw restoreActive;
+    }), error => error === restoreActive);
+  }
+  assert.equal((await allocations.allocate(eligibilityCheck, manager.id)).status, 'allocated');
+}
+
+async function verifyLastSeat(db, { admin, North }) {
+  const [vendorId] = await db('vendors').insert({ vendor_name: 'Fixture Last Seat Vendor' });
+  const [categoryId] = await db('product_categories').insert({ category_name: 'Fixture Last Seat Category' });
+  const [productId] = await db('products').insert({ vendor_id: vendorId, category_id: categoryId, product_name: 'Fixture Last Seat Product' });
+  const [subscriptionId] = await db('subscriptions').insert({ vendor_id: vendorId, product_id: productId,
+    subscription_name: 'Fixture Last Seat Purchase', status: 'active' });
+  const [typeId] = await db('license_types').insert({ code: 'PHASE1-LAST-SEAT', name: 'Fixture Last Seat Type', is_exclusive: false });
+  const [poolId] = await db('subscription_license_pools').insert({ subscription_id: subscriptionId,
+    license_type_id: typeId, purchased_quantity: 2 });
+  const workers = await newEmployees(db, Array.from({ length: 21 }, (_, index) => 'Contender-' + index), North.departmentId);
+  const [existing, ...contenders] = Object.values(workers);
+  const [[{ today }]] = await db.raw("SELECT DATE_FORMAT(UTC_DATE(), '%Y-%m-%d') AS today");
+  const allocations = createLicenseAllocationService(createLicenseAllocationRepository(() => db));
+  await allocations.allocate({ poolId, employeeId: existing, effectiveDate: today, reason: 'Fixture opening assignment' }, admin.id);
+  const auth = createAuthService(createAuthRepository(() => db), {});
+  const signedIn = await auth.login('phase1-admin@example.invalid', fixturePassword);
+  const loadPermissions = (id, role, requested) => db('users as u').join('roles as r', 'r.id', 'u.role_id')
+    .join('role_permissions as rp', 'rp.role_id', 'r.id').join('permissions as p', 'p.id', 'rp.permission_id')
+    .where({ 'u.id': id, 'u.status': 'active', 'r.code': role }).whereIn('p.code', requested).pluck('p.code');
+  const app = express();
+  app.use(express.json());
+  app.use('/api/v1', createLicenseAllocationRoutes({ enabled: true, origin, secureCookies: false, service: auth }, loadPermissions, allocations));
+  app.use(errorHandler);
+  const server = app.listen(0, '127.0.0.1');
+  try {
+    await once(server, 'listening');
+    const csrf = randomBytes(32).toString('base64url');
+    const url = 'http://127.0.0.1:' + server.address().port + '/api/v1/licenses/allocations';
+    const outcomes = await Promise.all(contenders.map(async employeeId => {
+      const response = await fetch(url, { method: 'POST', headers: { Origin: origin, 'Content-Type': 'application/json',
+        Cookie: 'iam_session=' + signedIn.token + '; iam_csrf=' + csrf, 'X-CSRF-Token': csrf },
+      body: JSON.stringify({ poolId, employeeId, effectiveDate: today, reason: 'Fixture last-seat request' }) });
+      return { status: response.status, body: await response.json() };
+    }));
+    assert.equal(outcomes.filter(item => item.status === 201).length, 1, JSON.stringify(outcomes));
+    assert.equal(outcomes.filter(item => item.status === 409 && item.body.error?.code === 'LICENSE_POOL_FULL').length, 19,
+      JSON.stringify(outcomes));
+    const occupied = await db('license_allocations').where({ license_pool_id: poolId, status: 'allocated' })
+      .orderBy('seat_number').select('seat_number', 'employee_id');
+    assert.deepEqual(occupied.map(row => row.seat_number), [1, 2]);
+    assert.ok(contenders.includes(occupied[1].employee_id));
+  } finally {
+    await new Promise(resolve => { server.close(resolve); server.closeAllConnections(); });
+  }
+}
+
+async function verifyReportPaging(db, { admin, North }) {
+  const savedLabels = await db('license_allocations').where({ buh_id: North.buhId }).select('id', 'employee_id', 'buh_name');
+  const savedLabel = savedLabels.find(row => row.buh_name?.includes('PHASE1-North'));
+  assert.ok(savedLabel, 'Fixture needs an unsanitized historical organization label.');
+  await db('employees').where({ id: admin.employeeId }).update({ employee_code: 'phase1-north' });
+  const employees = [...new Set(savedLabels.map(row => row.employee_id))];
+  assert.ok(employees.length >= 3);
+  for (const [index, name] of ['\u00c9quipe 2', 'equipe 10', '\u00e9QuiPe 2'].entries()) {
+    await db('employees').where({ id: employees[index] }).update({ full_name: name });
+  }
+  const [legacyEvent] = await db('license_allocation_history').insert({ license_allocation_id: savedLabel.id,
+    actor_user_id: admin.id, event_type: 'reassigned', remarks: '[allocation:from:' + savedLabel.id + ']\nPrivate fixture notes' });
+  const service = createReportsService({ database: () => db });
+
+  const utilization = await service.report(getReportDefinition('license-utilization'), { pageSize: '100' });
+  const northGroups = utilization.rows.flatMap(pool => pool.allocationOrganizations)
+    .filter(organization => organization.buhId === North.buhId);
+  assert.ok(northGroups.length > 0);
+  assert.ok(northGroups.every(organization => organization.buhName === 'BUH ' + North.buhId));
+  assert.ok(!JSON.stringify(utilization).toLowerCase().includes('phase1-north'));
+
+  assert.equal(reportDefinitions.length, 13);
+  for (const definition of reportDefinitions) {
+    const pageOptions = { pageSize: '2', page: '2' };
+    const page = await service.report(definition, pageOptions);
+    await service.withExportData(definition, { ...pageOptions, format: 'xlsx' }, async result => {
+      const rows = [];
+      for await (const row of result.rows) rows.push(row);
+      assert.equal(result.totalRows, page.pagination.total, definition.type);
+      assert.equal(rows.length, result.totalRows, definition.type);
+      const start = (page.pagination.page - 1) * 2;
+      assert.deepEqual(page.rows, rows.slice(start, start + 2), definition.type);
+    });
+  }
+
+  for (const type of ['employee-allocations', 'license-movements']) {
+    const definition = getReportDefinition(type);
+    const filters = { buhId: North.buhId };
+    const fixture = await readLicenseReport(db, type, filters);
+    assert.ok(fixture.rows.length > 2);
+    assert.ok(fixture.rows.every(row => row.buhName === 'BUH ' + North.buhId));
+    assert.ok(fixture.rows.every(row => !Object.hasOwn(row, 'remarks')));
+    if (type === 'license-movements') {
+      const legacy = fixture.rows.find(row => row.eventId === legacyEvent);
+      assert.equal(legacy.relatedAllocationId, savedLabel.id);
+      assert.equal(legacy.reassignmentDirection, 'from');
+    }
+    // Compare each SQL sort to the existing comparator, including tie order and null placement.
+    for (const column of definition.columns) {
+      const direction = column.key === definition.defaultSort ? definition.direction : 'desc';
+      const expected = sortReportRows(fixture.rows, column, direction);
+      const query = { buhId: String(North.buhId), page: '2', pageSize: '2', sort: column.key, direction };
+      const page = await service.report(definition, query);
+      assert.deepEqual(page.rows, expected.slice(2, 4), type + ': ' + column.key);
+      assert.equal(page.pagination.total, expected.length);
+    }
+  }
+}
+
+test('Phase 1 integration uses a temporary schema for the full workflow and last-seat requests', {
+  skip: process.env.PHASE1_WORKFLOW_MYSQL_TEST !== '1',
+}, async t => {
+  const config = readDatabaseConfig(loadEnvironment());
+  assert.ok(['localhost', '127.0.0.1', '::1'].includes(config.connection.host), 'Use local MySQL for fixtures.');
+  const { database: _main, ...connection } = config.connection;
+  const schema = 'phase1_workflow_fixture_' + randomBytes(6).toString('hex');
+  const owner = knex({ ...config, connection });
+  let db;
+  let created = false;
+  try {
+    await owner.raw('CREATE DATABASE ?? CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_as_ci', [schema]);
+    created = true;
+    db = knex({ ...config, connection: { ...connection, database: schema } });
+    const [[{ selected }]] = await db.raw('SELECT DATABASE() AS selected');
+    assert.equal(selected, schema);
+    await migrateFixture(db);
+    const fixture = await seedIdentities(db);
+    await t.test('purchase approval to posted reports, revision, renewal, exit, and audit', () => db.transaction(async trx => {
+      try {
+        await verifyWorkflow(trx, fixture);
+      } finally {
+        await trx.raw('SET timestamp = DEFAULT');
+      }
+    }));
+    await t.test('20 authenticated requests for one remaining seat preserve purchased capacity', () => verifyLastSeat(db, fixture));
+    await t.test('all report exports match their pages and allocation reports preserve historical privacy and ordering',
+      () => verifyReportPaging(db, fixture));
+  } finally {
+    if (db) await db.destroy();
+    if (created) await owner.raw('DROP DATABASE ??', [schema]);
+    await owner.destroy();
+  }
+});

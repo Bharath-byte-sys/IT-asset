@@ -1,0 +1,58 @@
+.product-editor {
+  width: min(620px, calc(100% - 24px));
+}
+
+.product-editor .admin-records-dialog-content {
+  justify-items: stretch;
+}
+
+.product-editor h2 {
+  padding-inline-end: 40px;
+}
+
+.product-form,
+.product-form fieldset {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+
+.product-form fieldset {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.product-form-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.product-form label {
+  display: grid;
+  gap: 5px;
+  font-size: .875rem;
+  font-weight: 650;
+}
+
+.product-form :is(input, select, textarea) {
+  min-width: 0;
+  min-height: var(--ui-control-size);
+  padding: 7px 10px;
+  color: var(--ui-text);
+  background: var(--ui-input, var(--ui-surface));
+  border: 1px solid var(--ui-control-border);
+  border-radius: var(--ui-radius-sm);
+  font: inherit;
+}
+
+.product-form textarea {
+  resize: vertical;
+}
+
+@media (max-width: 460px) {
+  .product-form-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

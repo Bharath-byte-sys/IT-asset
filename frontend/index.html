@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#c92032" />
+    <meta name="description" content="IT Asset Management System — Subscription & License Management. Frontend login preview." />
+    <script>
+      let selectedTheme;
+      try { selectedTheme = localStorage.getItem('it_asset_internal_theme'); } catch {}
+      document.documentElement.dataset.theme = selectedTheme === 'light' || selectedTheme === 'dark'
+        ? selectedTheme : (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+    </script>
+    <link rel="stylesheet" href="/src/styles/theme.css" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <title>Login · IT Asset Management System</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.jsx"></script>
+  </body>
+</html>

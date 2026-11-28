@@ -1,0 +1,64 @@
+.admin-data-table-frame {
+  min-width: 0;
+}
+
+.admin-data-table-hint {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding: 8px clamp(12px, 3vw, 24px);
+  border-top: 1px solid var(--ui-border);
+  color: var(--ui-muted);
+  font-size: .8125rem;
+  line-height: 1.4;
+}
+
+.admin-data-table-hint svg {
+  flex: none;
+}
+
+.admin-data-table-scroll {
+  min-width: 0;
+  overflow-x: auto;
+  overscroll-behavior-inline: contain;
+}
+
+:where(.internal-theme[data-theme='dark']) .admin-data-table-scroll {
+  scrollbar-color: var(--ui-control-border) var(--ui-subtle, var(--ui-canvas));
+}
+
+.admin-data-table-scroll:focus-visible {
+  outline: 2px solid var(--ui-focus);
+  outline-offset: -3px;
+}
+
+.admin-data-table {
+  width: 100%;
+  border-collapse: collapse;
+  color: var(--ui-text);
+  text-align: start;
+  font-size: .875rem;
+}
+
+.admin-data-table th,
+.admin-data-table td {
+  padding: 12px clamp(12px, 2vw, 20px);
+  border-block-start: 1px solid var(--ui-border);
+  line-height: 1.45;
+  text-align: start;
+}
+
+.admin-data-table th {
+  min-inline-size: 5.75rem;
+  background: var(--ui-subtle, var(--ui-canvas));
+  font-weight: 650;
+}
+
+.admin-data-table td {
+  overflow-wrap: anywhere;
+}
+
+.admin-data-table tbody tr:hover {
+  background: var(--ui-hover, var(--ui-canvas));
+}

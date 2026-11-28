@@ -1,0 +1,779 @@
+'use strict';
+
+const { getDatabase } = require('../../config/database.js');
+const { filterDashboardSubscriptions } = require('../dashboard/it-dashboard-scope.js');
+const { AuthError } = require('../auth/auth.service.js');
+const { writeAuditEvent } = require('../audit/audit.service.js');
+const { currentFinancialRecord } = require('./subscription-financial.repository.js');
+const { readLookups } = require('./subscription-lookups.repository.js');
+const { occupiedLicenseSeats } = require('../licenses/license-operational-metrics.js');
+const {
+  draftRevision, isDemoLicenseReference, metadataColumns, noteMarker, packDraftNotes,
+  readDraftNotes, termColumns, validateDraftTerm,
+} = require('./subscription-draft.validation.js');
+
+const scopeLinks = {
+  buh: ['buh_master', 'buh_id'],
+  division: ['divisions', 'division_id'],
+  department: ['departments', 'department_id'],
+};
+
+const savedFields = [
+  's.id', 's.updated_at as updatedAt', 's.internal_notes as internalNotes',
+  's.subscription_name as subscriptionName', 's.vendor_id as vendorId', 's.product_id as productId',
+  's.buh_id as savedBuhId', 's.division_id as savedDivisionId', 's.department_id as departmentId',
+  's.cost_center_id as costCenterId', 's.status',
+];
+
+const commercialFields = Object.entries(metadataColumns).map(([key, column]) => 's.' + column + ' as ' + key);
+const dateTermFields = new Set(['billingStartDate', 'startDate', 'endDate', 'renewalDate']);
+
+function termSelections(db, alias) {
+  return Object.entries(termColumns).map(([key, column]) => dateTermFields.has(key)
+    ? db.raw("DATE_FORMAT(" + alias + column + ", '%Y-%m-%d') as " + key)
+    : alias + column + ' as ' + key);
+}
+
+function resolvedScope(row, metadata) {
+  if (row.departmentId != null) return { scopeType: 'department', scopeId: row.departmentId };
+  if (row.savedDivisionId != null) return { scopeType: 'division', scopeId: row.savedDivisionId };
+  if (row.savedBuhId != null) return { scopeType: 'buh', scopeId: row.savedBuhId };
+  return { scopeType: metadata.organizationWide === true ? 'organization' : 'unassigned', scopeId: null };
+}
+
+const sourceEntryFields = {
+  sourceService: 'Domain',
+  identifier: 'Domain ID',
+  billingCycle: 'Renewal',
+  threeYear: '3year',
+  twoYear: '2year',
+  yearlyInrAmount: 'Yearly INR Amount',
+  monthlyInrAmount: 'Monthly INR Amount',
+  yearlyUsdAmount: 'Yearly USD Amount',
+  monthlyUsdAmount: 'Monthly usd',
+  division: 'Division',
+  department: 'Department',
+  sourceHead: 'Dep-Heads',
+  financeTerms: 'Finance Terms',
+};
+
+function readSourceEntries(provenance) {
+  if (!Array.isArray(provenance?.workbookSources)) return [];
+  return provenance.workbookSources.flatMap(source => {
+    if (typeof source?.sourceKey !== 'string' || !source.sourceKey || !source.values) return [];
+    const values = Object.entries(sourceEntryFields).map(([field, label]) => {
+      const value = source.values[label];
+      return [field, typeof value === 'string' || Number.isFinite(value) ? value : null];
+    });
+    return [{ sourceKey: source.sourceKey, ...Object.fromEntries(values) }];
+  });
+}
+
+function toSubscription(row, { includeSourceIdentifier = false, includeInternalNotes = false, domainOnly = false,
+  nonDomainOnly = false } = {}) {
+  const { currency, totalAmount, monthlyEquivalent, internalNotes, updatedAt, savedBuhId, savedDivisionId,
+    costCenterId, costCenterCode, costCenterName, costCenterStatus, ...subscription } = row;
+  const { original, metadata } = readDraftNotes(internalNotes);
+  const sourceIdentifier = metadata.provenance?.workbookSource?.values?.['Domain ID'];
+  const sourceRecordType = metadata.provenance?.recordType;
+  const sourceEntries = nonDomainOnly ? readSourceEntries(metadata.provenance) : [];
+  return {
+    ...subscription,
+    ...(Object.hasOwn(subscription, 'autoRenewal') && {
+      autoRenewal: subscription.autoRenewal == null ? null : Boolean(subscription.autoRenewal),
+    }),
+    ...(!domainOnly && includeInternalNotes && { internalNotes: original ?? null }),
+    ...(!domainOnly && { costCenterId: costCenterId ?? null, costCenterCode: costCenterCode ?? null,
+      costCenterName: costCenterName ?? null, costCenterStatus: costCenterStatus ?? null }),
+    ...(isDemoLicenseReference(subscription.subscriptionReferenceId) && { isDemoLicense: true }),
+    ...resolvedScope(row, metadata),
+    cost: currency == null ? null : { currency, totalAmount, monthlyEquivalent },
+    sourceCost: metadata.sourceCost ?? null,
+    sourceCostAttribution: metadata.provenance?.sourceCostAttribution ?? null,
+    sourceScope: metadata.provenance?.sourceScope ?? null,
+    expenseClassification: metadata.provenance?.expenseClassification ?? null,
+    ...(sourceEntries.length > 0 && { sourceEntries }),
+    ...(includeSourceIdentifier && {
+      sourceIdentifier: typeof sourceIdentifier === 'string' && sourceIdentifier.trim() ? sourceIdentifier : null,
+      ...(['domain_tracking', 'website_tracking'].includes(sourceRecordType) && { sourceRecordType }),
+    }),
+    revision: draftRevision(row),
+    ...(domainOnly && { domainId: row.id, domainName: row.subscriptionName }),
+  };
+}
+
+function linkedCatalog(db) {
+  return db('subscriptions as s')
+    .innerJoin('vendors as v', 'v.id', 's.vendor_id')
+    .innerJoin('products as p', join => join.on('p.id', '=', 's.product_id').andOn('p.vendor_id', '=', 's.vendor_id'));
+}
+
+function scopeCategory(query, { domainOnly, nonDomainOnly } = {}, categoryColumn = 'p.category_id') {
+  if (!domainOnly && !nonDomainOnly) return query;
+  return query.innerJoin('product_categories as pc', 'pc.id', categoryColumn)
+    .where('pc.category_name', domainOnly ? '=' : '<>', 'Domain Registration');
+}
+
+function currentTerms(query, db) {
+  return query.leftJoin('subscription_terms as t', join => join.on('t.subscription_id', '=', 's.id')
+    .andOn(db.raw("TRIM(t.status) = 'current'")));
+}
+
+function filterDomains(query, { q, vendorId, billingCycle, status }) {
+  if (q) query.whereRaw("?? LIKE ? ESCAPE '!'", ['s.subscription_name', '%' + q.replace(/[!%_]/g, '!$&') + '%']);
+  if (vendorId !== undefined) query.where('s.vendor_id', vendorId);
+  if (billingCycle !== undefined) query.where('t.billing_cycle', billingCycle);
+  if (status !== undefined) query.where('s.status', status);
+  return query;
+}
+
+async function readDomainPage(db, filters, { hideEmployeeBuhCodes } = {}) {
+  // Read totals and rows from the same snapshot when a draft changes concurrently.
+  return db.transaction(async tx => {
+    const scope = { domainOnly: true };
+    const domains = currentTerms(scopeCategory(linkedCatalog(tx), scope), tx);
+    const { total: count } = await filterDomains(domains.clone(), filters).count({ total: 's.id' }).first();
+    const total = Number(count);
+    const { pageSize } = filters;
+    const totalPages = Math.max(1, Math.ceil(total / pageSize));
+    const page = Math.min(filters.page, totalPages);
+    const rows = await filterDomains(scopeCategory(subscriptions(tx, hideEmployeeBuhCodes, false), scope), filters)
+      .orderBy('s.subscription_name').orderBy('s.id').limit(pageSize).offset((page - 1) * pageSize);
+    const vendors = await domains.select('v.id', 'v.vendor_name as name').count({ count: 's.id' })
+      .count({ upcomingRenewals: tx.raw(
+        "CASE WHEN t.renewal_date BETWEEN CURRENT_DATE AND DATE_ADD(CURRENT_DATE, INTERVAL 30 DAY) " +
+        "AND s.status NOT IN ('cancelled', 'archived') THEN 1 END",
+      ) })
+      .groupBy('v.id', 'v.vendor_name').orderBy('v.vendor_name').orderBy('v.id');
+    return {
+      items: rows.map(row => toSubscription(row, { domainOnly: true })),
+      pagination: { page, pageSize, total, totalPages },
+      summary: {
+        total: vendors.reduce((sum, row) => sum + Number(row.count), 0),
+        upcomingRenewals: vendors.reduce((sum, row) => sum + Number(row.upcomingRenewals), 0),
+        byVendor: vendors.map(row => ({ id: row.id, name: row.name, count: Number(row.count) })),
+      },
+    };
+  }, { isolationLevel: 'repeatable read' });
+}
+
+async function readCatalog(db, options) {
+  const rows = await scopeCategory(db('products as p'), options)
+    .innerJoin('vendors as v', 'v.id', 'p.vendor_id')
+    .select('v.id as vendorId', 'v.vendor_name as vendorName', 'v.status as vendorStatus',
+      'p.id as productId', 'p.product_name as productName', 'p.status as productStatus',
+      ...(!options?.domainOnly ? ['p.default_billing_type as defaultBillingType',
+        'p.default_license_type_id as defaultLicenseTypeId', 'lt.name as defaultLicenseTypeName'] : []))
+    .modify(query => {
+      if (!options?.domainOnly) query.leftJoin('license_types as lt', 'lt.id', 'p.default_license_type_id');
+    })
+    .orderBy('v.vendor_name').orderBy('v.id').orderBy('p.product_name').orderBy('p.id');
+  const vendors = new Map();
+  const products = rows.map(row => {
+    vendors.set(row.vendorId, { id: row.vendorId, vendorName: row.vendorName, status: row.vendorStatus });
+    const { defaultBillingType, defaultLicenseTypeId, defaultLicenseTypeName } = row;
+    return { id: row.productId, vendorId: row.vendorId, productName: row.productName, status: row.productStatus,
+      ...(!options?.domainOnly && { defaultBillingType, defaultLicenseTypeId, defaultLicenseTypeName }) };
+  });
+  const catalog = { vendors: [...vendors.values()], products };
+  if (options?.domainOnly) return catalog;
+  const [costCenters, owners, responsibleManagers, buhs, divisions, departments] = await Promise.all([
+    db('cost_centers').where('status', 'active')
+      .select('id', 'department_id as departmentId', 'cost_center_code as costCenterCode',
+        'cost_center_name as costCenterName', 'status').orderBy(['department_id', 'cost_center_name', 'id']),
+    options?.includeContactChoices ? db('employees').where({ is_active: true }).whereNull('exit_date')
+      .select('id', 'full_name as fullName').orderBy(['full_name', 'id']) : [],
+    options?.includeContactChoices ? managerAccounts(db).select('u.id', 'e.full_name as fullName')
+      .orderBy(['e.full_name', 'u.id']) : [],
+    db('buh_master as b').leftJoin('employees as head', 'head.id', 'b.head_employee_id')
+      .select('b.id', db.raw("COALESCE(head.full_name, CONCAT('BUH ', b.id)) as buhName")).orderBy(['buhName', 'b.id']),
+    db('divisions').select('id', 'division_name as divisionName', 'buh_id as buhId').orderBy(['division_name', 'id']),
+    db('departments as d').leftJoin('divisions as v', 'v.id', 'd.division_id')
+      .select('d.id', 'd.department_name as departmentName', 'd.division_id as divisionId', 'v.buh_id as buhId')
+      .orderBy(['d.department_name', 'd.id']),
+  ]);
+  return { ...catalog, costCenters, owners, responsibleManagers, registerFilters: { buhs, divisions, departments } };
+}
+
+async function readCatalogChoices(db, { kind, q, page, parentId }, options) {
+  const pagination = { page, hasNext: false };
+  if (['owners', 'responsibleManagers'].includes(kind) && !options.includeContactChoices) {
+    return { items: [], pagination };
+  }
+
+  const sources = {
+    vendors: () => ({
+      query: db('vendors as v').where('v.status', 'active')
+        .whereExists(scopeCategory(db('products as p').select('p.id'), options)
+          .whereColumn('p.vendor_id', 'v.id').where('p.status', 'active'))
+        .select('v.id', 'v.vendor_name as vendorName'),
+      id: 'v.id', name: 'v.vendor_name', code: 'v.vendor_code',
+    }),
+    products: () => ({
+      query: scopeCategory(db('products as p'), options).where({ 'p.vendor_id': parentId, 'p.status': 'active' })
+        .select('p.id', 'p.product_name as productName', 'p.vendor_id as vendorId',
+          ...(!options.domainOnly ? ['p.default_billing_type as defaultBillingType'] : [])),
+      id: 'p.id', name: 'p.product_name',
+    }),
+    owners: () => ({
+      query: db('employees as e').where('e.is_active', true).whereNull('e.exit_date')
+        .select('e.id', 'e.full_name as fullName'),
+      id: 'e.id', name: 'e.full_name', code: 'e.employee_code',
+    }),
+    responsibleManagers: () => ({
+      query: managerAccounts(db).select('u.id', 'e.full_name as fullName'),
+      id: 'u.id', name: 'e.full_name', code: 'e.employee_code',
+    }),
+    costCenters: () => ({
+      query: db('cost_centers as c').where({ 'c.department_id': parentId, 'c.status': 'active' })
+        .select('c.id', 'c.cost_center_code as costCenterCode', 'c.cost_center_name as costCenterName', 'c.status'),
+      id: 'c.id', name: 'c.cost_center_name', code: 'c.cost_center_code',
+    }),
+  };
+  const source = sources[kind]();
+  if (q) {
+    const pattern = '%' + q.replace(/[!%_]/gu, '!$&') + '%';
+    const hideCode = options.hideEmployeeBuhCodes && source.code === 'e.employee_code';
+    source.query.where(function matchChoice() {
+      this.whereRaw("?? LIKE ? ESCAPE '!'", [source.name, pattern]);
+      if (source.code && !hideCode) this.orWhereRaw("?? LIKE ? ESCAPE '!'", [source.code, pattern]);
+      if (/^[1-9]\d{0,9}$/u.test(q) && Number(q) <= 4294967295) this.orWhere(source.id, Number(q));
+    });
+  }
+  const size = 25;
+  const rows = await source.query.orderBy(source.name).orderBy(source.id).limit(size + 1).offset((page - 1) * size);
+  return { items: rows.slice(0, size), pagination: { page, hasNext: rows.length > size } };
+}
+
+function managerAccounts(db) {
+  return db('users as u').join('roles as r', 'r.id', 'u.role_id')
+    .join('employees as e', 'e.id', 'u.employee_id')
+    .where({ 'u.status': 'active', 'r.code': 'it_manager', 'e.is_active': true }).whereNull('e.exit_date');
+}
+
+function subscriptions(db, hideEmployeeBuhCodes, includeCostCenters = true) {
+  const query = currentTerms(linkedCatalog(db), db)
+    .leftJoin('departments as d', 'd.id', 's.department_id')
+    // Resolve inherited ownership at read time, including later Division assignments.
+    .leftJoin('divisions as div', 'div.id',
+      db.raw('CASE WHEN s.department_id IS NOT NULL THEN d.division_id ELSE s.division_id END'))
+    .leftJoin('buh_master as b', 'b.id',
+      db.raw('CASE WHEN s.department_id IS NOT NULL OR s.division_id IS NOT NULL THEN div.buh_id ELSE s.buh_id END'))
+    .leftJoin('employees as h', 'h.id', 'b.head_employee_id')
+    .leftJoin('subscription_financial_history as f', 'f.id', currentFinancialRecord(db))
+    .select(
+      ...savedFields, 's.subscription_reference_id as subscriptionReferenceId', 'v.vendor_name as vendorName',
+      'p.product_name as productName', 't.billing_cycle as billingCycle', 't.plan_name as planName',
+      'f.currency', 'f.total_amount as totalAmount',
+      'f.monthly_equivalent as monthlyEquivalent', 'b.id as buhId', 'h.full_name as buhHeadName',
+      'div.id as divisionId', 'div.division_name as divisionName', 'd.department_name as departmentName',
+      db.raw("DATE_FORMAT(t.renewal_date, '%Y-%m-%d') as renewalDate"),
+    );
+  if (includeCostCenters) {
+    query.leftJoin('cost_centers as cc', 'cc.id', 's.cost_center_id')
+      .leftJoin('employees as owner', 'owner.id', 's.owner_employee_id')
+      .select('cc.cost_center_code as costCenterCode', 'cc.cost_center_name as costCenterName',
+        'cc.status as costCenterStatus', 'owner.full_name as ownerName');
+  }
+  if (hideEmployeeBuhCodes) {
+    return query.leftJoin('employees as buh_reference', 'buh_reference.employee_code', 'b.buh_code')
+      .select(db.raw('CASE WHEN buh_reference.id IS NULL THEN b.buh_code ELSE NULL END AS buhCode'));
+  }
+  return query.select('b.buh_code as buhCode');
+}
+
+function regularSubscriptions(db, query, { archivedOnly, filters }) {
+  scopeCategory(query, { nonDomainOnly: true });
+  if (archivedOnly) query.where('s.status', 'archived');
+  else query.where('s.status', '<>', 'archived');
+  if (filters) {
+    const { status, ...scope } = filters;
+    filterDashboardSubscriptions(db, query, { ...scope, ...(archivedOnly ? {} : { status }) }, db.raw('UTC_DATE()'));
+  }
+  return query;
+}
+
+function registerMetadata(db) {
+  // The marker can appear in a prior note. Only the validated JSON after its final occurrence is searchable.
+  const body = db.raw('RIGHT(??, NULLIF(LOCATE(REVERSE(?), REVERSE(??)), 0) - 1)',
+    ['s.internal_notes', noteMarker, 's.internal_notes']);
+  return db.raw('IF(JSON_VALID(??), ??, JSON_OBJECT())', [body, body]);
+}
+
+function filterRegisterSearch(query, db, q, hideEmployeeBuhCodes) {
+  const term = '%' + q.replace(/[!%_]/g, '!$&') + '%';
+  const match = "CONVERT(?? USING utf8mb4) COLLATE utf8mb4_0900_as_ci LIKE ? ESCAPE '!'";
+  const metadata = registerMetadata(db);
+  const jsonText = (record, key) => db.raw('JSON_UNQUOTE(JSON_EXTRACT(??, ?))', [record, key]);
+  const buhCode = hideEmployeeBuhCodes
+    ? db.raw('CASE WHEN buh_reference.id IS NULL THEN b.buh_code END') : db.ref('b.buh_code');
+  const buhLabel = db.raw("CASE WHEN b.id IS NOT NULL THEN COALESCE(NULLIF(CONCAT_WS(' — ', h.full_name, ??), ''), 'Head unavailable') " +
+    "WHEN div.id IS NOT NULL OR d.id IS NOT NULL THEN 'Pending ownership' WHEN ?? = 'true' THEN 'Organization-wide' ELSE 'Not scoped' END",
+  [buhCode, jsonText(metadata, '$.organizationWide')]);
+  const cost = db.raw("CASE WHEN f.currency IS NOT NULL THEN CONCAT_WS(' ', f.currency, FORMAT(f.total_amount, 2, 'en_IN')) " +
+    "WHEN ?? IS NOT NULL THEN CONCAT_WS(' ', ??, FORMAT(??, 2, 'en_IN')) ELSE 'Not available' END", [
+    jsonText(metadata, '$.sourceCost.currency'), jsonText(metadata, '$.sourceCost.currency'), jsonText(metadata, '$.sourceCost.monthlyAmount'),
+  ]);
+  const fields = [
+    's.id', 's.subscription_reference_id', 's.subscription_name', 'v.vendor_name', 'p.product_name', buhLabel,
+    db.raw("COALESCE(div.division_name, 'Not scoped')"), db.raw("COALESCE(d.department_name, 'Not scoped')"),
+    db.raw("COALESCE(REPLACE(t.billing_cycle, '_', ' '), 'Not available')"),
+    db.raw("COALESCE(DATE_FORMAT(t.renewal_date, '%Y-%m-%d'), 'Not set')"), db.raw("REPLACE(s.status, '_', ' ')"),
+    db.raw("COALESCE(NULLIF(??, 'null'), 'Not provided')", [jsonText(metadata, '$.provenance.expenseClassification')]),
+    cost, 'f.monthly_equivalent', jsonText(metadata, '$.sourceCost.equivalentCurrency'), jsonText(metadata, '$.sourceCost.equivalentAmount'),
+  ];
+
+  const entries = db.select(db.raw('1')).from(db.raw("JSON_TABLE(??, '$.provenance.workbookSources[*]' " +
+    "COLUMNS (entry JSON PATH '$')) AS source_rows", [metadata]))
+    .whereRaw("JSON_TYPE(JSON_EXTRACT(source_rows.entry, '$.sourceKey')) = 'STRING'")
+    .whereRaw("JSON_UNQUOTE(JSON_EXTRACT(source_rows.entry, '$.sourceKey')) <> ''")
+    .whereRaw("JSON_TYPE(JSON_EXTRACT(source_rows.entry, '$.values')) = 'OBJECT'");
+  const paths = ['$.sourceKey', ...Object.values(sourceEntryFields).map(label => '$.values.' + JSON.stringify(label))];
+  entries.where(group => {
+    for (const path of paths) {
+      group.orWhere(entry => entry.whereRaw("JSON_TYPE(JSON_EXTRACT(source_rows.entry, ?)) IN ('STRING', 'INTEGER', 'DOUBLE', 'DECIMAL')", [path])
+        .whereRaw(match, [jsonText('source_rows.entry', path), term]));
+    }
+  });
+  return query.where(group => {
+    for (const field of fields) group.orWhereRaw(match, [field, term]);
+    group.orWhereExists(entries);
+  });
+}
+
+const registerColumns = {
+  id: 's.id', subscriptionName: 's.subscription_name', vendorName: 'v.vendor_name',
+  productName: 'p.product_name', renewalDate: 't.renewal_date', status: 's.status',
+};
+
+function filterRegister(query, filters) {
+  if (filters.productId !== undefined) query.where('s.product_id', filters.productId);
+  if (filters.planName) {
+    query.whereRaw("?? LIKE ? ESCAPE '!'", ['t.plan_name', '%' + filters.planName.replace(/[!%_]/g, '!$&') + '%']);
+  }
+  if (filters.billingCycle) query.where('t.billing_cycle', filters.billingCycle);
+  if (filters.renewalFrom) query.where('t.renewal_date', '>=', filters.renewalFrom);
+  if (filters.renewalTo) query.where('t.renewal_date', '<=', filters.renewalTo);
+  if (filters.costCurrency) query.where('f.currency', filters.costCurrency);
+  if (filters.minCost !== undefined) query.where('f.total_amount', '>=', filters.minCost);
+  if (filters.maxCost !== undefined) query.where('f.total_amount', '<=', filters.maxCost);
+}
+
+async function registerSeatCounts(db, ids) {
+  const occupied = occupiedLicenseSeats(db).whereIn('license_pool_id',
+    db('subscription_license_pools').select('id').whereIn('subscription_id', ids));
+  const rows = await db('subscription_license_pools as pool')
+    .join('license_types as lt', 'lt.id', 'pool.license_type_id')
+    .leftJoin(occupied, 'occupied.license_pool_id', 'pool.id')
+    .whereIn('pool.subscription_id', ids).where({ 'pool.status': 'active', 'lt.status': 'active' })
+    .groupBy('pool.subscription_id').select('pool.subscription_id as subscriptionId',
+      db.raw('SUM(pool.purchased_quantity) AS purchasedSeats'),
+      db.raw('COALESCE(SUM(occupied.assigned), 0) AS allocatedSeats'),
+      db.raw('SUM(pool.purchased_quantity) - COALESCE(SUM(occupied.seats), 0) AS availableSeats'));
+  return new Map(rows.map(({ subscriptionId, purchasedSeats, allocatedSeats, availableSeats }) =>
+    [subscriptionId, { purchasedSeats: Number(purchasedSeats), allocatedSeats: Number(allocatedSeats),
+      availableSeats: Number(availableSeats) }]));
+}
+
+async function readRegisterPage(db, { q, page: requested, pageSize, sort, direction, filters = {} }, options) {
+  return db.transaction(async tx => {
+    const needsAmounts = Boolean(q || filters.costCurrency);
+    const candidates = regularSubscriptions(tx, needsAmounts
+      ? subscriptions(tx, options.hideEmployeeBuhCodes, false).clearSelect() : linkedCatalog(tx), options);
+    if (!needsAmounts && (sort === 'renewalDate' || filters.planName || filters.billingCycle || filters.renewalFrom || filters.renewalTo)) {
+      currentTerms(candidates, tx);
+    }
+    if (q) filterRegisterSearch(candidates, tx, q, options.hideEmployeeBuhCodes);
+    filterRegister(candidates, filters);
+    const { total: count } = await candidates.clone().count({ total: 's.id' }).first();
+    const total = Number(count);
+    const totalPages = Math.max(1, Math.ceil(total / pageSize));
+    const page = Math.min(requested, totalPages);
+    const pagination = { page, pageSize, total, totalPages };
+    if (!total) return { items: [], pagination };
+
+    candidates.select('s.id').orderBy(registerColumns[sort], direction);
+    if (sort !== 'id') candidates.orderBy('s.id');
+    const keys = await candidates.limit(pageSize).offset((page - 1) * pageSize);
+    // Apply LIMIT to the key set before resolving prices and source entries for the ordinary register view.
+    const ids = keys.map(key => key.id);
+    const rows = await subscriptions(tx, options.hideEmployeeBuhCodes).whereIn('s.id', ids);
+    const seats = await registerSeatCounts(tx, ids);
+    const byId = new Map(rows.map(row => [row.id, {
+      ...toSubscription(row, { nonDomainOnly: true }), ...seats.get(row.id),
+    }]));
+    return { items: keys.map(({ id }) => byId.get(id)), pagination };
+  }, { isolationLevel: 'repeatable read' });
+}
+
+async function readItem(db, id, options) {
+  const query = scopeCategory(subscriptions(db, options?.hideEmployeeBuhCodes, !options?.domainOnly), options);
+  if (!options?.domainOnly) {
+    const singleType = db('subscription_license_pools as pool').whereColumn('pool.subscription_id', 's.id')
+      .whereRaw("pool.status = 'active'").min('pool.license_type_id').havingRaw('COUNT(*) = 1');
+    query.leftJoin('users as manager', 'manager.id', 's.responsible_it_manager_user_id')
+      .leftJoin('employees as manager_employee', 'manager_employee.id', 'manager.employee_id')
+      .leftJoin('users as creator', 'creator.id', 's.created_by')
+      .leftJoin('employees as creator_employee', 'creator_employee.id', 'creator.employee_id')
+      .select(...commercialFields, ...termSelections(db, 't.'),
+        'manager_employee.full_name as responsibleManagerName', 's.created_by as createdBy',
+        'creator_employee.full_name as createdByName', 's.created_at as createdAt',
+        'p.default_license_type_id as defaultLicenseTypeId', singleType.as('licenseTypeId'));
+  }
+  const row = await query.where('s.id', id).first();
+  return row ? toSubscription(row, options) : null;
+}
+
+async function lockVendors(transaction, ids) {
+  const vendors = await transaction('vendors').whereIn('id', [...new Set(ids)])
+    .select('id', 'status', 'vendor_name').orderBy('id').forUpdate();
+  return new Map(vendors.map(vendor => [vendor.id, vendor]));
+}
+
+async function checkCatalog(transaction, vendors, draft, previous, options = {}) {
+  const { importEntry, domainOnly, nonDomainOnly } = options;
+  const vendor = vendors.get(draft.vendorId);
+  if (!vendor || (previous?.vendorId !== draft.vendorId && vendor.status !== 'active')) {
+    throw new AuthError(400, 'INVALID_SUBSCRIPTION_VENDOR', 'Select an active vendor.');
+  }
+  const products = scopeCategory(transaction('products'), options, 'products.category_id')
+    .where({ 'products.id': draft.productId, 'products.vendor_id': draft.vendorId });
+  const product = await products.first('products.id', 'products.status', 'products.product_name').forShare();
+  if (!product || (previous?.productId !== draft.productId && product.status !== 'active')) {
+    const category = domainOnly ? 'Domain Registration ' : nonDomainOnly ? 'non-domain ' : '';
+    throw new AuthError(400, 'INVALID_SUBSCRIPTION_PRODUCT',
+      'Select an active ' + category + 'product belonging to the selected vendor.');
+  }
+  if ((importEntry?.expectedVendorName && vendor.vendor_name !== importEntry.expectedVendorName)
+    || (importEntry?.expectedProductName && product.product_name !== importEntry.expectedProductName)) {
+    throw new AuthError(409, 'SUBSCRIPTION_IMPORT_CATALOG_CHANGED', 'The approved vendor or product identity no longer matches.');
+  }
+}
+
+async function checkScope(transaction, draft, previousScope, expectedDivisionId) {
+  const link = scopeLinks[draft.scopeType];
+  const fields = { buh_id: null, division_id: null, department_id: null };
+  if (link) {
+    const [table, column] = link;
+    const scope = await transaction(table).where('id', draft.scopeId).first().forShare();
+    const sameScope = previousScope?.scopeType === draft.scopeType && previousScope.scopeId === draft.scopeId;
+    if (!scope || (draft.scopeType === 'buh' && !sameScope && scope.status !== 'Active')) {
+      throw new AuthError(400, 'INVALID_SUBSCRIPTION_SCOPE', 'Select an available ' + draft.scopeType + '.');
+    }
+    const matchedDivisionId = draft.scopeType === 'division' ? scope.id : scope.division_id;
+    if (expectedDivisionId != null && expectedDivisionId !== matchedDivisionId) {
+      throw new AuthError(409, 'SUBSCRIPTION_IMPORT_SCOPE_CHANGED', 'The selected department is no longer in the expected Division.');
+    }
+    fields[column] = draft.scopeId;
+  } else if (expectedDivisionId != null) {
+    throw new AuthError(409, 'SUBSCRIPTION_IMPORT_SCOPE_CHANGED', 'The approved draft requires a Division link.');
+  }
+  return fields;
+}
+
+async function resolveCostCenter(transaction, draft, departmentId, previous) {
+  const previousId = previous?.costCenterId ?? null;
+  const id = Object.hasOwn(draft, 'costCenterId') ? draft.costCenterId : previousId;
+  if (id === null) return null;
+
+  const invalid = () => new AuthError(400, 'INVALID_SUBSCRIPTION_COST_CENTER',
+    'Select an active Cost Center in the selected department, or clear the Cost Center.');
+  if (departmentId === null) throw invalid();
+  if (id === previousId && departmentId === previous.departmentId) return id;
+
+  // A new assignment holds a shared lock so it cannot race with deactivation
+  // or moving the Cost Center to another department.
+  const center = await transaction('cost_centers').where({ id, department_id: departmentId, status: 'active' })
+    .first('id').forShare();
+  if (!center) throw invalid();
+  return id;
+}
+
+async function rejectDuplicate(transaction, draft, existingId, allScopes = false) {
+  const matches = await transaction('subscriptions as s').select(savedFields)
+    .where({ 's.vendor_id': draft.vendorId, 's.product_id': draft.productId })
+    .whereRaw('TRIM(??) = ?', ['s.subscription_name', draft.subscriptionName]);
+  const duplicate = matches.some(row => {
+    if (row.id === existingId) return false;
+    const scope = resolvedScope(row, readDraftNotes(row.internalNotes).metadata);
+    return allScopes || (scope.scopeType === draft.scopeType && scope.scopeId === draft.scopeId);
+  });
+  if (duplicate) {
+    throw new AuthError(409, 'SUBSCRIPTION_ALREADY_EXISTS', 'A subscription with this name and catalog selection already exists. Open the existing record.');
+  }
+}
+
+function storedFields(values, columns) {
+  return Object.fromEntries(Object.entries(columns).filter(([key]) => Object.hasOwn(values, key))
+    .map(([key, column]) => [column, values[key]]));
+}
+
+async function subscriptionMetadata(db, input, previous) {
+  const { ownerEmployeeId, responsibleManagerUserId, subscriptionReferenceId } = input;
+  if (ownerEmployeeId != null && ownerEmployeeId !== previous?.ownerEmployeeId &&
+    !await db('employees').where({ id: ownerEmployeeId, is_active: true }).whereNull('exit_date').first('id').forShare()) {
+    throw new AuthError(400, 'INVALID_SUBSCRIPTION_OWNER', 'Select an active subscription owner.');
+  }
+  if (responsibleManagerUserId != null && responsibleManagerUserId !== previous?.responsibleManagerUserId &&
+    !await managerAccounts(db).where('u.id', responsibleManagerUserId).first('u.id').forShare()) {
+    throw new AuthError(400, 'INVALID_SUBSCRIPTION_MANAGER', 'Select an active IT Manager account.');
+  }
+  if (subscriptionReferenceId !== undefined && subscriptionReferenceId !== previous?.subscriptionReferenceId &&
+    (isDemoLicenseReference(subscriptionReferenceId?.toUpperCase()) || isDemoLicenseReference(previous?.subscriptionReferenceId))) {
+    throw new AuthError(400, 'INVALID_SUBSCRIPTION_REFERENCE', 'Use a subscription reference outside the reserved demo prefix.');
+  }
+  return storedFields(input, metadataColumns);
+}
+
+function configuredTerm(term) {
+  return Object.keys(termColumns).some(key => key === 'autoRenewal' ? Boolean(term[key]) : term[key] != null);
+}
+
+function changedTerm(input, previous) {
+  const changed = {};
+  for (const key of Object.keys(termColumns)) {
+    if (!Object.hasOwn(input, key)) continue;
+    const saved = key === 'autoRenewal' ? Boolean(previous?.[key]) : previous?.[key] ?? null;
+    if (input[key] !== saved) changed[key] = input[key];
+  }
+  return changed;
+}
+
+function metadataAuditSnapshot(item, notes = item.internalNotes) {
+  return { ...Object.fromEntries(Object.keys(metadataColumns).map(key => [key, item[key] ?? null])),
+    internalNotes: notes ?? null };
+}
+
+function privateAuditSnapshot(values) {
+  return Object.fromEntries(Object.entries(values).map(([key, value]) =>
+    [key, value != null && ['externalVendorAccountId', 'internalNotes', 'vendorPortalUrl'].includes(key) ? '[REDACTED]' : value]));
+}
+
+function draftAuditSnapshot(item) {
+  return {
+    subscriptionName: item.subscriptionName, vendorId: item.vendorId, productId: item.productId,
+    billingCycle: item.billingCycle ?? null, scopeType: item.scopeType, scopeId: item.scopeId ?? null,
+    costCenterId: item.costCenterId ?? null, status: item.status, sourceCost: item.sourceCost ?? null,
+    ...metadataAuditSnapshot(item),
+    ...Object.fromEntries(Object.keys(termColumns).slice(1).map(key => [key, item[key] ?? null])),
+  };
+}
+
+function changedAuditValues(previous, next) {
+  const keys = [...new Set([...Object.keys(previous), ...Object.keys(next)])];
+  const changed = keys.filter(key => JSON.stringify(previous[key] ?? null) !== JSON.stringify(next[key] ?? null));
+  return {
+    previousValues: privateAuditSnapshot(Object.fromEntries(changed.map(key => [key, previous[key] ?? null]))),
+    newValues: privateAuditSnapshot(Object.fromEntries(changed.map(key => [key, next[key] ?? null]))),
+  };
+}
+
+async function insertDraft(transaction, draft, vendors, options, importEntry) {
+  validateDraftTerm(draft);
+  await checkCatalog(transaction, vendors, draft, undefined, { ...options, importEntry });
+  const scope = await checkScope(transaction, draft, undefined, importEntry?.expectedDivisionId);
+  const costCenterId = await resolveCostCenter(transaction, draft, scope.department_id);
+  await rejectDuplicate(transaction, draft, null, Boolean(importEntry));
+  const metadata = await subscriptionMetadata(transaction, draft);
+  const [id] = await transaction('subscriptions').insert({
+    subscription_name: draft.subscriptionName, vendor_id: draft.vendorId, product_id: draft.productId,
+    ...scope, ...metadata, ...(costCenterId !== null && { cost_center_id: costCenterId }),
+    status: 'draft', internal_notes: packDraftNotes(draft, null, importEntry?.provenance),
+    created_by: options?.userId ?? null,
+  });
+  if (configuredTerm(draft)) {
+    await transaction('subscription_terms').insert({ subscription_id: id, ...storedFields(draft, termColumns) });
+  }
+  const item = await readItem(transaction, id, { ...options, includeInternalNotes: Object.hasOwn(draft, 'internalNotes') });
+  if (!item || item.status !== 'draft' || item.vendorId !== draft.vendorId || item.productId !== draft.productId
+      || item.scopeType !== draft.scopeType || item.scopeId !== draft.scopeId || item.billingCycle !== draft.billingCycle
+      || (item.costCenterId ?? null) !== costCenterId
+      || (importEntry?.expectedDivisionId && item.divisionId !== importEntry.expectedDivisionId)) {
+    throw new AuthError(409, 'SUBSCRIPTION_SAVE_CONFLICT', 'The saved draft did not match the confirmed selection.');
+  }
+  if (options?.userId != null) await writeAuditEvent(transaction, {
+    actorUserId: options.userId, module: 'subscriptions', action: 'draft_created', recordId: id,
+    newValues: privateAuditSnapshot(draftAuditSnapshot(item)), ipAddress: options.ipAddress,
+    remarks: importEntry ? 'Subscription draft created from an approved import source.' : 'Subscription draft created.',
+  });
+  return item;
+}
+
+async function hasDownstreamRecords(transaction, id) {
+  const termRecord = table => transaction(table + ' as child')
+    .join('subscription_terms as term', 'term.id', 'child.subscription_term_id').select('child.id')
+    .whereColumn('term.subscription_id', 's.id');
+  const subscriptionRecord = table => transaction(table).select('id').whereColumn('subscription_id', 's.id');
+  return Boolean(await transaction('subscriptions as s').where('s.id', id).where(function () {
+    this.whereExists(termRecord('subscription_financial_history'))
+      .orWhereExists(termRecord('subscription_renewals'))
+      .orWhereExists(subscriptionRecord('subscription_invoices'))
+      .orWhereExists(subscriptionRecord('subscription_cost_allocation_rules'))
+      .orWhereExists(subscriptionRecord('subscription_cost_allocations'))
+      .orWhereExists(subscriptionRecord('subscription_license_pools'));
+  }).first('s.id'));
+}
+
+function currentTerm(transaction, id) {
+  return transaction('subscription_terms').where('subscription_id', id)
+    .whereRaw("TRIM(status) = 'current'");
+}
+
+async function updateTerm(transaction, id, current, amendedTerm, changes) {
+  if (!Object.keys(changes).length) return;
+  const fields = storedFields(changes, termColumns);
+  if (!current) {
+    await transaction('subscription_terms').insert({ subscription_id: id, ...fields });
+  } else {
+    // Keep a cleared draft term for reference when no current configuration is left.
+    await transaction('subscription_terms').where('id', current.id)
+      .update(configuredTerm(amendedTerm) ? fields : { status: 'superseded' });
+  }
+}
+
+function bumpRevision(db) {
+  return db.raw('GREATEST(UTC_TIMESTAMP(3), DATE_ADD(updated_at, INTERVAL 1000 MICROSECOND))');
+}
+
+function createSubscriptionRepository(database = getDatabase) {
+  const isolation = { isolationLevel: 'read committed' };
+  return {
+    async list(options = {}) {
+      const db = database();
+      const query = regularSubscriptions(db, subscriptions(db, options.hideEmployeeBuhCodes), options);
+      return (await query.orderBy('s.subscription_name').orderBy('s.id'))
+        .map(row => toSubscription(row, { nonDomainOnly: true }));
+    },
+    listPage: (page, options) => readRegisterPage(database(), page, options),
+    listDomains: (filters, options) => readDomainPage(database(), filters, options),
+    catalog: options => readCatalog(database(), options),
+    catalogChoices: (criteria, options) => readCatalogChoices(database(), criteria, options),
+    domainCatalog: () => readCatalog(database(), { domainOnly: true }),
+    lookups: (kind, filters) => readLookups(database(), kind, filters),
+    get(id, options) {
+      return readItem(database(), id, { ...options, includeSourceIdentifier: true });
+    },
+    createDraft(draft, options) {
+      return database().transaction(async transaction => {
+        const vendors = await lockVendors(transaction, [draft.vendorId]);
+        return insertDraft(transaction, draft, vendors, options);
+      }, isolation);
+    },
+    updateDraft(id, draft, options) {
+      return database().transaction(async transaction => {
+        const lookup = await transaction('subscriptions').where({ id }).first('vendor_id');
+        if (!lookup) throw new AuthError(404, 'SUBSCRIPTION_NOT_FOUND', 'The subscription could not be found.');
+        const vendors = await lockVendors(transaction, [lookup.vendor_id, draft.vendorId]);
+        const scoped = options?.domainOnly || options?.nonDomainOnly;
+        const records = scoped ? scopeCategory(linkedCatalog(transaction), options) : transaction('subscriptions as s');
+        const previous = await records.where('s.id', id)
+          .select(...savedFields, ...(!options?.domainOnly ? commercialFields : [])).first().forUpdate();
+        if (!previous && scoped) {
+          const record = options.domainOnly ? 'domain' : 'subscription';
+          throw new AuthError(404, 'SUBSCRIPTION_NOT_FOUND', 'The ' + record + ' could not be found.');
+        }
+        if (!previous || previous.vendorId !== lookup.vendor_id) {
+          throw new AuthError(409, 'SUBSCRIPTION_SAVE_CONFLICT', 'The draft changed. Reload and try again.');
+        }
+        if (previous.status !== 'draft') {
+          throw new AuthError(409, 'SUBSCRIPTION_NOT_DRAFT', 'Only draft subscriptions can be edited here.');
+        }
+        const term = await currentTerm(transaction, id)
+          .first('id', 'billing_cycle', ...(!options?.domainOnly ? termSelections(transaction, '') : [])).forUpdate();
+        const billingCycle = term?.billingCycle ?? term?.billing_cycle ?? null;
+        if (draft.revision && draft.revision !== draftRevision({ ...previous, billingCycle })) {
+          throw new AuthError(409, 'SUBSCRIPTION_SAVE_CONFLICT', 'The draft changed. Reload and try again.');
+        }
+        await checkCatalog(transaction, vendors, draft, previous, options);
+        const { original: previousNotes, metadata: previousIntake } = readDraftNotes(previous.internalNotes);
+        const previousScope = resolvedScope(previous, previousIntake);
+        const contractMetadata = await subscriptionMetadata(transaction, draft, previous);
+        const priorTerm = { ...term, billingCycle };
+        const termChanges = changedTerm(draft, priorTerm);
+        const amendedTerm = { ...priorTerm, ...termChanges };
+        if (Object.keys(termChanges).length && !options?.domainOnly) {
+          validateDraftTerm(amendedTerm, { validateNotice: Object.hasOwn(termChanges, 'renewalNoticeDays') });
+        }
+        const scope = await checkScope(transaction, draft, previousScope);
+        const costCenterId = await resolveCostCenter(transaction, draft, scope.department_id, previous);
+        const centerChanged = (previous.costCenterId ?? null) !== costCenterId;
+        const linksChanged = previous.vendorId !== draft.vendorId || previous.productId !== draft.productId
+          || previousScope.scopeType !== draft.scopeType || previousScope.scopeId !== draft.scopeId;
+        const sourceChanged = JSON.stringify(previousIntake.sourceCost ?? null) !== JSON.stringify(draft.sourceCost);
+        if ((linksChanged || centerChanged || sourceChanged || Object.keys(termChanges).length) &&
+          await hasDownstreamRecords(transaction, id)) {
+          throw new AuthError(409, 'SUBSCRIPTION_HAS_POSTED_RECORDS', 'The related billing or scope is locked by existing subscription records.');
+        }
+        await rejectDuplicate(transaction, draft, id);
+        const notes = packDraftNotes(draft, previous.internalNotes);
+        const before = draftAuditSnapshot({ ...previous, ...priorTerm, ...previousScope,
+          internalNotes: previousNotes, sourceCost: previousIntake.sourceCost ?? null,
+          autoRenewal: priorTerm.autoRenewal == null ? null : Boolean(priorTerm.autoRenewal) });
+        await transaction('subscriptions').where({ id }).update({
+          subscription_name: draft.subscriptionName, vendor_id: draft.vendorId, product_id: draft.productId,
+          ...(linksChanged ? scope : {}), ...(centerChanged && { cost_center_id: costCenterId }),
+          ...contractMetadata, internal_notes: notes, updated_at: bumpRevision(transaction),
+        });
+        await updateTerm(transaction, id, term, amendedTerm, termChanges);
+        const item = await readItem(transaction, id, { ...options, includeInternalNotes: !options?.domainOnly });
+        const changes = changedAuditValues(before, draftAuditSnapshot(item));
+        if (options?.userId != null && Object.keys(changes.newValues).length) await writeAuditEvent(transaction, {
+          actorUserId: options.userId, module: 'subscriptions', action: 'draft_updated', recordId: id,
+          ...changes, ipAddress: options.ipAddress, remarks: 'Subscription draft updated.',
+        });
+        return item;
+      }, isolation);
+    },
+    updateMetadata(id, input, options = {}) {
+      return database().transaction(async db => {
+        const record = await scopeCategory(linkedCatalog(db), { nonDomainOnly: true }).where('s.id', id)
+          .first(...savedFields, ...commercialFields).forUpdate();
+        if (!record) throw new AuthError(404, 'SUBSCRIPTION_NOT_FOUND', 'The subscription could not be found.');
+        if (record.status !== 'active' || isDemoLicenseReference(record.subscriptionReferenceId)) {
+          throw new AuthError(409, 'SUBSCRIPTION_METADATA_LOCKED', 'This subscription cannot be edited as an active contract.');
+        }
+        const term = await currentTerm(db, id).first('billing_cycle').forUpdate();
+        if (input.revision !== draftRevision({ ...record, billingCycle: term?.billing_cycle ?? null })) {
+          throw new AuthError(409, 'SUBSCRIPTION_SAVE_CONFLICT', 'The subscription changed. Reload and try again.');
+        }
+        const metadata = await subscriptionMetadata(db, input, record);
+        const { original, metadata: intake } = readDraftNotes(record.internalNotes);
+        const notes = Object.hasOwn(input, 'internalNotes') ? packDraftNotes({
+          ...resolvedScope(record, intake), sourceCost: intake.sourceCost ?? null, internalNotes: input.internalNotes,
+        }, record.internalNotes) : record.internalNotes;
+        const before = metadataAuditSnapshot(record, original);
+        const changes = changedAuditValues(before, metadataAuditSnapshot({ ...before, ...input }));
+        if (Object.keys(changes.newValues).length) {
+          await db('subscriptions').where({ id }).update({ ...metadata, internal_notes: notes, updated_at: bumpRevision(db) });
+          await writeAuditEvent(db, { actorUserId: options.userId, module: 'subscriptions', action: 'commercial_metadata_updated',
+            recordId: id, ...changes, ipAddress: options.ipAddress });
+        }
+        return readItem(db, id, { ...options, includeInternalNotes: true });
+      }, isolation);
+    },
+    createImportedDrafts(entries, options) {
+      return database().transaction(async transaction => {
+        // All catalog writers serialize on the vendor IDs before checking for duplicates.
+        const vendors = await lockVendors(transaction, entries.map(({ draft }) => draft.vendorId));
+        const results = [];
+        for (const entry of entries) {
+          const { sourceKey } = entry.provenance;
+          const possible = await transaction('subscriptions').select('id', 'internal_notes')
+            .whereRaw('LOCATE(?, ??) > 0', [JSON.stringify(sourceKey), 'internal_notes']);
+          const imported = possible.filter(row => readDraftNotes(row.internal_notes).metadata.provenance?.sourceKey === sourceKey);
+          if (imported.length > 1) {
+            throw new AuthError(409, 'SUBSCRIPTION_DUPLICATE_SOURCE', 'More than one saved draft has the same source reference.');
+          }
+          if (imported.length) {
+            results.push({ item: await readItem(transaction, imported[0].id, options), inserted: false });
+          } else {
+            results.push({ item: await insertDraft(transaction, entry.draft, vendors, options, entry), inserted: true });
+          }
+        }
+        return results;
+      }, isolation);
+    },
+  };
+}
+
+module.exports = { createSubscriptionRepository, subscriptionRevisionFields: savedFields, currentSubscriptionTerm: currentTerm };

@@ -1,0 +1,285 @@
+import { Eye, FolderOpen, LoaderCircle, Pencil, Plus } from 'lucide-react';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { Link, useLocation, useSearchParams } from 'react-router-dom';
+import { ApiError } from '../../../api/client.js';
+import { organizationApi } from '../../../api/organization.api.js';
+import { useAuth } from '../../auth/AuthContext.jsx';
+import { adminHome } from '../admin-navigation.js';
+import { AdminDataTable } from '../records/AdminDataTable.jsx';
+import { BuhDetails } from './BuhDetails.jsx';
+import { OrganizationEditor } from './OrganizationEditor.jsx';
+import { EmployeeDirectory } from './EmployeeDirectory.jsx';
+import { DirectorySearch, FilterSelect, matches } from './OrganizationFilters.jsx';
+import {
+    buhHeadEmployeeCodeLabel, buhLabel,
+    headEmployeeLabel, organizationCodeLabel, organizationPages,
+} from './organizationPages.js';
+import './organization.css';
+
+const resourcesForPage = {
+    buh: ['buhDirectory', 'employees'],
+    divisions: ['buhDirectory', 'divisions'],
+    departments: ['buhs', 'divisions', 'departments'],
+};
+const loaders = {
+    buhDirectory: organizationApi.listBuhDirectory,
+    buhs: organizationApi.listBuhs,
+    divisions: organizationApi.listDivisions,
+    departments: organizationApi.listDepartments,
+    employees: organizationApi.listEmployees,
+};
+const emptyResources = { buhs: [], divisions: [], departments: [], employees: [] };
+
+function useResources(page, handleSessionError) {
+    const [result, setResult] = useState({ status: 'loading', data: emptyResources });
+    const [version, setVersion] = useState(0);
+    useEffect(() => {
+        const controller = new AbortController();
+        const requests = resourcesForPage[page].map(async key => [key, await loaders[key](controller.signal)]);
+        void Promise.all(requests).then(entries => {
+            if (!controller.signal.aborted) {
+                const { buhDirectory, ...loaded } = Object.fromEntries(entries);
+                const data = { ...emptyResources, ...loaded };
+                if (buhDirectory) {
+                    data.buhs = buhDirectory.items;
+                    data.buhActions = buhDirectory.actions;
+                }
+                setResult({ status: 'ready', data });
+            }
+        }, error => {
+            if (controller.signal.aborted || handleSessionError(error)) return;
+            setResult({
+                status: 'error',
+                data: emptyResources,
+                error: error?.message || 'Could not load the directory.',
+            });
+        });
+        return () => controller.abort();
+    }, [page, version, handleSessionError]);
+
+    function refresh() {
+        setResult(current => ({ ...current, status: 'loading' }));
+        setVersion(current => current + 1);
+    }
+
+    return { ...result, refresh };
+}
+
+const buhStatuses = [{ id: 'Active' }, { id: 'Inactive' }];
+
+function selectRows(page, data, filters, employeeCodesHidden) {
+    if (page === 'buh') {
+        const query = filters.q.toLowerCase();
+        return data.buhs.filter(buh => matches(filters.buhStatus, buh.status)
+            && (!query || [employeeCodesHidden ? null : buh.buhCode, buh.headEmployee?.fullName]
+                .some(value => value?.toLowerCase().includes(query))));
+    }
+    if (page === 'divisions') return data.divisions.filter(division => matches(filters.buhId, division.buh?.id));
+    return data.departments.filter(department => matches(filters.buhId, department.buh?.id)
+        && matches(filters.divisionId, department.division?.id));
+}
+
+function OrganizationRow({ page, item, edit, view, disabled, developmentPreview, employeeCodesHidden }) {
+    const name = page === 'buh' ? (item.buhCode ?? 'BUH ' + item.id)
+        : item.divisionName ?? item.departmentName;
+    const viewButton = view && <button className="admin-records-button" type="button" aria-haspopup="dialog"
+        aria-label={'View ' + name} onClick={event => view(item.id, event.currentTarget)} disabled={disabled}>
+        {page === 'buh' && <Eye size={16} aria-hidden="true"/>}View
+    </button>;
+    const needsOwner = page === 'divisions' && item.buh === null;
+    const editButton = edit && <button className="admin-records-button" type="button" aria-haspopup="dialog"
+        aria-label={(needsOwner ? 'Assign BUH to ' : 'Edit ') + name} onClick={event => edit(item, event.currentTarget)} disabled={disabled}>
+        {page === 'buh' && <Pencil size={16} aria-hidden="true"/>}{needsOwner ? 'Assign BUH' : 'Edit'}
+    </button>;
+    if (page === 'buh') {
+        return <tr>
+            <td>{employeeCodesHidden
+                ? organizationCodeLabel(null, developmentPreview, true)
+                : buhHeadEmployeeCodeLabel(item.headEmployee)}</td>
+            <td>{item.headEmployee?.fullName ?? 'Unassigned'}</td>
+            <td>{item.headDivision ? (
+                <span className="organization-division-badge">{item.headDivision.divisionName}</span>
+            ) : 'Unassigned'}</td>
+            <td><span className="organization-status-badge">{item.status}</span></td>
+            <td><div className="organization-cell-actions">
+                {viewButton}
+                {editButton}
+            </div></td>
+        </tr>;
+    }
+    if (page === 'divisions') {
+        return <tr>
+            <td>{item.divisionName}</td>
+            <td>{buhLabel(item.buh)}</td>
+            <td>{headEmployeeLabel(item.headEmployee)}</td>
+            <td><div className="organization-cell-actions">
+                <Link className="organization-link" to={adminHome + '/organization/departments?divisionId=' + item.id}
+                    aria-label={'View departments in ' + item.divisionName}>Departments</Link>
+                {editButton}
+            </div></td>
+        </tr>;
+    }
+    if (page === 'departments') {
+        return <tr>
+            <td>{item.departmentName}</td>
+            <td>{item.division?.divisionName ?? 'Unassigned'}</td>
+            <td>{buhLabel(item.buh)}</td>
+            <td><div className="organization-cell-actions">
+                <Link className="organization-link" to={adminHome + '/organization/employees?departmentId=' + item.id}
+                    aria-label={'View employees in ' + item.departmentName}>Employees</Link>
+                {editButton}
+            </div></td>
+        </tr>;
+    }
+}
+
+function OrganizationDirectory({ page }) {
+    const { clearSession, checkSession, session } = useAuth();
+    const developmentPreview = session?.developmentPreview === true;
+    const employeeCodesHidden = developmentPreview || session?.employeeCodesHidden === true;
+    const handleSessionError = useCallback(error => {
+        if (!(error instanceof ApiError)) return false;
+        if (error.status === 401) {
+            clearSession('expired');
+            return true;
+        }
+        if (error.code === 'PASSWORD_CHANGE_REQUIRED') {
+            checkSession();
+            return true;
+        }
+        return false;
+    }, [clearSession, checkSession]);
+
+    const { data, status, error, refresh } = useResources(page, handleSessionError);
+    const [params, setParams] = useSearchParams();
+    const { pathname } = useLocation();
+    const [editing, setEditing] = useState(null);
+    const [viewingId, setViewingId] = useState(null);
+    const [notice, setNotice] = useState('');
+    const opener = useRef(null);
+    const headingId = useId();
+    const headingRef = useRef(null);
+    const definition = organizationPages[page];
+    const canEdit = !developmentPreview && (page !== 'buh' || data.buhActions?.edit === true);
+    const canAdd = canEdit && (page !== 'divisions' || data.buhActions?.edit === true);
+    const showPrimary = !developmentPreview && definition.primaryAction
+        && (!['buh', 'divisions'].includes(page) || status !== 'ready' || canAdd);
+    const filters = {
+        buhId: params.get('buhId') ?? '',
+        divisionId: params.get('divisionId') ?? '',
+        q: params.get('q') ?? '',
+        buhStatus: page === 'buh' && buhStatuses.some(option => option.id === params.get('status')) ? params.get('status') : '',
+    };
+    const filtered = Object.values(filters).some(Boolean);
+    const rows = selectRows(page, data, filters, employeeCodesHidden);
+    const divisions = data.divisions.filter(division => matches(filters.buhId, division.buh?.id));
+
+    useLayoutEffect(() => {
+        if (!editing && viewingId === null && opener.current) {
+            const trigger = opener.current;
+            (trigger.isConnected && !trigger.disabled ? trigger : headingRef.current)?.focus();
+            opener.current = null;
+        }
+    }, [editing, viewingId]);
+
+    function changeFilter(name, value) {
+        // Browser history can advance before the router finishes rendering a filter change.
+        const current = window.location.pathname === pathname ? window.location.search : params;
+        const next = new URLSearchParams(current);
+        if (value) next.set(name, value);
+        else next.delete(name);
+        if (name === 'buhId') next.delete('divisionId');
+        setParams(next);
+    }
+
+    function openEditor(record, trigger) {
+        opener.current = trigger;
+        setNotice('');
+        setEditing({ record });
+    }
+
+    function viewRecord(id, trigger) {
+        opener.current = trigger;
+        setViewingId(id);
+    }
+
+    function recordSaved(message) {
+        setEditing(null);
+        setNotice(message);
+        refresh();
+    }
+
+    return (
+        <section className="admin-records-card" aria-labelledby={headingId}>
+            <div className="admin-records-header">
+                <div>
+                    <h2 id={headingId} ref={headingRef} tabIndex={-1}>{definition.heading}</h2>
+                    <p>{definition.description}</p>
+                    {definition.helper && <p>{definition.helper}</p>}
+                </div>
+                {showPrimary && (
+                    <button className="admin-records-button admin-records-primary" type="button" aria-haspopup="dialog"
+                        disabled={!canAdd || status !== 'ready' || (page === 'departments' && !data.divisions.length)}
+                        onClick={event => openEditor(null, event.currentTarget)}>
+                        <Plus size={18} aria-hidden="true"/> {definition.primaryAction}
+                    </button>
+                )}
+            </div>
+
+            {!developmentPreview && employeeCodesHidden && <p className="organization-message" role="status">
+                Codes are protected while development passwords are enabled. Confirm your permanent Admin login before disabling development password authentication.
+            </p>}
+            <div className="admin-records-toolbar">
+                {page === 'buh' ? <>
+                    <DirectorySearch label={employeeCodesHidden ? 'Assigned BUH head' : 'BUH code or head'} query={filters.q} onSearch={value => changeFilter('q', value)}/>
+                    <FilterSelect label="Filter by status" value={filters.buhStatus} options={buhStatuses}
+                        labelFor={status => status.id} onChange={value => changeFilter('status', value)}/>
+                </> : <>
+                    <FilterSelect label="Filter by BUH" value={filters.buhId} options={data.buhs}
+                        labelFor={buhLabel} onChange={value => changeFilter('buhId', value)}/>
+                    {page !== 'divisions' && <FilterSelect label="Filter by division"
+                        value={filters.divisionId} options={divisions} labelFor={division => division.divisionName}
+                        onChange={value => changeFilter('divisionId', value)}/>}
+                </>}
+                {filtered && <button className="admin-records-clear" type="button" onClick={() => setParams({})}>
+                    Clear search and filters
+                </button>}
+            </div>
+
+            {notice && <p className="organization-message" role="status">{notice}</p>}
+            {status === 'error' && <div className="organization-message">
+                <p className="organization-error" role="alert">{error}</p>
+                <button type="button" className="admin-records-button" onClick={refresh}>Retry loading records</button>
+            </div>}
+
+            {status !== 'error' && <AdminDataTable headingId={headingId} columns={definition.columns}
+                className={page === 'buh' ? 'organization-buh-table' : undefined}
+                loading={status === 'loading'} paginationKey={JSON.stringify(filters)}>
+                {rows.map(item => <OrganizationRow key={item.id} item={item} page={page} edit={canEdit ? openEditor : undefined}
+                    view={page === 'buh' ? viewRecord : undefined}
+                    disabled={status !== 'ready'} developmentPreview={developmentPreview} employeeCodesHidden={employeeCodesHidden}/>)}
+            </AdminDataTable>}
+            {status === 'loading' && !rows.length && (
+                <div className="admin-records-empty" role="status">
+                    <span className="admin-records-empty-icon" aria-hidden="true"><LoaderCircle className="admin-records-spinner" size={25}/></span>
+                    <p className="admin-records-empty-title">Loading records...</p>
+                </div>
+            )}
+            {status === 'ready' && !rows.length && (
+                <div className="admin-records-empty" role="status">
+                    <span className="admin-records-empty-icon" aria-hidden="true"><FolderOpen size={25}/></span>
+                    <p className="admin-records-empty-title">{filtered ? 'No records match these filters.' : definition.empty}</p>
+                </div>
+            )}
+
+            {page === 'buh' && viewingId !== null && <BuhDetails key={viewingId} id={viewingId} handleSessionError={handleSessionError}
+                onClose={() => setViewingId(null)} onAssigned={refresh} readOnly={!canEdit} developmentPreview={developmentPreview} employeeCodesHidden={employeeCodesHidden}/>}
+            {canEdit && editing && <OrganizationEditor employeeCodesHidden={employeeCodesHidden} page={page} record={editing.record} data={data} defaultDivisionId={filters.divisionId}
+                onClose={() => setEditing(null)} onSaved={recordSaved} handleSessionError={handleSessionError}/>}
+        </section>
+    );
+}
+
+export function OrganizationPage({ page }) {
+    return page === 'employees' ? <EmployeeDirectory/> : <OrganizationDirectory page={page}/>;
+}

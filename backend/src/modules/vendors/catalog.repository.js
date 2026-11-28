@@ -1,0 +1,393 @@
+'use strict';
+
+const { getDatabase } = require('../../config/database.js');
+const { filterDashboardSubscriptions } = require('../dashboard/it-dashboard-scope.js');
+const { subscriptionScope } = require('../finance/financial-read.service.js');
+const { writeAuditEvent } = require('../audit/audit.service.js');
+const { currentFinancialRecord } = require('../subscriptions/subscription-financial.repository.js');
+const { operationalSubscriptions } = require('../subscriptions/subscription-demo.repository.js');
+const { isDemoLicenseReference } = require('../subscriptions/subscription-draft.validation.js');
+
+const DOMAIN_CATEGORY_NAME = 'Domain Registration';
+
+function forVendor(query, column, vendorId) {
+  if (vendorId !== undefined) query.where(column, vendorId);
+  return query;
+}
+
+function products(db, vendorId) {
+  return forVendor(db('products as p')
+    .innerJoin('vendors as v', 'v.id', 'p.vendor_id')
+    .innerJoin('product_categories as c', 'c.id', 'p.category_id')
+    .leftJoin('license_types as lt', 'lt.id', 'p.default_license_type_id')
+    .select('p.id', 'p.product_name as productName', 'p.vendor_id as vendorId',
+      'v.vendor_name as vendorName', 'p.category_id as categoryId', 'c.category_name as categoryName',
+      'p.description', 'p.product_website as productWebsite', 'p.default_billing_type as defaultBillingType',
+      'p.default_license_type_id as defaultLicenseTypeId', 'lt.name as defaultLicenseTypeName', 'p.status')
+    .orderBy('p.product_name').orderBy('p.id'), 'p.vendor_id', vendorId);
+}
+
+async function productDetail(db, id) {
+  const subscriptions = db('subscriptions as s').select('s.id').whereColumn('s.product_id', 'p.id');
+  const item = await products(db).select(db.raw('EXISTS (?) as ??', [subscriptions, 'hasSubscriptions']), 'v.status as vendorStatus')
+    .where('p.id', id).first();
+  return item ? { ...item, hasSubscriptions: Number(item.hasSubscriptions) === 1 } : null;
+}
+
+function categoryProtection(db, column = 'category_name') {
+  return db.raw('?? = ? as ??', [column, DOMAIN_CATEGORY_NAME, 'isProtected']);
+}
+
+async function categoryRows(db, { id, status, search } = {}) {
+  const productCount = db('products as p').whereColumn('p.category_id', 'c.id').count('*').as('productCount');
+  const query = db('product_categories as c').select(
+    'c.id', 'c.category_name as categoryName', 'c.description', 'c.status',
+    productCount, categoryProtection(db, 'c.category_name'),
+  ).orderBy('c.category_name').orderBy('c.id');
+  if (id !== undefined) query.where('c.id', id);
+  if (status !== undefined) query.where('c.status', status);
+  if (search !== undefined) {
+    const escaped = search.replace(/[!%_]/g, '!$&');
+    query.whereRaw("?? LIKE ? ESCAPE '!'", ['c.category_name', '%' + escaped + '%']);
+  }
+  return (await query).map(item => ({
+    ...item, productCount: Number(item.productCount), isProtected: Number(item.isProtected) === 1,
+  }));
+}
+
+async function categoryDetail(db, id) {
+  const [item] = await categoryRows(db, { id });
+  return item ?? null;
+}
+
+function catalogError(code) {
+  return Object.assign(new Error(code), { code });
+}
+
+async function checkCategoryName(trx, name, id) {
+  if (name.toLowerCase() === DOMAIN_CATEGORY_NAME.toLowerCase()) {
+    throw catalogError('DOMAIN_CATEGORY_PROTECTED');
+  }
+  const duplicate = trx('product_categories')
+    .whereRaw("TRIM(REGEXP_REPLACE(??, '[[:space:]]+', ' ')) = ?", ['category_name', name]);
+  if (id !== undefined) duplicate.whereNot('id', id);
+  if (await duplicate.first('id')) throw catalogError('PRODUCT_CATEGORY_DUPLICATE');
+}
+
+async function changeCategory(trx, id, fields) {
+  const existing = await trx('product_categories').where({ id })
+    .first('category_name as categoryName', categoryProtection(trx)).forUpdate();
+  if (!existing) return null;
+  const renamed = fields.category_name !== undefined && fields.category_name !== existing.categoryName;
+  if (Number(existing.isProtected) === 1 && (renamed || fields.status === 'inactive')) {
+    throw catalogError('DOMAIN_CATEGORY_PROTECTED');
+  }
+  if (renamed) await checkCategoryName(trx, fields.category_name, id);
+  await trx('product_categories').where({ id }).update(fields);
+  return categoryDetail(trx, id);
+}
+
+async function checkProductLinks(trx, fields, existing) {
+  const currentCategoryId = existing ? Number(existing.category_id) : undefined;
+  const categoryId = fields.category_id ?? currentCategoryId;
+  let crossesDomainCategory = false;
+  if (categoryId !== currentCategoryId) {
+    const ids = existing ? [currentCategoryId, categoryId] : [categoryId];
+    // Hold the assignment through commit so a concurrent status change or rename cannot bypass it.
+    const categories = await trx('product_categories').whereIn('id', ids)
+      .select('id', 'status', categoryProtection(trx)).orderBy('id').forShare();
+    const selected = categories.find(row => Number(row.id) === categoryId);
+    if (!selected) throw catalogError('PRODUCT_CATEGORY_NOT_FOUND');
+    if (selected.status !== 'active') throw catalogError('INACTIVE_PRODUCT_CATEGORY');
+    const previous = categories.find(row => Number(row.id) === currentCategoryId);
+    crossesDomainCategory = Boolean(existing) && Number(previous?.isProtected) !== Number(selected.isProtected);
+  }
+
+  const currentVendorId = existing ? Number(existing.vendor_id) : undefined;
+  const vendorId = fields.vendor_id ?? currentVendorId;
+  const vendorChanged = vendorId !== currentVendorId;
+  if (vendorChanged) {
+    const vendor = await trx('vendors').where({ id: vendorId }).first('status').forShare();
+    if (!vendor) throw catalogError('PRODUCT_VENDOR_NOT_FOUND');
+    if (vendor.status !== 'active') throw catalogError('INACTIVE_PRODUCT_VENDOR');
+  }
+  const licenseTypeId = fields.default_license_type_id;
+  if (licenseTypeId != null && licenseTypeId !== Number(existing?.default_license_type_id)) {
+    const type = await trx('license_types').where({ id: licenseTypeId }).first('code', 'status').forShare();
+    if (!type) throw catalogError('PRODUCT_LICENSE_TYPE_NOT_FOUND');
+    if (type.status !== 'active' || /^DEMO-/i.test(type.code)) throw catalogError('INACTIVE_PRODUCT_LICENSE_TYPE');
+  }
+  if (existing && (crossesDomainCategory || vendorChanged)) {
+    // The product lock fences new subscription links while reading the committed records.
+    const linked = await trx('subscriptions').where('product_id', existing.id).first('id');
+    if (linked) throw catalogError(crossesDomainCategory ? 'DOMAIN_CATEGORY_PROTECTED' : 'PRODUCT_VENDOR_LINKED');
+  }
+}
+
+function subscriptionPrices(db) {
+  return db('subscriptions as s')
+    .leftJoin('subscription_terms as t', join => join.on('t.subscription_id', '=', 's.id')
+      .andOn(db.raw("TRIM(t.status) = 'current'")))
+    .leftJoin('subscription_financial_history as f', 'f.id', currentFinancialRecord(db));
+}
+
+function monthlyCosts(db, vendorId) {
+  // A non-monthly term needs an explicitly saved monthly equivalent.
+  const monthly = db.raw("COALESCE(f.monthly_equivalent, CASE WHEN t.billing_cycle = 'monthly' THEN f.total_amount END)");
+  return forVendor(subscriptionPrices(db)
+    .where('s.status', 'active')
+    .where(builder => builder.whereNull('s.subscription_reference_id')
+      .orWhereRaw('CAST(?? AS BINARY) NOT LIKE ?', ['s.subscription_reference_id', 'DEMO-LICENSE-%']))
+    .select('s.vendor_id as vendorId', 'f.currency')
+    .count('* as subscriptionCount')
+    .count({ pricedCount: monthly })
+    .sum({ amount: monthly })
+    .groupBy('s.vendor_id', 'f.currency')
+    .orderBy('f.currency'), 's.vendor_id', vendorId);
+}
+
+function verifiedMonthlyCosts(rows) {
+  const byVendor = new Map();
+  for (const { vendorId, currency, subscriptionCount, pricedCount, amount } of rows) {
+    if (!currency || Number(pricedCount) !== Number(subscriptionCount)) {
+      byVendor.set(vendorId, null);
+    } else if (byVendor.get(vendorId) !== null) {
+      const cost = { currency, amount };
+      if (byVendor.has(vendorId)) byVendor.get(vendorId).push(cost);
+      else byVendor.set(vendorId, [cost]);
+    }
+  }
+  return byVendor;
+}
+
+async function vendorRows(db, vendorId, filters = {}, status) {
+  const vendorQuery = forVendor(db('vendors').select('id', 'vendor_name as vendorName',
+    'vendor_code as vendorCode', 'vendor_category as vendorCategory', 'website', 'status')
+    .orderBy('vendor_name').orderBy('id'), 'id', vendorId);
+  if (vendorId !== undefined) vendorQuery.select('address', 'gst_number as gstNumber', 'notes');
+  if (filters.vendorId !== undefined) vendorQuery.where('id', filters.vendorId);
+  if (status !== undefined) vendorQuery.where('status', status);
+  if (['buhId', 'divisionId', 'departmentId', 'status'].some(key => filters[key] !== undefined)) {
+    const cohort = operationalSubscriptions(subscriptionScope(db)).whereColumn('s.vendor_id', 'vendors.id')
+      .select(db.raw('1'));
+    vendorQuery.whereExists(filterDashboardSubscriptions(db, cohort, filters, db.raw('UTC_DATE()')));
+  }
+  const [vendors, contacts, counts, costRows] = await Promise.all([
+    vendorQuery,
+    forVendor(db('vendor_contacts').select('id', 'vendor_id as vendorId', 'contact_name as contactName',
+      'contact_email as contactEmail', 'contact_phone as contactPhone', 'is_primary as isPrimary', 'status')
+      .orderBy('is_primary', 'desc').orderBy('id'), 'vendor_id', vendorId),
+    forVendor(operationalSubscriptions(db('subscriptions as s')).select('s.vendor_id as vendorId')
+      .count('* as subscriptionCount').groupBy('s.vendor_id'), 's.vendor_id', vendorId),
+    monthlyCosts(db, vendorId),
+  ]);
+
+  const contactsByVendor = new Map();
+  for (const { vendorId: ownerId, isPrimary, ...contact } of contacts) {
+    if (!contactsByVendor.has(ownerId)) contactsByVendor.set(ownerId, []);
+    contactsByVendor.get(ownerId).push({ ...contact, isPrimary: Boolean(isPrimary) });
+  }
+  const countsByVendor = new Map(counts.map(row => [row.vendorId, Number(row.subscriptionCount)]));
+  const costsByVendor = verifiedMonthlyCosts(costRows);
+  return vendors.map(vendor => ({
+    ...vendor,
+    contacts: contactsByVendor.get(vendor.id) ?? [],
+    subscriptionCount: countsByVendor.get(vendor.id) ?? 0,
+    monthlyCost: costsByVendor.get(vendor.id) ?? null,
+  }));
+}
+
+async function vendorDetail(db, vendorId) {
+  const [vendor] = await vendorRows(db, vendorId);
+  if (!vendor) return null;
+  const [relatedProducts, subscriptions] = await Promise.all([
+    products(db, vendorId),
+    operationalSubscriptions(subscriptionPrices(db))
+      .innerJoin('products as p', join => join.on('p.id', '=', 's.product_id').andOn('p.vendor_id', '=', 's.vendor_id'))
+      .where('s.vendor_id', vendorId)
+      .select('s.id', 's.subscription_name as subscriptionName', 's.product_id as productId',
+        'p.product_name as productName', 't.billing_cycle as billingCycle', 's.status',
+        's.subscription_reference_id as subscriptionReference',
+        'f.currency', 'f.total_amount as totalAmount', 'f.monthly_equivalent as monthlyEquivalent')
+      .orderBy('s.subscription_name').orderBy('s.id'),
+  ]);
+  return {
+    ...vendor,
+    products: relatedProducts,
+    subscriptions: subscriptions.map(({ currency, totalAmount, monthlyEquivalent, subscriptionReference, ...item }) => ({
+      ...item, cost: currency === null || isDemoLicenseReference(subscriptionReference) ? null
+        : { currency, totalAmount, monthlyEquivalent },
+    })),
+  };
+}
+
+async function saveContact(trx, vendorId, { id, ...fields }) {
+  const contacts = () => trx('vendor_contacts').where('vendor_id', vendorId);
+  if (id !== undefined && !await contacts().where('id', id).first('id')) {
+    throw Object.assign(new Error('Vendor contact relationship changed.'), { code: 'VENDOR_CONTACT_MISMATCH' });
+  }
+  const duplicate = contacts().where('contact_email', fields.contact_email);
+  if (id !== undefined) duplicate.whereNot('id', id);
+  if (await duplicate.first('id')) {
+    throw Object.assign(new Error('Duplicate contact for vendor.'), { code: 'VENDOR_CONTACT_DUPLICATE' });
+  }
+
+  if (id !== undefined) {
+    await contacts().where('id', id).update(fields);
+  } else {
+    const primary = await contacts().where('is_primary', true).first('id');
+    await trx('vendor_contacts').insert({
+      ...fields, vendor_id: vendorId, status: 'active', is_primary: !primary,
+    });
+  }
+}
+
+function vendorAuditSnapshot(item) {
+  return {
+    vendorName: item.vendorName, vendorCode: item.vendorCode ?? null,
+    vendorCategory: item.vendorCategory ?? null, website: item.website ?? null,
+    address: item.address ?? null, gstNumber: item.gstNumber ?? null, notes: item.notes ?? null, status: item.status,
+    contacts: (item.contacts ?? []).map(contact => ({
+      id: contact.id, contactName: contact.contactName, contactEmail: contact.contactEmail,
+      contactPhone: contact.contactPhone ?? null, isPrimary: Boolean(contact.isPrimary), status: contact.status,
+    })),
+  };
+}
+
+function productAuditSnapshot(item) {
+  return {
+    productName: item.productName, vendorId: item.vendorId, categoryId: item.categoryId,
+    description: item.description ?? null, productWebsite: item.productWebsite ?? null,
+    defaultBillingType: item.defaultBillingType ?? null, defaultLicenseTypeId: item.defaultLicenseTypeId ?? null,
+    status: item.status,
+  };
+}
+
+function auditChanges(previous, next) {
+  const keys = [...new Set([...Object.keys(previous), ...Object.keys(next)])];
+  const changed = keys.filter(key => JSON.stringify(previous[key] ?? null) !== JSON.stringify(next[key] ?? null));
+  return { keys,
+    previousValues: Object.fromEntries(changed.map(key => [key, previous[key] ?? null])),
+    newValues: Object.fromEntries(changed.map(key => [key, next[key] ?? null])),
+    changed,
+  };
+}
+
+async function auditCatalog(trx, audit, values) {
+  if (audit?.actorUserId == null) return;
+  await writeAuditEvent(trx, { actorUserId: audit.actorUserId, ipAddress: audit.ipAddress, ...values });
+}
+
+function createCatalogRepository(database = getDatabase) {
+  return {
+    listVendors(filters, status) {
+      return database().transaction(trx => vendorRows(trx, undefined, filters, status), { readOnly: true });
+    },
+    async vendorChoices(q, page) {
+      const size = 25;
+      const records = database()('vendors').where('status', 'active').select('id', 'vendor_name as vendorName');
+      if (q) {
+        const pattern = '%' + q.replace(/[!%_]/gu, '!$&') + '%';
+        records.where(function matchVendor() {
+          this.whereRaw("vendor_name LIKE ? ESCAPE '!'", [pattern]).orWhereRaw("vendor_code LIKE ? ESCAPE '!'", [pattern]);
+          if (/^[1-9]\d{0,9}$/u.test(q) && Number(q) <= 4294967295) this.orWhere('id', Number(q));
+        });
+      }
+      const rows = await records.orderBy('vendor_name').orderBy('id').offset((page - 1) * size).limit(size + 1);
+      return { items: rows.slice(0, size), pagination: { page, hasNext: rows.length > size } };
+    },
+    getVendor(id) {
+      return database().transaction(trx => vendorDetail(trx, id), { readOnly: true });
+    },
+    createVendor({ vendor, contact }, audit) {
+      return database().transaction(async trx => {
+        const [id] = await trx('vendors').insert(vendor);
+        if (contact) await saveContact(trx, id, contact);
+        const item = await vendorDetail(trx, id);
+        await auditCatalog(trx, audit, { module: 'vendors', action: 'vendor_created', recordId: id,
+          newValues: vendorAuditSnapshot(item), remarks: 'Vendor created.' });
+        return item;
+      });
+    },
+    updateVendor(id, { vendor, contact, reason }, audit) {
+      return database().transaction(async trx => {
+        const record = await trx('vendors').where({ id }).first('id').forUpdate();
+        if (!record) return null;
+        const previous = vendorAuditSnapshot(await vendorDetail(trx, id));
+        if (Object.hasOwn(vendor, 'vendor_code') && vendor.vendor_code !== previous.vendorCode) {
+          throw catalogError('VENDOR_CODE_IMMUTABLE');
+        }
+        if (vendor.status !== undefined && vendor.status !== previous.status && !reason) {
+          throw catalogError('VENDOR_STATUS_REASON_REQUIRED');
+        }
+        if (Object.keys(vendor).length) await trx('vendors').where({ id }).update(vendor);
+        if (contact) await saveContact(trx, id, contact);
+        const item = await vendorDetail(trx, id);
+        const changes = auditChanges(previous, vendorAuditSnapshot(item));
+        if (changes.changed.length) await auditCatalog(trx, audit, { module: 'vendors',
+          action: changes.changed.length === 1 && changes.changed[0] === 'status' ? 'vendor_status_changed' : 'vendor_updated',
+          recordId: id, previousValues: changes.previousValues, newValues: changes.newValues,
+          remarks: changes.changed.includes('status') ? reason : 'Vendor updated.' });
+        return item;
+      });
+    },
+    listProductLicenseTypes() {
+      return database()('license_types').where('status', 'active').whereNot('code', 'like', 'DEMO-%')
+        .select('id', 'name').orderBy('name').orderBy('id');
+    },
+    listProducts(vendorId) {
+      return products(database(), vendorId);
+    },
+    getProduct(id) {
+      return productDetail(database(), id);
+    },
+    createProduct(fields, audit) {
+      return database().transaction(async trx => {
+        await checkProductLinks(trx, fields);
+        const [id] = await trx('products').insert(fields);
+        const item = await productDetail(trx, id);
+        await auditCatalog(trx, audit, { module: 'products', action: 'product_created', recordId: id,
+          newValues: productAuditSnapshot(item), remarks: 'Product created.' });
+        return item;
+      });
+    },
+    updateProduct(id, fields, audit) {
+      return database().transaction(async trx => {
+        const existing = await trx('products').where({ id }).first('id', 'vendor_id', 'category_id').forUpdate();
+        if (!existing) return null;
+        const previous = productAuditSnapshot(await productDetail(trx, id));
+        await checkProductLinks(trx, fields, existing);
+        await trx('products').where({ id }).update(fields);
+        const item = await productDetail(trx, id);
+        const changes = auditChanges(previous, productAuditSnapshot(item));
+        if (changes.changed.length) await auditCatalog(trx, audit, { module: 'products',
+          action: changes.changed.length === 1 && changes.changed[0] === 'status' ? 'product_status_changed' : 'product_updated',
+          recordId: id, previousValues: changes.previousValues, newValues: changes.newValues,
+          remarks: changes.changed.length === 1 && changes.changed[0] === 'status' ? 'Product status changed.' : 'Product updated.' });
+        return item;
+      }, { isolationLevel: 'read committed' });
+    },
+    listProductCategories(filters) {
+      return categoryRows(database(), filters);
+    },
+    getProductCategory(id) {
+      return categoryDetail(database(), id);
+    },
+    createProductCategory(fields) {
+      return database().transaction(async trx => {
+        await checkCategoryName(trx, fields.category_name);
+        const [id] = await trx('product_categories').insert(fields);
+        return categoryDetail(trx, id);
+      });
+    },
+    updateProductCategory(id, fields) {
+      return database().transaction(trx => changeCategory(trx, id, fields));
+    },
+    updateProductCategoryStatus(id, status) {
+      return database().transaction(trx => changeCategory(trx, id, { status }));
+    },
+  };
+}
+
+module.exports = { DOMAIN_CATEGORY_NAME, createCatalogRepository };
+

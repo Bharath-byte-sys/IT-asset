@@ -1,0 +1,43 @@
+.admin-overview__metrics.cost-center-summary {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 145px), 1fr));
+}
+
+.cost-center-table {
+  min-inline-size: 58rem;
+}
+
+.cost-center-table td {
+  vertical-align: middle;
+}
+
+.admin-records-dialog.cost-center-dialog {
+  width: min(38rem, calc(100% - 24px));
+}
+
+.cost-center-dialog .admin-records-dialog-content {
+  justify-items: stretch;
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+.cost-center-dialog h2 {
+  padding-inline-end: 44px;
+}
+
+.cost-center-facts,
+.cost-center-organization-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.admin-records-filter-fields .cost-center-organization-fields {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+@media (max-width: 460px) {
+  .cost-center-facts,
+  .cost-center-organization-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

@@ -1,0 +1,121 @@
+import { expect, test } from '@playwright/test';
+import { staffDashboardFixture } from '../staff-dashboard-fixture.js';
+
+const configuration = {
+    paymentReminderConfigured: false, unusedCapacityConfigured: false,
+    missing: [
+        { key: 'paymentReminderDays', message: 'Configure the payment reminder period before payment checks can notify staff.' },
+        { key: 'unusedCapacityThresholdPercent', message: 'Configure an unused capacity threshold before weekly alerts can run.' },
+    ],
+};
+
+async function fixture(page, role = 'admin') {
+    const slug = role === 'admin' ? 'admin' : 'it-manager';
+    const home = '/dashboard/' + slug;
+    const user = { id: 71, displayName: 'Notification Fixture User', email: 'notify@example.test', role };
+    const state = {
+        notifications: [
+            { id: '1', type: 'approval_requested', title: 'Approval requested', message: 'Subscription review requires a decision.',
+                sourceModule: 'approvals', sourceRecordId: 11, createdAt: '2026-11-27T08:30:00.000Z', readAt: null,
+                navigationPath: home + '/subscriptions/approval-requests?requestId=11' },
+            { id: '2', type: 'renewal_due', title: 'Renewal due in 15 days', message: 'Review the saved subscription term.',
+                sourceModule: 'renewals', sourceRecordId: 42, createdAt: '2026-11-26T08:30:00.000Z', readAt: '2026-11-26T09:00:00.000Z',
+                navigationPath: home + '/subscriptions/renewals' },
+        ],
+        notificationQueries: [], auditQueries: [], auditExports: [], writes: [],
+    };
+    await page.route('**/api/v1/**', async route => {
+        const request = route.request();
+        const url = new URL(request.url());
+        const path = url.pathname.slice('/api/v1'.length);
+        const method = request.method();
+        const json = (body, status = 200) => route.fulfill({ status, json: body });
+        if (path === '/auth/me') return json({ user, passwordChangeRequired: false });
+        if (path === '/dashboards/' + slug) return json({ user, role, capabilities: [] });
+        if (path === '/dashboards/' + slug + '/overview') return json(staffDashboardFixture());
+        if (path === '/auth/csrf') return json({ csrfToken: 'notifications-audit-csrf' });
+        if (path === '/notifications' && method === 'GET') {
+            const params = Object.fromEntries(url.searchParams);
+            state.notificationQueries.push(params);
+            let items = state.notifications;
+            if (params.status === 'read') items = items.filter(item => item.readAt);
+            if (params.status === 'unread') items = items.filter(item => !item.readAt);
+            if (params.type) items = items.filter(item => item.type === params.type);
+            return json({ items, unreadCount: state.notifications.filter(item => !item.readAt).length,
+                availableTypes: ['approval_requested', 'renewal_due'], configuration,
+                pagination: { page: 1, pageSize: Number(params.pageSize ?? 15), total: items.length, totalPages: 1 } });
+        }
+        if (path === '/notifications/mark-all-read' && method === 'POST') {
+            expect(request.headers()['x-csrf-token']).toBe('notifications-audit-csrf');
+            state.notifications = state.notifications.map(item => ({ ...item, readAt: item.readAt ?? '2026-11-27T10:00:00.000Z' }));
+            state.writes.push(path); return json({ updated: 1 });
+        }
+        const notificationRead = /^\/notifications\/(\d+)\/read$/u.exec(path);
+        if (notificationRead && method === 'POST') {
+            expect(request.headers()['x-csrf-token']).toBe('notifications-audit-csrf');
+            state.notifications = state.notifications.map(item => item.id === notificationRead[1]
+                ? { ...item, readAt: '2026-11-27T10:00:00.000Z' } : item);
+            state.writes.push(path); return json({ read: true });
+        }
+        if (path === '/audit-logs' && method === 'GET' && role === 'admin') {
+            state.auditQueries.push(Object.fromEntries(url.searchParams));
+            return json({ items: [{ id: '801', userId: 71, userName: 'Notification Fixture User', module: 'subscriptions',
+                action: 'updated', recordId: 52, occurredAt: '2026-11-27T07:10:00.000Z', ipAddress: '127.0.0.1',
+                remarks: 'Corrected renewal owner', previousValues: { ownerId: 4, status: 'draft' },
+                newValues: { ownerId: 8, status: 'draft' } }],
+                filterOptions: { users: [{ id: 71, name: 'Notification Fixture User' }], modules: ['subscriptions'], actions: ['updated'] },
+                pagination: { page: 1, pageSize: 15, total: 1, totalPages: 1 } });
+        }
+        if (path === '/audit-logs/export' && method === 'GET' && role === 'admin') {
+            state.auditExports.push(Object.fromEntries(url.searchParams));
+            return route.fulfill({ status: 200, contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+                headers: { 'content-disposition': 'attachment; filename="audit-logs.xlsx"' }, body: Buffer.from('fixture workbook') });
+        }
+        throw new Error('Unexpected notifications/audit fixture request: ' + method + ' ' + path);
+    });
+    return { home, state };
+}
+
+test('Admin notification bell and inbox use scoped API data, filters, safe links, and read actions', async ({ page }) => {
+    const { home, state } = await fixture(page);
+    await page.goto(home);
+    await page.getByRole('button', { name: 'Notifications, 1 unread notification' }).click();
+    await expect(page.getByRole('region', { name: 'Recent notifications' }).getByText('Approval requested', { exact: true }).first()).toBeVisible();
+    await page.getByRole('link', { name: 'View all notifications' }).click();
+    await expect(page.getByRole('heading', { name: 'Notification inbox' })).toBeVisible();
+    await expect(page.getByText('Notification policy configuration required')).toBeVisible();
+    await page.getByLabel('Notification type').selectOption('renewal_due');
+    await expect(page.getByRole('cell', { name: /Renewal due in 15 days/u })).toBeVisible();
+    expect(state.notificationQueries.at(-1)).toMatchObject({ type: 'renewal_due', status: 'all' });
+    await page.getByLabel('Notification type').selectOption('');
+    await page.getByRole('button', { name: 'Mark read', exact: true }).click();
+    await expect(page.getByText('0 unread', { exact: true })).toBeVisible();
+    expect(state.writes).toContain('/notifications/1/read');
+});
+
+test('Admin Audit Log supports server filters, detail comparison, and filtered Excel export', async ({ page }) => {
+    const { home, state } = await fixture(page);
+    await page.goto(home + '/administration/audit-log');
+    await expect(page.getByRole('heading', { name: 'Centralized audit log' })).toBeVisible();
+    await expect(page.getByRole('cell', { name: 'Corrected renewal owner' })).toBeVisible();
+    await page.getByLabel('Module', { exact: true }).selectOption('subscriptions');
+    await expect.poll(() => state.auditQueries.at(-1)).toMatchObject({ module: 'subscriptions', sort: 'occurredAt', direction: 'desc' });
+    await page.getByRole('button', { name: 'View audit event 801' }).click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog.getByText('ownerId', { exact: true })).toBeVisible();
+    await expect(dialog.getByText('4', { exact: true })).toBeVisible();
+    await expect(dialog.getByText('8', { exact: true })).toBeVisible();
+    await dialog.getByRole('button', { name: 'Close', exact: true }).click();
+    const download = page.waitForEvent('download');
+    await page.getByRole('button', { name: 'Export Excel' }).click();
+    await expect((await download).suggestedFilename()).toBe('audit-logs.xlsx');
+    expect(state.auditExports).toEqual([{ module: 'subscriptions', sort: 'occurredAt', direction: 'desc' }]);
+});
+
+test('IT Manager receives the shared inbox without Administration or policy links', async ({ page }) => {
+    const { home } = await fixture(page, 'it_manager');
+    await page.goto(home + '/notifications');
+    await expect(page.getByRole('heading', { name: 'Notification inbox' })).toBeVisible();
+    await expect(page.getByText('Notification policy configuration required')).toHaveCount(0);
+    await expect(page.getByRole('link', { name: 'Audit Log' })).toHaveCount(0);
+});

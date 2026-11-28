@@ -1,0 +1,377 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const { randomBytes } = require('node:crypto');
+const { once } = require('node:events');
+const { readdirSync } = require('node:fs');
+const path = require('node:path');
+const test = require('node:test');
+const express = require('express');
+const knex = require('knex');
+const { readDatabaseConfig } = require('../src/config/database.js');
+const { loadEnvironment } = require('../src/config/env.js');
+const { errorHandler } = require('../src/middleware/errorHandler.js');
+const { createAuthRepository } = require('../src/modules/auth/auth.repository.js');
+const { createAuthService, hashPassword } = require('../src/modules/auth/auth.service.js');
+const { createLicenseAllocationRepository } = require('../src/modules/licenses/license-allocation.repository.js');
+const { createLicenseAllocationService } = require('../src/modules/licenses/license-allocation.service.js');
+const { jobKeys, runNotificationJobs } = require('../src/modules/notifications/notification-jobs.js');
+const { createSubscriptionLifecycleRoutes } = require('../src/modules/subscription-lifecycle/subscription-lifecycle.routes.js');
+const { createSubscriptionLifecycleService } = require('../src/modules/subscription-lifecycle/subscription-lifecycle.service.js');
+const { createSubscriptionRepository } = require('../src/modules/subscriptions/subscription.repository.js');
+const { createSubscriptionPurchaseService } = require('../src/modules/subscriptions/subscription-purchase.service.js');
+const { createSubscriptionRoutes } = require('../src/modules/subscriptions/subscription.routes.js');
+const { createSubscriptionService } = require('../src/modules/subscriptions/subscription.service.js');
+const { noteMarker } = require('../src/modules/subscriptions/subscription-draft.validation.js');
+
+const origin = 'http://localhost:5173';
+const password = 'Subscription lifecycle fixture!';
+const reason = 'Verified lifecycle fixture reason';
+const directory = path.resolve(__dirname, '../database/migrations');
+
+function migrate(db) {
+  return db.migrate.latest({ migrationSource: {
+    getMigrations: () => readdirSync(directory).filter(file => file.endsWith('.cjs')).sort(),
+    getMigrationName: file => file,
+    getMigration: file => file === '20261118000012_drop_employee_import_staging.cjs'
+      ? { up: async () => {}, down: async () => {} } : require(path.join(directory, file)),
+  } });
+}
+
+async function fixture(db) {
+  const [vendorId] = await db('vendors').insert({ vendor_name: 'Lifecycle vendor' });
+  const [categoryId] = await db('product_categories').insert({ category_name: 'Lifecycle software' });
+  const [productId] = await db('products').insert({ vendor_id: vendorId, category_id: categoryId, product_name: 'Lifecycle product' });
+  const [licenseTypeId] = await db('license_types').insert({ code: 'LIFE', name: 'Lifecycle assigned seats', is_exclusive: false });
+  const [[dates]] = await db.raw(`SELECT CAST(UTC_DATE() AS CHAR) AS today,
+    CAST(DATE_ADD(UTC_DATE(), INTERVAL 3 DAY) AS CHAR) AS after,
+    CAST(DATE_SUB(UTC_DATE(), INTERVAL 2 DAY) AS CHAR) AS yesterday,
+    CAST(DATE_SUB(UTC_DATE(), INTERVAL 8 DAY) AS CHAR) AS originalStartDate`);
+  const hash = await hashPassword(password);
+  const adminGrants = ['dashboard.admin.view', 'settings.manage', 'licenses.view', 'licenses.revoke'];
+  const managerGrants = ['subscriptions.view', 'subscriptions.create', 'subscriptions.update', 'licenses.view', 'licenses.revoke'];
+  const ids = {};
+  for (const [role, grants] of Object.entries({ admin: adminGrants, it_manager: managerGrants, business_user: [] })) {
+    const [roleId] = await db('roles').insert({ code: role, name: role });
+    for (const code of grants) {
+      let permission = await db('permissions').where({ code }).first('id');
+      if (!permission) { const [id] = await db('permissions').insert({ code }); permission = { id }; }
+      await db('role_permissions').insert({ role_id: roleId, permission_id: permission.id });
+    }
+    const email = role + '@example.invalid';
+    const [employee] = await db('employees').insert({ employee_code: 'LIFE-' + role, full_name: role, work_email: email });
+    const [id] = await db('users').insert({ employee_id: employee, role_id: roleId, password_hash: hash,
+      status: 'active', password_change_required: false });
+    ids[role] = { id, employee, email };
+  }
+  async function contract(name, status = 'active', endDate = dates.after) {
+    const [id] = await db('subscriptions').insert({ subscription_name: name, vendor_id: vendorId, product_id: productId,
+      responsible_it_manager_user_id: ids.it_manager.id, status });
+    const [term] = await db('subscription_terms').insert({ subscription_id: id, billing_cycle: 'monthly',
+      start_date: dates.originalStartDate, end_date: endDate, renewal_date: endDate });
+    const [period] = await db('subscription_financial_history').insert({ subscription_term_id: term,
+      currency: 'USD', quantity: 3, total_amount: '30.00', monthly_equivalent: '30.00', effective_from: dates.originalStartDate });
+    const [pool] = await db('subscription_license_pools').insert({ subscription_id: id, license_type_id: licenseTypeId,
+      purchased_quantity: 3 });
+    return { id, term, period, pool };
+  }
+  return { dates, ids, contract, vendorId, productId, licenseTypeId };
+}
+
+function savedFinancialPeriod(db, id) {
+  return db('subscription_financial_history').where({ id })
+    .first('total_amount', 'monthly_equivalent', db.raw("DATE_FORMAT(effective_to, '%Y-%m-%d') AS effectiveTo"));
+}
+
+async function withHttp(db, service, ids, run) {
+  const auth = createAuthService(createAuthRepository(() => db), {});
+  const loadPermissions = (id, role, requested) => db('users as u').join('roles as r', 'r.id', 'u.role_id')
+    .join('role_permissions as rp', 'rp.role_id', 'r.id').join('permissions as p', 'p.id', 'rp.permission_id')
+    .where({ 'u.id': id, 'u.status': 'active', 'r.code': role }).whereIn('p.code', requested).pluck('p.code');
+  const app = express();
+  app.use(express.json());
+  const authConfig = { enabled: true, origin, secureCookies: false, service: auth };
+  app.use('/api/v1', createSubscriptionLifecycleRoutes(authConfig, loadPermissions, service));
+  app.use('/api/v1', createSubscriptionRoutes(authConfig, loadPermissions,
+    createSubscriptionService(createSubscriptionRepository(() => db), createSubscriptionPurchaseService(() => db))));
+  app.use(errorHandler);
+  const server = app.listen(0, '127.0.0.1');
+  try {
+    await once(server, 'listening');
+    const tokens = Object.fromEntries(await Promise.all(Object.entries(ids)
+      .map(async ([role, row]) => [role, (await auth.login(row.email, password)).token])));
+    const csrf = randomBytes(32).toString('base64url');
+    const api = async (path, method, role, body, verified = true) => {
+      const response = await fetch('http://127.0.0.1:' + server.address().port + '/api/v1' + path,
+        { method, headers: { Origin: origin, 'Content-Type': 'application/json',
+          ...(role && { Cookie: 'iam_session=' + tokens[role] + '; iam_csrf=' + csrf }),
+          ...(verified && { 'X-CSRF-Token': csrf }) }, ...(body && { body: JSON.stringify(body) }) });
+      return { status: response.status, body: await response.json() };
+    };
+    const request = (id, operation, role = 'admin', body, verified) =>
+      api('/subscriptions/' + id + '/' + operation, body ? 'POST' : 'GET', role, body, verified);
+    await run(request, api);
+  } finally {
+    await new Promise(resolve => { server.close(resolve); server.closeAllConnections(); });
+  }
+}
+
+test('subscription lifecycle API and expiry scheduler preserve licenses, posted dates and audit history in isolated MySQL', {
+  skip: process.env.SUBSCRIPTION_LIFECYCLE_MYSQL_TEST !== '1',
+}, async t => {
+  const config = readDatabaseConfig(loadEnvironment());
+  assert.ok(['localhost', '127.0.0.1', '::1'].includes(config.connection.host), 'Use only local fixture MySQL.');
+  const { database: _main, ...connection } = config.connection;
+  const schema = 'subscription_lifecycle_fixture_' + randomBytes(6).toString('hex');
+  const owner = knex({ ...config, connection });
+  let db;
+  let created = false;
+  try {
+    await owner.raw('CREATE DATABASE ?? CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_as_ci', [schema]);
+    created = true;
+    db = knex({ ...config, connection: { ...connection, database: schema } });
+    const [[{ selected }]] = await db.raw('SELECT DATABASE() AS selected');
+    assert.equal(selected, schema);
+    await migrate(db);
+    const { dates, ids, contract, vendorId, productId, licenseTypeId } = await fixture(db);
+    const status = id => db('subscriptions').where({ id }).first('status').then(row => row.status);
+    const service = createSubscriptionLifecycleService(() => db);
+    const subscriptions = createSubscriptionRepository(() => db);
+    const licenses = createLicenseAllocationService(createLicenseAllocationRepository(() => db));
+    const allocateFor = (poolId, employeeId, effectiveDate = dates.today) => licenses.allocate({
+      poolId, employeeId, effectiveDate, reason,
+    }, ids.admin.id);
+
+    const active = await contract('Regular lifecycle example');
+    const draft = await contract('Draft lifecycle example', 'draft');
+    const approval = await contract('Pending lifecycle example', 'pending_approval');
+    const protectedContract = await contract('Finance-protected example');
+    const expiry = await contract('Past dated active example', 'active', dates.yesterday);
+    const manualExpiry = await contract('Past dated suspended example', 'suspended', dates.yesterday);
+    const assign = await allocateFor(active.pool, ids.admin.employee);
+    const pending = await allocateFor(active.pool, ids.it_manager.employee, dates.after);
+    const body = { reason };
+    const cancellation = { ...body, cancellationDate: dates.today, confirmed: true };
+    await db('subscription_cost_allocations').insert({ subscription_id: protectedContract.id,
+      period_month: dates.today.slice(0, 7) + '-01', allocation_basis: 'organization_wide', amount: '1.00', is_locked: true });
+
+    await assert.rejects(service.change(active.id, 'cancel', cancellation, { manage: true, actorId: 4294967295 }),
+      { code: 'ER_NO_REFERENCED_ROW_2' });
+    assert.equal(await status(active.id), 'active');
+    assert.equal((await savedFinancialPeriod(db, active.period)).effectiveTo, null);
+    await assert.rejects(db('subscriptions').where({ id: approval.id }).update({ status: 'cancelled' }),
+      { code: 'ER_SIGNAL_EXCEPTION' });
+    await assert.rejects(allocateFor(expiry.pool, ids.admin.employee), { code: 'LICENSE_ALLOCATION_INELIGIBLE' });
+
+    await withHttp(db, service, ids, async request => {
+      assert.equal((await request(active.id, 'lifecycle', null)).status, 401);
+      assert.equal((await request(active.id, 'lifecycle', 'business_user')).status, 403);
+      assert.equal((await request(active.id, 'suspend', 'it_manager', body)).status, 403);
+      assert.equal((await request(active.id, 'suspend', 'admin', body, false)).body.error.code, 'CSRF_REJECTED');
+      const manager = await request(active.id, 'lifecycle', 'it_manager');
+      assert.equal(manager.status, 200);
+      assert.ok(Object.values(manager.body.actions).every(flag => flag === false));
+      assert.equal(manager.body.impact.canRevoke, true);
+      assert.equal((await request(draft.id, 'suspend', 'admin', body)).status, 409);
+      assert.equal((await request(approval.id, 'cancel', 'admin', cancellation)).status, 409);
+      assert.equal((await request(active.id, 'expire', 'admin', body)).status, 409);
+      assert.equal((await request(active.id, 'suspend', 'admin', { reason: '  ' })).status, 400);
+
+      const suspended = await request(active.id, 'suspend', 'admin', body);
+      assert.equal(suspended.body.status, 'suspended');
+      assert.equal(suspended.body.impact.assignedSeats, 1);
+      assert.equal(suspended.body.impact.pendingReservations, 1);
+      assert.equal(suspended.body.impact.openAllocations.length, 2);
+      assert.equal(suspended.body.impact.financialPeriods[0].monthlyEquivalent, '30.00');
+      assert.equal((await savedFinancialPeriod(db, active.period)).effectiveTo, null);
+      await assert.rejects(allocateFor(active.pool, ids.business_user.employee), { code: 'LICENSE_ALLOCATION_INELIGIBLE' });
+      assert.equal((await request(active.id, 'reactivate', 'admin', body)).body.status, 'active');
+      const restored = await allocateFor(active.pool, ids.business_user.employee);
+      await licenses.revoke(String(restored.id), { revocationDate: dates.today, reason }, ids.admin.id);
+
+      const locked = await request(protectedContract.id, 'cancel', 'admin', cancellation);
+      assert.equal(locked.body.error.code, 'SUBSCRIPTION_CANCELLATION_BLOCKED');
+      assert.equal((await savedFinancialPeriod(db, protectedContract.period)).effectiveTo, null);
+      assert.equal(await status(protectedContract.id), 'active');
+      assert.equal((await request(active.id, 'cancel', 'admin', { ...cancellation, cancellationDate: dates.after })).status, 400);
+      assert.equal((await request(active.id, 'cancel', 'admin', { ...cancellation, confirmed: false })).status, 400);
+
+      const cancelled = await request(active.id, 'cancel', 'admin', cancellation);
+      assert.equal(cancelled.body.status, 'cancelled');
+      assert.equal(cancelled.body.cancelledOn, dates.today);
+      assert.equal(cancelled.body.impact.assignedSeats, 1);
+      assert.equal(cancelled.body.impact.pendingReservations, 1);
+      assert.deepEqual(await savedFinancialPeriod(db, active.period),
+        { total_amount: '30.00', monthly_equivalent: '30.00', effectiveTo: dates.today });
+      await assert.rejects(allocateFor(active.pool, ids.business_user.employee), { code: 'LICENSE_ALLOCATION_INELIGIBLE' });
+      assert.equal((await request(active.id, 'reactivate', 'admin', body)).status, 409);
+      assert.equal((await request(active.id, 'archive', 'admin', body)).body.error.code, 'SUBSCRIPTION_ALLOCATIONS_OUTSTANDING');
+      await assert.rejects(db('subscriptions').where({ id: active.id }).update({ status: 'archived' }),
+        { code: 'ER_SIGNAL_EXCEPTION' });
+      await licenses.revoke(String(assign.id), { revocationDate: dates.today, reason }, ids.admin.id);
+      assert.equal((await request(active.id, 'archive', 'admin', body)).body.error.code, 'SUBSCRIPTION_ALLOCATIONS_OUTSTANDING');
+      await licenses.revoke(String(pending.id), { revocationDate: dates.today, reason }, ids.admin.id);
+      assert.equal((await request(active.id, 'archive', 'admin', body)).body.status, 'archived');
+      assert.ok((await subscriptions.list({ archivedOnly: true })).some(item => item.id === active.id));
+      assert.ok(!(await subscriptions.list()).some(item => item.id === active.id));
+      assert.equal((await subscriptions.get(active.id, { nonDomainOnly: true })).status, 'archived');
+      assert.equal((await request(active.id, 'suspend', 'admin', body)).status, 409);
+      assert.equal((await request(active.id, 'lifecycle')).body.cancelledOn, dates.today);
+      assert.equal((await request(manualExpiry.id, 'reactivate', 'admin', body)).status, 409);
+      assert.equal((await request(manualExpiry.id, 'expire', 'admin', body)).body.status, 'expired');
+    });
+
+    const actions = await db('audit_logs').where({ module: 'subscriptions', record_id: active.id })
+      .select('action', 'actor_user_id', 'remarks').orderBy('id');
+    assert.deepEqual(actions.map(row => row.action),
+      ['subscription_suspended', 'subscription_reactivated', 'subscription_cancelled', 'subscription_archived']);
+    assert.ok(actions.every(row => row.actor_user_id === ids.admin.id && row.remarks === reason));
+    const getExpiryNotices = () => db('notification_logs').where('notification_type', 'subscription_expired')
+      .orderBy('id').pluck('id');
+    const first = await runNotificationJobs(db, { asOf: dates.today, jobs: [jobKeys.expiry], force: true });
+    assert.equal(first.jobs[0].transitioned, 1);
+    assert.equal(await status(expiry.id), 'expired');
+    assert.equal((await savedFinancialPeriod(db, expiry.period)).effectiveTo, null);
+    const systemAudit = await db('audit_logs').where({ action: 'subscription_expired', record_id: expiry.id }).first();
+    assert.equal(systemAudit.actor_user_id, null);
+    const notices = await getExpiryNotices();
+    assert.equal(notices.length, 4);
+    const retry = await runNotificationJobs(db, { asOf: dates.today, jobs: [jobKeys.expiry], force: true });
+    assert.equal(retry.jobs[0].transitioned, 0);
+    assert.deepEqual(await getExpiryNotices(), notices);
+
+    const options = { page: 1, pageSize: 2, sort: 'id', direction: 'desc', q: '' };
+    const page = await subscriptions.listPage(options, {});
+    assert.deepEqual(page.pagination, { page: 1, pageSize: 2, total: 5, totalPages: 3 });
+    assert.deepEqual(page.items.map(row => row.id), [manualExpiry.id, expiry.id]);
+    const last = await subscriptions.listPage({ ...options, page: 99 }, {});
+    assert.equal(last.pagination.page, 3);
+    assert.deepEqual(last.items.map(row => row.id), [draft.id]);
+    const archived = await subscriptions.listPage(options, { archivedOnly: true, filters: { status: 'archived' } });
+    assert.deepEqual(archived.items.map(row => row.id), [active.id]);
+
+    const [buhId] = await db('buh_master').insert({ buh_code: 'LIFE-admin' });
+    await db('subscriptions').where({ id: draft.id }).update({ buh_id: buhId,
+      internal_notes: 'Private marker note' + noteMarker + JSON.stringify({ provenance: { workbookSources: [{
+        sourceKey: 'REGISTER-FIXTURE', values: { 'Domain ID': 'sample%_login@example.invalid',
+          'Monthly INR Amount': 54321, 'Private raw field': 'confidential marker' },
+      }] } }) });
+    for (const q of ['SAMPLE%_LOGIN', '54321', 'register-fixture', 'LIFE-admin']) {
+      const filtered = await subscriptions.listPage({ ...options, q }, { filters: { status: 'draft', buhId } });
+      assert.deepEqual(filtered.items.map(row => row.id), [draft.id]);
+      assert.doesNotMatch(JSON.stringify(filtered.items[0]), /confidential marker|Private marker note/u);
+    }
+    for (const q of ['private marker note', 'confidential marker', 'life-admin', 'sampleXXlogin']) {
+      const filtered = await subscriptions.listPage({ ...options, q }, { hideEmployeeBuhCodes: true });
+      assert.equal(filtered.pagination.total, 0);
+    }
+    await db('employees').insert(Array.from({ length: 27 }, (_, index) => ({
+      employee_code: 'CHOICE-' + (index + 1), full_name: 'Choice Employee ' + String(index + 1).padStart(2, '0'),
+      is_active: index !== 26, work_email: 'choice-' + (index + 1) + '@example.invalid',
+    })));
+    await withHttp(db, service, ids, async (_request, api) => {
+      const choice = '/subscriptions/catalog?kind=';
+      await t.test('catalog choices are bounded, eligible, searchable and protected', async () => {
+        assert.equal((await api(choice + 'owners', 'GET', 'business_user')).status, 403);
+        assert.equal((await api(choice + 'products', 'GET', 'it_manager')).status, 400);
+        assert.equal((await api(choice + 'owners&page=10001', 'GET', 'admin')).status, 400);
+        assert.equal((await api('/subscriptions/domains/catalog?kind=owners', 'GET', 'admin')).status, 400);
+        const first = await api(choice + 'owners&q=Choice%20Employee', 'GET', 'it_manager');
+        assert.equal(first.status, 200);
+        assert.equal(first.body.items.length, 25);
+        assert.deepEqual(first.body.pagination, { page: 1, hasNext: true });
+        const last = await api(choice + 'owners&q=Choice%20Employee&page=2', 'GET', 'admin');
+        assert.deepEqual(last.body.items.map(item => item.fullName), ['Choice Employee 26']);
+        assert.deepEqual(last.body.pagination, { page: 2, hasNext: false });
+        const coded = await api(choice + 'owners&q=CHOICE-26', 'GET', 'admin');
+        assert.equal(coded.body.items[0]?.fullName, 'Choice Employee 26');
+        assert.ok(!Object.hasOwn(coded.body.items[0], 'employeeCode'));
+        const ownProducts = await api(choice + 'products&vendorId=' + vendorId, 'GET', 'it_manager');
+        assert.deepEqual(ownProducts.body.items.map(item => item.id), [productId]);
+        const unrelated = await api(choice + 'products&vendorId=4294967295', 'GET', 'it_manager');
+        assert.deepEqual(unrelated.body.items, []);
+      });
+      const input = {
+        subscriptionName: 'Isolated commercial example', vendorId, productId, billingCycle: 'monthly',
+        description: 'Example commercial purpose', subscriptionReferenceId: 'LIFE-COMMERCIAL-1',
+        externalVendorAccountId: 'vendor account fixture',
+        ownerEmployeeId: ids.admin.employee, responsibleManagerUserId: ids.it_manager.id,
+        vendorPortalUrl: 'https://portal.example.invalid/contract', internalNotes: 'Example private note',
+        planName: 'Commercial arrangement', billingStartDate: dates.today, startDate: dates.originalStartDate,
+        endDate: dates.after, renewalDate: dates.after, autoRenewal: true, renewalNoticeDays: 10,
+        maximumAllowedUsers: 5, purchaseOrderNumber: 'PO-123',
+      };
+      const badNotice = await api('/subscriptions', 'POST', 'it_manager', { ...input, renewalNoticeDays: 366 });
+      assert.equal(badNotice.body.error.code, 'INVALID_SUBSCRIPTION_DRAFT');
+      const badDates = await api('/subscriptions', 'POST', 'it_manager', { ...input, endDate: input.startDate });
+      assert.equal(badDates.body.error.code, 'INVALID_SUBSCRIPTION_DRAFT');
+      const create = await api('/subscriptions', 'POST', 'it_manager', input);
+      assert.equal(create.status, 201, JSON.stringify(create.body));
+      const { item } = create.body;
+      assert.equal(item.createdBy, ids.it_manager.id);
+      assert.ok(item.createdAt);
+      const endpoint = '/subscriptions/' + item.id;
+      const detail = (await api(endpoint, 'GET', 'admin')).body.item;
+      for (const [key, value] of Object.entries(input)) assert.equal(detail[key], value, key);
+      assert.equal(detail.ownerName, 'admin');
+      assert.equal(detail.responsibleManagerName, 'it_manager');
+      const duplicate = await api('/subscriptions', 'POST', 'admin', { ...input, subscriptionName: 'Duplicate reference' });
+      assert.equal(duplicate.body.error.code, 'SUBSCRIPTION_REFERENCE_EXISTS');
+      const invalidManager = await api(endpoint, 'PATCH', 'it_manager', {
+        ...input, responsibleManagerUserId: ids.admin.id, revision: item.revision,
+      });
+      assert.equal(invalidManager.body.error.code, 'INVALID_SUBSCRIPTION_MANAGER');
+
+      const change = await api(endpoint, 'PATCH', 'it_manager', { ...input, renewalNoticeDays: 11, revision: item.revision });
+      assert.equal(change.status, 200, JSON.stringify(change.body));
+      const { item: edited } = change.body;
+      assert.notEqual(edited.revision, item.revision);
+      const term = await db('subscription_terms').where('subscription_id', item.id).first();
+      assert.equal(term.renewal_notice_days, 11);
+      assert.equal(term.maximum_allowed_users, 5);
+      assert.equal(term.purchase_order_number, 'PO-123');
+
+      const purchase = await api(endpoint + '/activate-license-purchase', 'POST', 'admin', {
+        revision: edited.revision, planName: input.planName, licenseTypeId, purchasedQuantity: 3, currency: 'USD',
+        billingCycle: input.billingCycle, effectiveFrom: dates.today, renewalDate: dates.after,
+        unitPrice: '12.00', taxPercentage: '5', verified: true, reason: 'Fixture contract evidence',
+      });
+      assert.equal(purchase.status, 200, JSON.stringify(purchase.body));
+      const before = await db('subscription_financial_history').where('subscription_term_id', term.id).first();
+      assert.equal(before.total_amount, '37.80');
+      const active = (await api(endpoint, 'GET', 'it_manager')).body;
+      assert.equal(active.actions.edit, true);
+      assert.equal(active.item.licenseTypeId, licenseTypeId);
+
+      const blocked = await api(endpoint, 'PATCH', 'it_manager', { revision: active.item.revision, purchaseOrderNumber: 'OTHER' });
+      assert.equal(blocked.body.error.code, 'INVALID_SUBSCRIPTION_DRAFT');
+      const metadata = await api(endpoint, 'PATCH', 'it_manager', {
+        revision: active.item.revision, description: 'Updated description', internalNotes: 'Updated confidential note',
+      });
+      assert.equal(metadata.status, 200, JSON.stringify(metadata.body));
+      const stale = await api(endpoint, 'PATCH', 'it_manager', { revision: active.item.revision, description: 'Old version' });
+      assert.equal(stale.body.error.code, 'SUBSCRIPTION_SAVE_CONFLICT');
+      const refreshed = (await api(endpoint, 'GET', 'admin')).body.item;
+      assert.equal(refreshed.description, 'Updated description');
+      assert.equal(refreshed.internalNotes, 'Updated confidential note');
+      assert.equal(refreshed.maximumAllowedUsers, 5);
+      assert.equal(refreshed.purchaseOrderNumber, 'PO-123');
+      assert.deepEqual(await db('subscription_financial_history').where('id', before.id).first(), before);
+      const audit = await db('audit_logs').where({ module: 'subscriptions', record_id: item.id }).orderBy('id');
+      assert.deepEqual(audit.map(event => event.action),
+        ['draft_created', 'draft_updated', 'opening_purchase_activated', 'commercial_metadata_updated']);
+      assert.doesNotMatch(JSON.stringify(audit), /Updated confidential note|vendor account fixture/u);
+      const register = '/subscriptions?page=1&productId=' + productId + '&planName=Commercial&billingCycle=monthly'
+        + '&renewalFrom=' + dates.after + '&renewalTo=' + dates.after + '&minCost=37.80&maxCost=37.80&costCurrency=';
+      const matching = (await api(register + 'USD', 'GET', 'it_manager')).body;
+      assert.deepEqual(matching.items.map(({ id, purchasedSeats, allocatedSeats, availableSeats }) =>
+        ({ id, purchasedSeats, allocatedSeats, availableSeats })), [{ id: item.id, purchasedSeats: 3, allocatedSeats: 0, availableSeats: 3 }]);
+      assert.equal((await api(register + 'INR', 'GET', 'it_manager')).body.pagination.total, 0);
+      assert.equal((await api('/subscriptions?q=LIFE-COMMERCIAL-1', 'GET', 'it_manager')).body.pagination.total, 1);
+    });
+  } finally {
+    if (db) await db.destroy();
+    if (created) await owner.raw('DROP DATABASE ??', [schema]);
+    await owner.destroy();
+  }
+});

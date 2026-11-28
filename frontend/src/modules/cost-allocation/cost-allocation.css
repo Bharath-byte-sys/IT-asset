@@ -1,0 +1,196 @@
+.cost-allocation-page {
+  display: grid;
+  min-width: 0;
+  gap: 18px;
+}
+
+.cost-allocation-page button[aria-pressed="true"] {
+  border-color: var(--ui-accent);
+  background: var(--ui-accent-soft);
+  color: var(--ui-accent);
+}
+
+.allocation-demo-controls {
+  display: grid;
+  gap: 1rem;
+}
+
+.allocation-demo-banner {
+  padding: .75rem 1rem;
+  border: 1px solid var(--ui-accent);
+  border-radius: var(--ui-radius-sm);
+  background: var(--ui-accent-soft);
+  color: var(--ui-accent);
+  font-weight: 700;
+}
+
+.allocation-demo-picker {
+  display: grid;
+  grid-template-columns: minmax(12rem, 1fr) minmax(0, 2fr);
+  align-items: end;
+  gap: 1rem 1.5rem;
+}
+
+.allocation-demo-targets {
+  margin: 0;
+  padding-inline-start: 1.25rem;
+}
+
+.admin-overview__metrics.allocation-demo-metrics {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr));
+  margin: 0;
+}
+
+.allocation-demo-metrics .admin-overview__metric dd {
+  overflow-wrap: anywhere;
+  font-size: 1.125rem;
+  line-height: 1.35;
+}
+
+.allocation-filters.subscription-form {
+  grid-template-columns: minmax(12rem, 2fr) minmax(10rem, 1fr) auto;
+  align-items: end;
+  padding: 0 clamp(14px, 3vw, 24px) 18px;
+}
+
+.allocation-card-body, .allocation-status {
+  margin: 0;
+  padding: 0 clamp(14px, 3vw, 24px) 18px;
+}
+
+.allocation-card-body p, .allocation-status p, .allocation-rule-dialog p {
+  margin: 0;
+}
+
+.allocation-status button {
+  margin-top: .5rem;
+}
+
+.cost-allocation-page button[aria-disabled="true"] {
+  opacity: .55;
+  cursor: default;
+}
+
+.allocation-preview-summary, .allocation-currency {
+  display: grid;
+  gap: .75rem;
+}
+
+.allocation-preview-summary > .admin-records-status-badge {
+  justify-self: start;
+}
+
+.allocation-preview-summary > p:nth-child(2) {
+  color: var(--ui-muted);
+}
+
+.allocation-currency {
+  padding: .75rem;
+  border: 1px solid var(--ui-border);
+  border-radius: var(--ui-radius-sm);
+  background: var(--ui-subtle, var(--ui-surface));
+}
+
+.allocation-currency h3, .allocation-issues h3 {
+  margin: 0;
+  font-size: .9375rem;
+}
+
+.allocation-totals, .allocation-ledger-metadata {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
+}
+
+.allocation-totals dd, .allocation-line-table td:last-child {
+  font-variant-numeric: tabular-nums;
+}
+
+.allocation-issues ul {
+  margin: .5rem 0 0;
+  padding-inline-start: 1.25rem;
+}
+
+.allocation-breakdown-heading {
+  margin: 0;
+  padding: 0 clamp(14px, 3vw, 24px) .5rem;
+  font-size: .9375rem;
+}
+
+.admin-data-table.allocation-rules-table { min-width: 38rem; }
+.admin-data-table.allocation-line-table { min-width: 48rem; }
+.admin-data-table.allocation-demo-line-table { min-width: 70rem; }
+.allocation-demo-line-table td:nth-last-child(2) { font-variant-numeric: tabular-nums; }
+.admin-data-table.allocation-rollup-table { min-width: 27rem; }
+
+.allocation-rollups summary {
+  padding: .75rem clamp(14px, 3vw, 24px);
+  cursor: pointer;
+  font-weight: 650;
+}
+
+.allocation-target-list {
+  display: grid;
+  gap: .25rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.allocation-target-list small {
+  display: inline-block;
+  margin-inline-start: .5rem;
+  color: var(--ui-muted);
+}
+
+.allocation-rule-dialog {
+  width: min(700px, calc(100% - 24px));
+}
+
+.allocation-rule-dialog .admin-records-dialog-content {
+  justify-items: stretch;
+}
+
+.allocation-rule-dialog h2 {
+  padding-inline-end: 34px;
+}
+
+.allocation-rule-targets {
+  display: grid;
+  justify-items: start;
+  min-width: 0;
+  gap: .75rem;
+  margin: 0;
+  padding: .75rem;
+  border: 1px solid var(--ui-border);
+  border-radius: var(--ui-radius-sm);
+}
+
+.allocation-rule-targets legend {
+  padding-inline: .25rem;
+  font-weight: 650;
+}
+
+.allocation-rule-target {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  width: 100%;
+  gap: .5rem;
+}
+
+.allocation-rule-target-with-share {
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) auto;
+}
+
+.allocation-remove-target {
+  padding-inline: .625rem;
+}
+
+@media (max-width: 700px) {
+  .allocation-filters.subscription-form, .allocation-demo-picker { grid-template-columns: 1fr; }
+  .allocation-filters button { justify-self: start; }
+}
+
+@media (max-width: 480px) {
+  .allocation-rule-target-with-share { grid-template-columns: minmax(0, 1fr) auto; }
+  .allocation-rule-target-with-share label:first-child { grid-column: 1 / -1; }
+}

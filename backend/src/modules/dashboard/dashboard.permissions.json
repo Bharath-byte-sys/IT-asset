@@ -1,0 +1,35 @@
+{
+  "admin": {
+    "path": "/admin",
+    "permission": "dashboard.admin.view",
+    "capabilities": [
+      "users.manage",
+      "roles.manage",
+      "settings.manage",
+      "employees.view",
+      "requests.monitor",
+      "licenses.view",
+      "licenses.allocate",
+      "licenses.revoke"
+    ]
+  },
+  "it_manager": {
+    "path": "/it-manager",
+    "permission": "dashboard.it_manager.view",
+    "capabilities": [
+      "subscriptions.view",
+      "subscriptions.create",
+      "subscriptions.update",
+      "requests.submit",
+      "licenses.view",
+      "licenses.allocate",
+      "licenses.revoke",
+      "reports.view"
+    ]
+  },
+  "business_user": {
+    "path": "/business-user",
+    "permission": "dashboard.business_user.view",
+    "capabilities": []
+  }
+}

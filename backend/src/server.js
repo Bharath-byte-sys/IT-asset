@@ -1,0 +1,72 @@
+'use strict';
+
+const { once } = require('node:events');
+const { createApp } = require('./app.js');
+const { getDatabase } = require('./config/database.js');
+const { getServerConfig, loadEnvironment } = require('./config/env.js');
+const { existingLocalApi, closeStartupDatabase } = require('./config/local-api-startup.js');
+const { logServerError } = require('./config/server-error-log.js');
+const { getAuthHttpOptions } = require('./modules/auth/auth.runtime.js');
+const { startLicenseAllocationLifecycle } = require('./modules/licenses/license-allocation-lifecycle.js');
+const { startNotificationScheduler } = require('./modules/notifications/notification-jobs.js');
+
+const host = '127.0.0.1';
+const mainDatabase = 'it_asset_management';
+
+function startServer({ sendRecoveryEmail, checkHealth, healthService, cookieNamespace } = {}) {
+    const environment = loadEnvironment();
+    const { port } = getServerConfig(environment);
+    const auth = getAuthHttpOptions(environment, host, { sendRecoveryEmail, cookieNamespace });
+    const server = createApp(auth, { checkHealth, healthService }).listen(port, host);
+    server.once('listening', () => {
+        console.info('Backend listening on http://' + host + ':' + server.address().port);
+        if (auth.enabled) {
+            const stopLicenseLifecycle = startLicenseAllocationLifecycle();
+            // The isolated license demo owns only its allocation lifecycle. It
+            // must not emit portfolio notifications or advance main job state.
+            const stopNotificationScheduler = healthService === 'license-demo' ? () => {} : startNotificationScheduler();
+            server.once('close', () => {
+                stopLicenseLifecycle();
+                stopNotificationScheduler();
+            });
+        }
+    });
+    return server;
+}
+
+async function startMainServer() {
+    let origin;
+    try {
+        const environment = loadEnvironment();
+        origin = getServerConfig(environment).frontendOrigin;
+        if (environment.DB_NAME !== mainDatabase) throw new Error('The main backend requires the ' + mainDatabase + ' database.');
+        const checkHealth = async () => {
+            const [[{ name }]] = await getDatabase().raw('SELECT DATABASE() AS name');
+            if (name !== mainDatabase) throw new Error('The main backend connection selected an unexpected database.');
+        };
+        await checkHealth();
+        const server = startServer({ checkHealth, healthService: 'main' });
+        await once(server, 'listening');
+        console.info('Main backend connected to ' + mainDatabase + '.');
+        return server;
+    } catch (error) {
+        const existing = await existingLocalApi(error, 'main', origin);
+        if (existing) {
+            console.info('Main backend is already healthy on ' + existing + '. Reusing the existing process.');
+        } else {
+            logServerError('Main backend startup failed.', error);
+            if (error.code === 'EADDRINUSE') console.error('Port ' + error.port + ' is in use by an unverified listener.');
+        }
+        await closeStartupDatabase('Main backend');
+        if (existing) return null;
+        throw error;
+    }
+}
+
+if (require.main === module) {
+    startMainServer().catch(() => {
+        process.exitCode = 1;
+    });
+}
+
+module.exports = { startServer, startMainServer };

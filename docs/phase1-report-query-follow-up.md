@@ -1,0 +1,30 @@
+# Phase 1 report query follow-up
+
+The matched runs used the existing isolated MySQL harness on MySQL 8.0.46 and Node 24.21.0 with 1,000 subscriptions, 1,000 employees, 10,000 license allocations and 10,000 movement events. Each JSON case used one warm-up and seven measured requests. Each full export used one warm-up and three measured requests. Plans include `EXPLAIN FORMAT=JSON` for distinct SELECT shapes and selected `EXPLAIN ANALYZE` runs outside the timed samples.
+
+| Operation | Before p95 | Updated p95 | Before SQL wall p95 | Updated SQL wall p95 |
+| --- | ---: | ---: | ---: | ---: |
+| Employee allocation report, page 200, exact natural employee-name sort | 103.50 ms | 97.08 ms | 75.68 ms | 68.20 ms |
+| License Utilization, first 25 pools | 747.35 ms | 105.19 ms | 722.11 ms | 92.68 ms |
+| License Movement History, page 200 | 114.70 ms | 116.77 ms | 110.26 ms | 112.11 ms |
+| Employee Allocations Excel, 10,000 rows | 4,486.20 ms | 1,124.50 ms | 3,699.01 ms | 326.15 ms |
+| Employee Allocations PDF, 10,000 rows | 6,552.96 ms | 3,618.09 ms | 3,360.21 ms | 335.98 ms |
+| Department Expenditure, first 25 of 1,000 groups | 321.76 ms | 56.89 ms | 308.50 ms | 46.75 ms |
+
+The expenditure comparison used a reproducible variant of the harness with 1,000 posted synthetic lines across 1,000 Department and hierarchy groups. Those rows were created under fixture approval in fresh temporary schemas. The standard scale runs used 30 postings and the cost reconciliation tests also cover small scopes, currency splits, locked history, and authorized export behavior. Timing is local evidence without an approved latency target.
+
+## Plans and implementation
+
+- **License Utilization.** The initial plan scanned all 1,000 financial history rows under the demo marker projection and the core pool query took 380 ms in `EXPLAIN ANALYZE`. Report projections now traverse the matched subscription, its term index, and `idx_sub_fin_history_term_start`, with the same binary demo markers. Both indexed lookups used `ref` in MySQL. The core query took 52.6 ms and still returned all 1,000 matching pool rows for exact sort and full summary calculations.
+- **Organization detail.** For utilization page requests sorted by pool fields, the service first applies the existing stable sort and page clamp, then retrieves the selected pool breakdowns. The organization detail query changed from an allocation status-index lookup with 5,000 estimated rows per scan to a pool and active-seat index range with 250 estimated rows. Recorded driver time for that statement went from 284.05 to 10.70 ms. A sort by the rendered organization breakdown still evaluates all those labels. Exports receive every matching row and full organization details.
+- **Allocation and movement reports.** Their plans each showed thousands of unused outer actor joins. Report projections now omit those joins while the allocation directory retains them. The employee report still uses a narrow ID and name projection for the numeric-aware `Intl.Collator` ordering and loads full fields only for the requested page. The changes preserve null ordering, stable ties, scope and literal search. Movement history still finds preceding IDs to serve deep offset pages. Observed p95 varied slightly and does not establish a movement speedup.
+- **Full allocations exports.** The indexed demo lookup also applies to each batch's display projection. Both writers completed with the expected 10,000 rows, using their existing row-count assertions. The summary/cost logic and output columns continue to use the same report definitions. Excel and PDF validate file signatures in the load harness and ordered value parity in the focused tests.
+- **Grouped expenditure.** The exact baseline group plan took 334 ms. Its label projection scanned 1,000 employee codes once for each of 1,000 eligible ledger rows. The updated page path still sums all eligible posted rows and picks the same latest ledger snapshot per group. It retrieves and redacts BUH names only for the requested rows when the sort key allows. The group plan took 15.8 ms and the label query used a primary-key range for 25 rows. The extra SELECT increased the total from six to seven. BUH-name sorts and full exports compute redacted names globally. The adjacent trial on the original group path recorded 424.61 ms p95, illustrating local timing variation.
+
+No new index or migration was required. The existing natural-text comparator remains authoritative for case, numeric tokens, and stable ties. Exact text sorts can still read all matching narrow keys. Reports with grouped money totals still aggregate matching posted inputs before ordering and paging. Those remaining costs should be reassessed with representative data volume and report filters. This work does not set historical semantics for current utilization and unused-license snapshots. [Historical report preparation](phase1-historical-license-report-preparation.md)
+
+## Evidence
+
+The private temporary diagnostic files are named `assetcentral-independent-report-baseline-3ae1ab09fdcc4a348b523786118aa750.tap`, `assetcentral-independent-report-optimized-356f3def0dfb4b5ab71015f0748a5e9e.tap`, `assetcentral-independent-group-shape-before-fb9b0172d788467784ccd279db7d8af9.tap`, and `assetcentral-independent-group-shape-after-ce6b5933ae7142ff996b72678176bb23.tap`. The grouped variant changes `POSTED_CONTRACTS` and fixture scopes to 1,000 and captures the window aggregation shape outside the timed requests. Each fixture tears down its own schema.
+
+The report tests verify page clamps, natural ordering, complete summaries, both breakdown sort paths, historical guard behavior and Excel/PDF parity. The isolated MySQL tests also exercise all three organization expenditure report pages against their full exports with private employee-code label fragments. [Scale harness](../backend/tests/phase1-performance-mysql.test.js) · [License report regression](../backend/tests/license-reports.test.js) · [Grouped expenditure and export regression](../backend/tests/cost-allocation-mysql.test.js)

@@ -1,0 +1,299 @@
+'use strict';
+
+const { getDatabase } = require('../../config/database.js');
+const { loadEnvironment } = require('../../config/env.js');
+const { AuthError } = require('../auth/auth.service.js');
+const { writeAuditEvent } = require('../audit/audit.service.js');
+const { calculatePurchaseAmounts, periodInputs, readPurchaseDate, validateRenewalDate } = require('../finance/cost-calculation.service.js');
+const { revisionDate } = require('../licenses/license-capacity-revision.js');
+const { draftRevision, isBillingCycle, isDemoLicenseReference, readDraftNotes, readSubscriptionId } = require('./subscription-draft.validation.js');
+const { currentSubscriptionTerm, subscriptionRevisionFields } = require('./subscription.repository.js');
+
+const purchaseFields = ['planName', 'licenseTypeId', 'purchasedQuantity', 'currency', 'billingCycle', 'effectiveFrom', 'renewalDate'];
+const publicFields = [...purchaseFields, 'revision', 'unitPrice', 'fixedPrice', 'pricingModel', 'billingMonths',
+  'exchangeCurrency', 'exchangeRate', 'discountAmount', 'taxPercentage', 'reason', 'verified'];
+const maxId = 4294967295;
+const maxFinancialQuantity = 2147483647;
+const originalDemoReference = 'DEMO-LICENSE-ORIGINAL-';
+const originalDemoLinks = new Map([
+  [48, [3, 15]], [41, [11, 2]], [49, [8, 16]],
+  [40, [4, 7]], [44, [17, 11]], [46, [19, 13]],
+]);
+
+function invalid(message) {
+  return new AuthError(400, 'INVALID_LICENSE_PURCHASE', message);
+}
+
+function conflict(message) {
+  return new AuthError(409, 'LICENSE_PURCHASE_CONFLICT', message);
+}
+
+function requiredText(value, label) {
+  const text = typeof value === 'string' ? value.trim() : '';
+  if (!text || [...text].length > 255 || /[\u0000-\u001f\u007f]/u.test(text)) {
+    throw invalid('Enter a ' + label + ' of up to 255 characters.');
+  }
+  return text;
+}
+
+function positiveInteger(value, max, label) {
+  if (!Number.isInteger(value) || value < 1 || value > max) throw invalid('Enter a valid ' + label + '.');
+  return value;
+}
+
+function readPurchase(body, demo) {
+  const supported = demo ? purchaseFields : publicFields;
+  if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).some(field => !supported.includes(field))) {
+    throw invalid('Use the supported license purchase fields.');
+  }
+  const planName = requiredText(body.planName, 'plan name');
+  const licenseTypeId = positiveInteger(body.licenseTypeId, maxId, 'license type');
+  const purchasedQuantity = positiveInteger(body.purchasedQuantity, maxFinancialQuantity, 'purchased quantity');
+  const currency = typeof body.currency === 'string' ? body.currency.trim().toUpperCase() : '';
+  if (!/^[A-Z]{3}$/u.test(currency)) throw invalid('Enter a three-letter currency code.');
+  const { billingCycle } = body;
+  if (!isBillingCycle(billingCycle)) throw invalid('Select a supported billing cycle.');
+  const effectiveFrom = readPurchaseDate(body.effectiveFrom, 'effective date');
+  const renewalDate = body.renewalDate == null || body.renewalDate === '' ? null : readPurchaseDate(body.renewalDate, 'renewal date');
+  validateRenewalDate(billingCycle, effectiveFrom, renewalDate);
+  if (!demo) {
+    if (typeof body.revision !== 'string' || !/^[a-f0-9]{64}$/u.test(body.revision)) {
+      throw invalid('Reload the Draft and use its current revision.');
+    }
+    if (body.verified !== true) throw invalid('Confirm the purchased seats and entitlement against the purchase records.');
+  }
+  const reason = demo ? 'DEMO / NOT REAL PROCUREMENT - license entitlement activation (zero cost)' : requiredText(body.reason, 'purchase reason');
+  const inputs = demo ? {} : periodInputs({ ...body, currency, billingCycle });
+  const amounts = calculatePurchaseAmounts({
+    ...body, purchasedQuantity, billingCycle, unitPrice: demo ? '0' : body.unitPrice,
+  });
+  return { planName, licenseTypeId, purchasedQuantity, currency, billingCycle, effectiveFrom, renewalDate,
+    revision: body.revision, reason, amounts, inputs };
+}
+
+async function knownFinancialRecords(db, id) {
+  const [financial, invoices, renewals, allocations] = await Promise.all([
+    db('subscription_financial_history as f').join('subscription_terms as t', 't.id', 'f.subscription_term_id')
+      .where('t.subscription_id', id).first('f.id'),
+    db('subscription_invoices').where({ subscription_id: id }).first('id'),
+    db('subscription_renewals as r').join('subscription_terms as t', 't.id', 'r.subscription_term_id')
+      .where('t.subscription_id', id).first('r.id'),
+    db('subscription_cost_allocations').where({ subscription_id: id }).first('id'),
+  ]);
+  return Boolean(financial || invoices || renewals || allocations);
+}
+
+function demoPurchaseForSavedTerm(purchase, term) {
+  if (!term) return purchase;
+  const billingCycle = term.billing_cycle ?? purchase.billingCycle;
+  const renewalDate = term.renewalDate ?? (billingCycle === 'one_time' ? null : purchase.renewalDate);
+  validateRenewalDate(billingCycle, purchase.effectiveFrom, renewalDate);
+  return {
+    ...purchase,
+    planName: term.plan_name ?? purchase.planName,
+    billingCycle,
+    renewalDate,
+    amounts: calculatePurchaseAmounts({ purchasedQuantity: purchase.purchasedQuantity, billingCycle, unitPrice: '0' }),
+  };
+}
+
+async function prepareOpeningPurchase(db, id, purchase, { demo = false, originalDemo = false, forApproval = false,
+  expectedStatus = 'draft' } = {}) {
+  const subscription = await db('subscriptions as s').where('s.id', id)
+    .first(...subscriptionRevisionFields, 's.subscription_reference_id as subscriptionReferenceId',
+      's.cost_attribution_method as costAttributionMethod', ...(forApproval ? [
+        's.external_vendor_account_id as externalVendorAccountId', 's.description', 's.pricing_model as pricingModel',
+        's.owner_employee_id as ownerId', 's.responsible_it_manager_user_id as responsibleManagerId', 's.created_by as createdBy',
+        's.vendor_portal_url as vendorPortalUrl',
+      ] : [])).forUpdate();
+  if (!subscription) throw new AuthError(404, 'SUBSCRIPTION_NOT_FOUND', 'The subscription could not be found.');
+  if (originalDemo) {
+    const [vendorId, productId] = originalDemoLinks.get(id);
+    if (subscription.subscriptionReferenceId !== originalDemoReference + id
+        || subscription.vendorId !== vendorId || subscription.productId !== productId) {
+      throw conflict('This original subscription does not match its approved demo purchase.');
+    }
+  } else if (demo !== isDemoLicenseReference(subscription.subscriptionReferenceId)
+      || (demo && subscription.subscriptionReferenceId.startsWith(originalDemoReference))) {
+    throw conflict('Use the appropriate purchase workflow for this subscription.');
+  }
+  if (subscription.status !== expectedStatus) {
+    throw conflict(expectedStatus === 'draft'
+      ? 'Only a Draft subscription can post its opening purchase. Leave existing activation and approval records in their current workflow.'
+      : 'Only a subscription pending this approval can post its opening purchase.');
+  }
+
+  const catalog = await db('products as p').join('product_categories as category', 'category.id', 'p.category_id')
+    .join('vendors as v', 'v.id', 'p.vendor_id')
+    .where({ 'p.id': subscription.productId, 'v.id': subscription.vendorId, 'p.status': 'active', 'v.status': 'active' })
+    .first('category.category_name as name', ...(forApproval ? ['v.vendor_name as vendorName', 'p.product_name as productName'] : [])).forShare();
+  if (!catalog || catalog.name === 'Domain Registration') {
+    throw conflict('Choose a subscription with an active vendor, active product, and purchased seat entitlement.');
+  }
+  const term = await currentSubscriptionTerm(db, id).first('id', 'billing_cycle', 'plan_name',
+    db.raw("DATE_FORMAT(start_date, '%Y-%m-%d') as startDate"),
+    db.raw("DATE_FORMAT(end_date, '%Y-%m-%d') as endDate"),
+    db.raw("DATE_FORMAT(billing_start_date, '%Y-%m-%d') as billingStartDate"),
+    db.raw("DATE_FORMAT(renewal_date, '%Y-%m-%d') as renewalDate"),
+    'maximum_allowed_users as maximumAllowedUsers', 'purchase_order_number as purchaseOrderNumber',
+    ...(forApproval ? ['updated_at as updatedAt', 'auto_renewal as autoRenewal', 'renewal_notice_days as renewalNoticeDays'] : [])).forUpdate();
+  if (originalDemo) purchase = demoPurchaseForSavedTerm(purchase, term);
+  if (!demo && expectedStatus === 'draft' && purchase.revision !== draftRevision({ ...subscription, billingCycle: term?.billing_cycle ?? null })) {
+    throw conflict('The Draft changed. Reload it and review the purchase details.');
+  }
+  const today = await revisionDate(db);
+  if (purchase.effectiveFrom > today) throw invalid('The purchase must already be effective to activate it.');
+  if (purchase.renewalDate !== null && purchase.renewalDate < today) {
+    throw invalid('Enter a renewal date on or after the current UTC date.');
+  }
+  if ((term?.startDate && purchase.effectiveFrom < term.startDate) || (term?.endDate && (
+    purchase.effectiveFrom >= term.endDate || today > term.endDate
+      || (purchase.renewalDate !== null && purchase.renewalDate > term.endDate)))) {
+    throw conflict('The purchase and renewal dates must fit the saved current term.');
+  }
+  if (term?.maximumAllowedUsers != null && purchase.purchasedQuantity > term.maximumAllowedUsers) {
+    throw invalid('Purchased quantity must not exceed the saved maximum allowed users.');
+  }
+  if (await knownFinancialRecords(db, id) || (originalDemo && await db('subscription_cost_allocation_rules')
+    .where({ subscription_id: id }).first('id'))) {
+    throw conflict('This subscription already has financial or renewal records. Review its opening purchase separately.');
+  }
+
+  const type = await db('license_types').where({ id: purchase.licenseTypeId, status: 'active' }).first('code', ...(forApproval ? ['name'] : [])).forShare();
+  if (!type) throw conflict('Select an active license type.');
+  const typeCode = type.code.toUpperCase();
+  if (demo ? typeCode !== 'DEMO-NAMED-SEAT' : typeCode.startsWith('DEMO-')) {
+    throw conflict('Select a license type for this purchase workflow.');
+  }
+  // Pool creation locks the subscription first. While it remains Draft, neither
+  // capacity revisions nor allocation can proceed, so an existing matching pool is read-only here.
+  const pools = await db('subscription_license_pools').where({ subscription_id: id })
+    .select('id', 'license_type_id', 'purchased_quantity', 'status');
+  const existingPool = pools[0];
+  if (pools.length > 1 || (existingPool && (Number(existingPool.license_type_id) !== purchase.licenseTypeId
+      || Number(existingPool.purchased_quantity) !== purchase.purchasedQuantity || existingPool.status !== 'active'))) {
+    throw conflict('The opening purchase must match the existing single active pool and its purchased quantity.');
+  }
+
+  return { subscription, catalog, term, type, purchase, existingPool };
+}
+
+async function postOpeningPurchase(db, id, opening, actorUserId, { originalDemo = false } = {}) {
+  const { subscription, term, purchase, existingPool } = opening;
+  const termValues = {
+    plan_name: purchase.planName, billing_cycle: purchase.billingCycle,
+    start_date: term?.startDate ?? purchase.effectiveFrom, billing_start_date: term?.billingStartDate ?? purchase.effectiveFrom,
+    renewal_date: purchase.renewalDate,
+    ...(!originalDemo && purchase.billingCycle === 'one_time' && { auto_renewal: false, renewal_notice_days: null }),
+  };
+  let termId = term?.id;
+  if (termId != null) {
+    const saved = originalDemo && {
+      plan_name: term.plan_name, billing_cycle: term.billing_cycle, start_date: term.startDate,
+      billing_start_date: term.billingStartDate, renewal_date: term.renewalDate,
+    };
+    const updates = saved
+      ? Object.fromEntries(Object.entries(termValues).filter(([key, value]) => saved[key] == null && value != null))
+      : termValues;
+    if (Object.keys(updates).length) await db('subscription_terms').where({ id: termId }).update(updates);
+  } else {
+    [termId] = await db('subscription_terms').insert({ ...termValues, subscription_id: id });
+  }
+  const [financialPeriodId] = await db('subscription_financial_history').insert({
+    ...purchase.amounts, ...purchase.inputs, subscription_term_id: termId, currency: purchase.currency,
+    quantity: purchase.purchasedQuantity, effective_from: purchase.effectiveFrom,
+    change_reason: purchase.reason, changed_by: actorUserId,
+  });
+  let poolId = existingPool?.id;
+  if (poolId == null) {
+    [poolId] = await db('subscription_license_pools').insert({
+      subscription_id: id, license_type_id: purchase.licenseTypeId, purchased_quantity: purchase.purchasedQuantity,
+    });
+  }
+
+  if (subscription.status === 'draft') {
+    // Compatibility with the lifecycle trigger for direct or policy-exempt activation.
+    const pending = await db('subscriptions').where({ id, status: 'draft' }).update({ status: 'pending_approval' });
+    if (pending !== 1) throw conflict('The Draft changed before activation. Reload and review it again.');
+  }
+  const organizationWide = subscription.departmentId == null && subscription.savedDivisionId == null && subscription.savedBuhId == null
+    && readDraftNotes(subscription.internalNotes).metadata.organizationWide === true;
+  const active = await db('subscriptions').where({ id, status: 'pending_approval' }).update({
+    status: 'active',
+    ...(!originalDemo && purchase.inputs.pricing_model !== 'fixed' && subscription.costAttributionMethod == null
+      && organizationWide && { cost_attribution_method: 'seat_based' }),
+  });
+  if (active !== 1) throw conflict('The purchase could not activate the subscription. Reload and review it again.');
+  return { subscriptionId: id, status: 'active', termId, financialPeriodId, poolId, purchasedQuantity: purchase.purchasedQuantity };
+}
+
+async function activatePurchase(db, id, purchase, actorUserId, demo, originalDemo = false, audit = null) {
+  const opening = await prepareOpeningPurchase(db, id, purchase, { demo, originalDemo });
+  const result = await postOpeningPurchase(db, id, opening, actorUserId, { originalDemo });
+  if (audit) await writeAuditEvent(db, {
+    actorUserId, module: 'subscriptions', action: 'opening_purchase_activated', recordId: id,
+    previousValues: {
+      status: opening.subscription.status, termId: opening.term?.id ?? null,
+      financialPeriodId: null, licensePoolId: opening.existingPool?.id ?? null,
+    },
+    newValues: {
+      status: result.status, termId: result.termId, financialPeriodId: result.financialPeriodId,
+      licensePoolId: result.poolId, licenseTypeId: purchase.licenseTypeId,
+      purchasedQuantity: purchase.purchasedQuantity, currency: purchase.currency,
+      billingCycle: purchase.billingCycle, effectiveFrom: purchase.effectiveFrom,
+      renewalDate: purchase.renewalDate, purchaseOrderNumber: opening.term?.purchaseOrderNumber ?? null,
+      maximumAllowedUsers: opening.term?.maximumAllowedUsers ?? null, unitPrice: purchase.amounts.unit_price,
+      discountAmount: purchase.amounts.discount_amount, taxPercentage: purchase.amounts.tax_percentage,
+      taxAmount: purchase.amounts.tax_amount, totalAmount: purchase.amounts.total_amount,
+      monthlyEquivalent: purchase.amounts.monthly_equivalent,
+    },
+    remarks: purchase.reason, ipAddress: audit.ipAddress,
+  });
+  return result;
+}
+
+function createSubscriptionPurchaseService(database = getDatabase) {
+  return {
+    async activate(id, body, actorUserId, audit = {}) {
+      const subscriptionId = readSubscriptionId(id);
+      const operator = readSubscriptionId(actorUserId);
+      const purchase = readPurchase(body, false);
+      try {
+        return await database().transaction(
+          db => activatePurchase(db, subscriptionId, purchase, operator, false, false, audit),
+          { isolationLevel: 'read committed' },
+        );
+      } catch (error) {
+        if (['ER_LOCK_DEADLOCK', 'ER_LOCK_WAIT_TIMEOUT', 'ER_DUP_ENTRY', 'ER_NO_REFERENCED_ROW_2'].includes(error?.code)) {
+          throw conflict('The purchase or its related records changed. Reload and review it again.');
+        }
+        if (['ER_NO_SUCH_TABLE', 'ER_BAD_FIELD_ERROR'].includes(error?.code)) {
+          throw new AuthError(503, 'LICENSE_PURCHASE_UNAVAILABLE', 'The license purchase tables are unavailable.');
+        }
+        throw error;
+      }
+    },
+  };
+}
+
+function activateDemoLicensePurchase(transaction, id, body) {
+  if (transaction?.isTransaction !== true) throw new TypeError('Demo license activation requires a database transaction.');
+  return activatePurchase(transaction, readSubscriptionId(id), readPurchase(body, true), null, true);
+}
+
+async function activateOriginalDemoLicensePurchase(transaction, id, body, environment = loadEnvironment()) {
+  if (transaction?.isTransaction !== true) throw new TypeError('Original demo activation requires a database transaction.');
+  const subscriptionId = readSubscriptionId(id);
+  if (environment.NODE_ENV !== 'development' || environment.DB_NAME !== 'it_asset_management'
+      || !['127.0.0.1', 'localhost', '::1'].includes(environment.DB_HOST)) {
+    throw conflict('Original demo purchases require the main loopback development database.');
+  }
+  const [[{ name }]] = await transaction.raw('SELECT DATABASE() AS name');
+  if (name !== 'it_asset_management' || !originalDemoLinks.has(subscriptionId)) {
+    throw conflict('This subscription is outside the approved original demo purchase set.');
+  }
+  return activatePurchase(transaction, subscriptionId, readPurchase(body, true), null, true, true);
+}
+
+module.exports = { activateDemoLicensePurchase, activateOriginalDemoLicensePurchase, createSubscriptionPurchaseService,
+  prepareOpeningPurchase, postOpeningPurchase, readPurchase };

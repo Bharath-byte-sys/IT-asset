@@ -1,0 +1,102 @@
+.contract-panel,
+.contract-stack {
+  display: grid;
+  align-content: start;
+  gap: 12px;
+  min-width: 0;
+}
+
+.contract-panel {
+  padding: 12px;
+  border: 1px solid var(--ui-border);
+  border-radius: var(--ui-radius-sm);
+  overflow-wrap: anywhere;
+}
+
+.contract-panel h3,
+.contract-panel h4,
+.contract-panel h5,
+.contract-panel p {
+  margin: 0;
+}
+
+.contract-panel > button,
+.contract-panel .contract-stack > button {
+  justify-self: start;
+}
+
+.contract-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--ui-border);
+}
+
+.contract-tabs [aria-selected="true"] {
+  color: var(--ui-accent);
+  background: var(--ui-accent-soft);
+  border-color: var(--ui-accent);
+}
+
+.contract-document-name {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.contract-document-name small,
+.contract-muted {
+  color: var(--ui-muted);
+}
+
+.contract-document-image {
+  display: block;
+  max-width: 100%;
+  max-height: 55vh;
+  object-fit: contain;
+}
+
+.contract-stack[hidden] {
+  display: none;
+}
+
+.contract-list {
+  display: grid;
+  gap: 6px;
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+
+.contract-list > li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--ui-border);
+}
+
+.contract-checksum dd {
+  overflow-wrap: anywhere;
+  font-family: ui-monospace, monospace;
+}
+
+.contract-value-comparison {
+  align-items: start;
+}
+
+.contract-panel textarea {
+  min-width: 0;
+  padding: 7px 10px;
+  border: 1px solid var(--ui-control-border);
+  border-radius: var(--ui-radius-sm);
+  background: var(--ui-input, var(--ui-surface));
+  color: var(--ui-text);
+  font: inherit;
+  resize: vertical;
+}

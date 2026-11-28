@@ -1,0 +1,85 @@
+.financial-input-options {
+  display: grid;
+  gap: .5rem;
+}
+
+.financial-input-options summary {
+  cursor: pointer;
+}
+
+.financial-input-options label {
+  margin-block-start: .5rem;
+}
+
+.financial-details {
+  width: 100%;
+  min-width: 0;
+}
+
+.financial-details-content:not([hidden]) {
+  display: grid;
+  gap: .75rem;
+  margin-top: .75rem;
+}
+
+.financial-details-content :is(p, h3),
+.financial-details .financial-details-values,
+.financial-details-invoices {
+  margin: 0;
+}
+
+.financial-details .financial-details-values {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr));
+  overflow-wrap: anywhere;
+}
+
+.financial-details-current {
+  display: grid;
+  gap: .5rem;
+}
+
+.financial-details-values dd {
+  font-variant-numeric: tabular-nums;
+}
+
+.financial-details-values small {
+  display: block;
+}
+
+.financial-details-invoices {
+  list-style: none;
+  padding: 0;
+}
+
+.financial-details-demo {
+  font-weight: 600;
+}
+
+.financial-details-note {
+  color: var(--ui-muted);
+}
+
+.financial-details-period {
+  border-top: 1px solid var(--ui-border, currentColor);
+  margin-top: .5rem;
+  padding-block: .5rem;
+}
+
+.financial-details-period summary {
+  cursor: pointer;
+}
+
+.financial-details-period summary span + span {
+  margin-inline-start: .75rem;
+}
+
+.financial-details-period .financial-details-values,
+.financial-preview-form,
+.financial-preview-result {
+  margin-top: .75rem;
+}
+
+.financial-preview-form {
+  align-items: start;
+  justify-items: start;
+}

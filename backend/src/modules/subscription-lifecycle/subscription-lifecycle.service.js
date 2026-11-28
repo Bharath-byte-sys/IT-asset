@@ -1,0 +1,274 @@
+'use strict';
+
+const { getDatabase } = require('../../config/database.js');
+const { writeAuditEvent } = require('../audit/audit.service.js');
+const { AuthError } = require('../auth/auth.service.js');
+const { dayIndex } = require('../finance/cost-calculation.service.js');
+const { dateColumn } = require('../finance/financial-read.service.js');
+const { currentLicenseDate, openStatuses } = require('../licenses/license-allocation-mutations.js');
+const { eligibleRecipientIds, writeNotifications } = require('../notifications/notification.repository.js');
+const { readSubscriptionId } = require('../subscriptions/subscription-draft.validation.js');
+const { closeOpenFinancialPeriod } = require('../subscriptions/subscription-financial.repository.js');
+
+const transitions = {
+  suspend: { from: ['active'], to: 'suspended' },
+  reactivate: { from: ['suspended'], to: 'active' },
+  cancel: { from: ['draft', 'active', 'suspended'], to: 'cancelled' },
+  expire: { from: ['active', 'suspended'], to: 'expired' },
+  archive: { from: ['expired', 'cancelled'], to: 'archived' },
+};
+
+function invalid(message) {
+  return new AuthError(400, 'INVALID_SUBSCRIPTION_LIFECYCLE', message);
+}
+
+function conflict(message, code = 'INVALID_SUBSCRIPTION_TRANSITION') {
+  return new AuthError(409, code, message);
+}
+
+function readTransition(action, body) {
+  if (!Object.hasOwn(transitions, action)) throw invalid('Choose a subscription lifecycle action.');
+  const allowed = action === 'cancel' ? ['reason', 'cancellationDate', 'confirmed'] : ['reason'];
+  if (!body || typeof body !== 'object' || Array.isArray(body) ||
+      Object.keys(body).some(key => !allowed.includes(key))) throw invalid('Use supported lifecycle fields.');
+  const reason = typeof body.reason === 'string' ? body.reason.trim() : '';
+  if (!reason || [...reason].length > 255 || /[\u0000-\u001f\u007f]/u.test(reason)) {
+    throw invalid('Enter a reason of up to 255 characters.');
+  }
+  if (action !== 'cancel') return { reason };
+  if (body.confirmed !== true) throw invalid('Review the impact and explicitly confirm the cancellation.');
+  try {
+    dayIndex(body.cancellationDate);
+  } catch {
+    throw invalid('Enter a valid cancellation date.');
+  }
+  return { reason, cancellationDate: body.cancellationDate };
+}
+
+async function subscriptionAndTerm(db, id, lock = false) {
+  if (lock) {
+    // Allocations and renewals take the pool lock before their subscription lock.
+    await db('subscription_license_pools').where('subscription_id', id).select('id').orderBy('id').forUpdate();
+  }
+  const subscriptionQuery = db('subscriptions').where({ id }).first('id', 'status', 'subscription_name',
+    'responsible_it_manager_user_id', dateColumn(db, 'cancelled_on', 'cancelledOn'));
+  const subscription = await (lock ? subscriptionQuery.forUpdate() : subscriptionQuery);
+  if (!subscription) throw new AuthError(404, 'SUBSCRIPTION_NOT_FOUND', 'The subscription could not be found.');
+  const termQuery = db('subscription_terms').where('subscription_id', id).whereRaw("TRIM(status) = 'current'")
+    .first('id', dateColumn(db, 'start_date', 'startDate'), dateColumn(db, 'end_date', 'endDate'));
+  const term = await (lock ? termQuery.forUpdate() : termQuery);
+  return { subscription, term };
+}
+
+function openAllocations(db, subscriptionId) {
+  return db('license_allocations as allocation').where('allocation.subscription_id', subscriptionId)
+    .whereIn('allocation.status', openStatuses);
+}
+
+async function allocationImpact(db, subscriptionId, viewAllocations) {
+  const open = openAllocations(db, subscriptionId);
+  const counts = await open.clone().select('allocation.status').count('* as total').groupBy('allocation.status');
+  const seats = Object.fromEntries(counts.map(row => [row.status, Number(row.total)]));
+  const rows = !viewAllocations ? [] : await open.join('employees as employee', 'employee.id', 'allocation.employee_id')
+    .select('allocation.id', 'allocation.license_pool_id as licensePoolId', 'employee.id as employeeId',
+      'employee.full_name as employeeName', 'allocation.status').orderBy('allocation.id');
+  return { assignedSeats: seats.allocated ?? 0, pendingReservations: seats.pending ?? 0, openAllocations: rows };
+}
+
+function expiryEligible(db, term, today) {
+  if (!term?.endDate || term.endDate >= today) return false;
+  return db('subscription_renewals').where({ subscription_term_id: term.id, renewal_status: 'renewed' })
+    .first('id').then(renewal => !renewal);
+}
+
+function usableTerm(term, today) {
+  return term?.startDate != null && term.startDate <= today && (term.endDate == null || term.endDate >= today);
+}
+
+function cutoffDate(term, today) {
+  return term?.endDate != null && term.endDate < today ? term.endDate : today;
+}
+
+function cancellationPeriods(db, term, today) {
+  if (!term) return [];
+  return db('subscription_financial_history').where('subscription_term_id', term.id)
+    .where(period => period.whereNull('effective_to').orWhere('effective_to', '>', cutoffDate(term, today)))
+    .select('id', 'currency', 'monthly_equivalent as monthlyEquivalent', 'total_amount as totalAmount',
+      dateColumn(db, 'effective_from', 'effectiveFrom'), dateColumn(db, 'effective_to', 'effectiveTo'))
+    .orderBy('effective_from').orderBy('id');
+}
+
+function pendingApproval(db, subscriptionId) {
+  return db('approval_requests').where({ subscription_id: subscriptionId, status: 'pending' }).first('id');
+}
+
+async function cancellationPlan(db, subscription, term, today) {
+  const periods = await cancellationPeriods(db, term, today);
+  const throughDate = cutoffDate(term, today);
+  if (await pendingApproval(db, subscription.id)) {
+    return { periods, throughDate, blocker: 'Withdraw the pending approval before cancelling this subscription.' };
+  }
+  if (periods.some(period => period.effectiveFrom > throughDate || period.effectiveTo != null) || periods.length > 1) {
+    return { periods, throughDate, blocker: 'Resolve the existing or future financial periods before cancelling this subscription.' };
+  }
+  if (!periods.length) return { periods, throughDate, blocker: null };
+  const month = throughDate.slice(0, 7) + '-01';
+  const scope = { subscription_id: subscription.id };
+  const posted = await db('subscription_cost_allocation_months').where(scope).where('period_month', '>=', month).first('id');
+  const locked = await db('subscription_cost_allocations').where({ ...scope, is_locked: true })
+    .where('period_month', '>=', month).first('id');
+  return { periods, throughDate, blocker: posted || locked
+    ? 'Cancellation would change dates covered by posted or closed expenditure. Ask Finance to review it.' : null };
+}
+
+async function snapshot(db, { subscription, term }, today, access) {
+  const status = subscription.status;
+  const seats = await allocationImpact(db, subscription.id, access.viewAllocations);
+  const eligible = action => access.manage && transitions[action].from.includes(status);
+  const plan = transitions.cancel.from.includes(status)
+    ? await cancellationPlan(db, subscription, term, today)
+    : { periods: [], blocker: null, throughDate: null };
+  const archiveApprovalPending = transitions.archive.from.includes(status) && Boolean(await pendingApproval(db, subscription.id));
+  return {
+    status,
+    cancelledOn: subscription.cancelledOn,
+    actions: {
+      suspend: eligible('suspend'),
+      reactivate: eligible('reactivate') && usableTerm(term, today),
+      cancel: eligible('cancel') && plan.blocker == null,
+      expire: eligible('expire') && await expiryEligible(db, term, today),
+      archive: eligible('archive') && seats.assignedSeats + seats.pendingReservations === 0 && !archiveApprovalPending,
+    },
+    impact: {
+      ...seats, cancellationDate: today, financialPeriods: plan.periods,
+      financialThroughDate: plan.throughDate, cancellationBlockedReason: plan.blocker,
+      canRevoke: access.revokeAllocations, archiveApprovalPending,
+    },
+  };
+}
+
+const eventNames = {
+  suspend: 'subscription_suspended',
+  reactivate: 'subscription_reactivated',
+  cancel: 'subscription_cancelled',
+  expire: 'subscription_expired',
+  archive: 'subscription_archived',
+};
+
+async function notifyLifecycle(db, subscription, term, action, auditId, impact) {
+  const type = eventNames[action];
+  const label = action === 'reactivate' ? 'reactivated' : transitions[action].to;
+  const manager = subscription.responsible_it_manager_user_id;
+  await writeNotifications(db, {
+    recipientIds: await eligibleRecipientIds(db, { includeAdmins: true, userIds: manager == null ? [] : [manager] }),
+    type, title: 'Subscription ' + label,
+    message: action === 'expire'
+      ? subscription.subscription_name + ' reached its recorded end date on ' + term.endDate + '.'
+      : subscription.subscription_name + ' was ' + label + '.',
+    sourceModule: 'subscriptions', sourceRecordId: subscription.id,
+    dedupeKey: action === 'expire' ? 'subscription_expired:term:' + term.id : type + ':audit:' + auditId,
+    target: action === 'expire' ? 'renewals' : 'subscriptions',
+    payload: { action: type, ...(term && { termId: String(term.id) }), ...(action === 'expire' && { endDate: term.endDate }),
+      ...(impact && { assignedSeats: impact.assignedSeats, pendingReservations: impact.pendingReservations }) },
+  });
+}
+
+async function recordTransition(db, { subscription, term }, action, input, actor, ipAddress, impact) {
+  const status = transitions[action].to;
+  const cancellationDate = action === 'cancel' ? input.cancellationDate : subscription.cancelledOn;
+  await db('subscriptions').where({ id: subscription.id }).update({
+    status, ...(action === 'cancel' && { cancelled_on: cancellationDate }),
+  });
+  const auditId = await writeAuditEvent(db, {
+    actorUserId: actor, module: 'subscriptions', action: eventNames[action], recordId: subscription.id,
+    previousValues: { status: subscription.status, cancellationDate: subscription.cancelledOn },
+    newValues: { status, cancellationDate, ...(term && { termId: term.id }),
+      ...(action === 'expire' && { termEndDate: term.endDate }),
+      ...(impact && { assignedSeats: impact.assignedSeats, pendingReservations: impact.pendingReservations }),
+      ...(input.closedFinancialPeriod && { closedFinancialPeriod: input.closedFinancialPeriod }) },
+    remarks: input.reason, ipAddress,
+  });
+  await notifyLifecycle(db, subscription, term, action, auditId, impact);
+  return { ...subscription, status, cancelledOn: cancellationDate };
+}
+
+function createSubscriptionLifecycleService(database = getDatabase) {
+  async function safe(work, readOnly) {
+    try {
+      return await database().transaction(work, readOnly ? { readOnly: true } : { isolationLevel: 'read committed' });
+    } catch (error) {
+      if (['ER_NO_SUCH_TABLE', 'ER_BAD_FIELD_ERROR'].includes(error.code)) {
+        throw new AuthError(503, 'SUBSCRIPTION_LIFECYCLE_UNAVAILABLE', 'Subscription lifecycle changes are unavailable.');
+      }
+      if (['ER_LOCK_DEADLOCK', 'ER_LOCK_WAIT_TIMEOUT'].includes(error.code)) {
+        throw conflict('The subscription changed. Refresh its details and try again.', 'SUBSCRIPTION_LIFECYCLE_CONFLICT');
+      }
+      throw error;
+    }
+  }
+
+  return {
+    async get(rawId, access) {
+      const id = readSubscriptionId(rawId);
+      return safe(async db => snapshot(db, await subscriptionAndTerm(db, id), await currentLicenseDate(db), access), true);
+    },
+    async change(rawId, action, body, access, ipAddress) {
+      if (!access.manage) throw new AuthError(403, 'FORBIDDEN', 'Only authorized IT Admins can change subscription status.');
+      const id = readSubscriptionId(rawId);
+      const actor = readSubscriptionId(access.actorId);
+      const input = readTransition(action, body);
+      return safe(async db => {
+        const context = await subscriptionAndTerm(db, id, true);
+        const { subscription, term } = context;
+        const today = await currentLicenseDate(db);
+        if (!transitions[action].from.includes(subscription.status)) {
+          throw conflict('The ' + subscription.status + ' subscription cannot use this action.');
+        }
+        const impact = await allocationImpact(db, id, false);
+        if (action === 'reactivate' && !usableTerm(term, today)) {
+          throw conflict('Reactivation requires a current term within its recorded service dates.');
+        }
+        if (action === 'expire' && !await expiryEligible(db, term, today)) {
+          throw conflict('The current term must end without a completed renewal before expiration.');
+        }
+        if (action === 'archive' && impact.assignedSeats + impact.pendingReservations > 0) {
+          throw conflict('Revoke outstanding allocations and reservations before archiving.', 'SUBSCRIPTION_ALLOCATIONS_OUTSTANDING');
+        }
+        if (action === 'archive' && await pendingApproval(db, subscription.id)) {
+          throw conflict('Resolve the pending approval before archiving this subscription.', 'SUBSCRIPTION_APPROVAL_PENDING');
+        }
+        if (action === 'cancel') {
+          if (input.cancellationDate !== today) throw invalid('Cancellation takes effect immediately. Use the current UTC date.');
+          const plan = await cancellationPlan(db, subscription, term, today);
+          if (plan.blocker) throw conflict(plan.blocker, 'SUBSCRIPTION_CANCELLATION_BLOCKED');
+          if (plan.periods.length) {
+            const period = plan.periods[0];
+            if (await closeOpenFinancialPeriod(db, period.id, plan.throughDate) !== 1) {
+              throw conflict('The financial period changed. Reload the subscription.');
+            }
+            input.closedFinancialPeriod = { id: period.id, effectiveFrom: period.effectiveFrom, effectiveTo: plan.throughDate };
+          }
+        }
+        const changed = await recordTransition(db, context, action, input, actor, ipAddress, impact);
+        return snapshot(db, { subscription: changed, term }, today, access);
+      });
+    },
+    async expireDue(subscriptionId, termId, asOf) {
+      return safe(async db => {
+        const context = await subscriptionAndTerm(db, subscriptionId, true);
+        const { subscription, term } = context;
+        if (term?.id !== termId || !await expiryEligible(db, term, asOf)) return false;
+        if (subscription.status === 'expired') {
+          await notifyLifecycle(db, subscription, term, 'expire');
+          return false;
+        }
+        if (!transitions.expire.from.includes(subscription.status)) return false;
+        await recordTransition(db, context, 'expire', { reason: 'The recorded term end date passed without a completed renewal.' },
+          null, null, await allocationImpact(db, subscriptionId, false));
+        return true;
+      });
+    },
+  };
+}
+
+module.exports = { createSubscriptionLifecycleService };

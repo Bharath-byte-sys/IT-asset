@@ -1,0 +1,21 @@
+.login-card.password-change-card h1 {
+  margin-bottom: 10px;
+}
+
+.password-change-description {
+  margin: 0 0 22px;
+  color: var(--ui-muted);
+  font-size: 14px;
+  line-height: 1.6;
+}
+
+.password-change-sign-out,
+.password-reset-back {
+  display: block;
+  margin: 12px auto 0;
+}
+
+.password-reset-back {
+  width: fit-content;
+  text-decoration: none;
+}

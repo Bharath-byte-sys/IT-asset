@@ -1,0 +1,70 @@
+.pagination {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  min-width: 0;
+  padding: 12px clamp(12px, 3vw, 24px);
+  border-block-start: 1px solid var(--ui-border);
+}
+
+.pagination__summary {
+  margin: 0;
+  color: var(--ui-muted);
+  font-size: .875rem;
+  line-height: 1.45;
+}
+
+.pagination__controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+}
+
+.pagination__button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: var(--ui-control-size, 44px);
+  min-height: var(--ui-control-size, 44px);
+  padding: 6px 9px;
+  border: 1px solid var(--ui-control-border);
+  border-radius: var(--ui-radius-sm);
+  background: var(--ui-surface);
+  color: var(--ui-text);
+  font: inherit;
+  font-size: .875rem;
+  font-weight: 600;
+}
+
+.pagination__button:hover:enabled {
+  background: var(--ui-hover, var(--ui-canvas));
+}
+
+.pagination__button[aria-current='page'] {
+  border-color: var(--ui-action, var(--ui-accent));
+  background: var(--ui-action, var(--ui-accent));
+  color: var(--ui-action-text, #fff);
+}
+
+.pagination__button[aria-current='page']:hover {
+  border-color: var(--ui-action-hover, var(--ui-accent-hover));
+  background: var(--ui-action-hover, var(--ui-accent-hover));
+  color: var(--ui-action-hover-text, var(--ui-action-text, #fff));
+}
+
+.pagination__button:disabled {
+  border-color: var(--ui-border);
+  background: var(--ui-subtle, var(--ui-canvas));
+  color: var(--ui-muted);
+  cursor: default;
+}
+
+.pagination__button:focus-visible {
+  outline: 2px solid var(--ui-focus);
+  outline-offset: 2px;
+}

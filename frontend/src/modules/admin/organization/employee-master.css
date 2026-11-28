@@ -1,0 +1,61 @@
+.admin-overview__metrics.employee-metrics {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 145px), 1fr));
+  margin-block-end: 1rem;
+}
+
+.employee-directory-filters {
+  align-items: end;
+}
+
+.employee-directory-table {
+  min-width: 76rem;
+}
+
+.employee-directory-table .organization-cell-actions {
+  min-width: 13rem;
+}
+
+.employee-import-dialog details,
+.employee-import-rows,
+.employee-allocation-history {
+  border: 1px solid var(--ui-border);
+  border-radius: 8px;
+}
+
+.employee-import-lookup summary {
+  cursor: pointer;
+  padding: 0.65rem 0.8rem;
+}
+
+.employee-import-lookup .admin-data-table-scroll,
+.employee-import-rows,
+.employee-allocation-history {
+  max-height: 18rem;
+  overflow: auto;
+}
+
+.employee-import-upload {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  align-items: end;
+}
+
+.employee-import-upload input[type="file"] {
+  max-width: 100%;
+  min-width: 0;
+}
+
+.employee-import-results > * + * {
+  margin-block-start: 0.65rem;
+}
+
+.employee-import-errors {
+  margin: 0.35rem 0 0.2rem 1rem;
+  padding: 0;
+}
+
+.employee-pending-deallocation {
+  display: block;
+  margin-block-start: 0.25rem;
+}

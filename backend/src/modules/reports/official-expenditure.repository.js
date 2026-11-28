@@ -1,0 +1,291 @@
+'use strict';
+
+const { demoCondition } = require('../finance/financial-read.service.js');
+const { decimalText, readMoney, roundDivide, sumMoney } = require('../finance/cost-calculation.service.js');
+const { restrictToOrganizationGrants } = require('../dashboard/business-dashboard-scope.js');
+
+const organizationReports = {
+  'department-expenditure': { id: 'departmentId', name: 'departmentName', idColumn: 'l.department_id', nameColumn: 'l.department_name' },
+  'division-expenditure': { id: 'divisionId', name: 'divisionName', idColumn: 'l.division_id', nameColumn: 'l.division_name' },
+  'buh-expenditure': { id: 'buhId', name: 'buhName', idColumn: 'l.buh_id', nameColumn: 'l.buh_name' },
+};
+const catalogReports = {
+  'vendor-expenditure': { vendorId: 'v.id', vendorName: 'v.vendor_name' },
+  'category-expenditure': { categoryId: 'pc.id', categoryName: 'pc.category_name' },
+};
+const filterColumns = {
+  buhId: 'l.buh_id', divisionId: 'l.division_id', departmentId: 'l.department_id',
+  subscriptionId: 's.id', vendorId: 'v.id', productId: 'p.id', categoryId: 'pc.id', status: 's.status',
+};
+
+function reportMonth(date) {
+  return date.slice(0, 7) + '-01';
+}
+
+async function readAsOf(db) {
+  const { asOf } = await db.select(db.raw("DATE_FORMAT(UTC_DATE(), '%Y-%m-%d') AS asOf")).first();
+  return asOf;
+}
+
+function postedExpenditure(db, filters) {
+  const rows = db('subscription_cost_allocations as l')
+    .innerJoin('subscription_cost_allocation_months as m', join =>
+      join.on('m.id', 'l.posting_id').andOn('m.subscription_id', 'l.subscription_id').andOn('m.period_month', 'l.period_month'))
+    .innerJoin('subscriptions as s', 's.id', 'l.subscription_id')
+    .innerJoin('products as p', join => join.on('p.id', 's.product_id').andOn('p.vendor_id', 's.vendor_id'))
+    .innerJoin('vendors as v', 'v.id', 's.vendor_id')
+    .innerJoin('product_categories as pc', 'pc.id', 'p.category_id')
+    .whereNotNull('m.posted_at')
+    .whereRaw('CHAR_LENGTH(TRIM(m.approval_reference)) > 0')
+    .whereRaw('NOT ??', [demoCondition(db)]);
+  for (const [key, column] of Object.entries(filterColumns)) {
+    if (filters[key] != null) rows.where(column, filters[key]);
+  }
+  if (filters.from) rows.where('l.period_month', '>=', reportMonth(filters.from));
+  if (filters.to) rows.where('l.period_month', '<=', reportMonth(filters.to));
+  if (filters.q) {
+    const pattern = '%' + filters.q.replace(/[!%_]/gu, '!$&') + '%';
+    const columns = [
+      's.subscription_name', 's.subscription_reference_id', 'p.product_name', 'v.vendor_name', 'pc.category_name',
+      'l.department_name', 'l.division_name',
+    ];
+    rows.where(group => {
+      for (const column of columns) group.orWhereRaw("?? LIKE ? ESCAPE '!'", [column, pattern]);
+    });
+  }
+  return rows;
+}
+
+function totals(db, query) {
+  return query.select('l.currency').sum('l.amount as amount')
+    .select(['allocated', 'unused', 'pending', 'unattributed'].map(bucket =>
+      db.raw('SUM(CASE WHEN l.bucket = ? THEN l.amount ELSE 0 END) AS ??', [bucket, bucket + 'Amount'])))
+    .groupBy('l.currency').orderBy('l.currency');
+}
+
+function monthly(db, query) {
+  return query.select('l.currency', db.raw("DATE_FORMAT(l.period_month, '%Y-%m') AS month"))
+    .sum('l.amount as amount').groupBy('l.period_month', 'l.currency').orderBy('l.period_month').orderBy('l.currency');
+}
+
+function groupCatalog(query, fields) {
+  return query.select(fields, 'l.currency').sum('l.amount as amount')
+    .groupBy([...Object.values(fields), 'l.currency']).orderBy([...Object.keys(fields), 'l.currency']);
+}
+
+function recordedName(db, { id, nameColumn }) {
+  return id === 'buhId'
+    ? db.raw("CASE WHEN EXISTS (SELECT 1 FROM employees code_owner WHERE LOCATE(code_owner.employee_code, l.buh_name) > 0) " +
+      "THEN CONCAT('BUH ', l.buh_id) ELSE l.buh_name END")
+    : nameColumn;
+}
+
+function groupOrganization(db, query, dimension) {
+  const { id, name, idColumn } = dimension;
+  const snapshotName = recordedName(db, dimension);
+  const scopedRows = query.whereNotNull(idColumn)
+    .select({ organizationId: idColumn, snapshotName }, 'l.currency', 'l.amount')
+    .select(db.raw('ROW_NUMBER() OVER (PARTITION BY ??, l.currency ORDER BY l.period_month DESC, l.id DESC) AS latest',
+      [idColumn]));
+  // Pick the most recent label recorded in the included ledger rows when an organization was renamed.
+  return db.from(scopedRows.as('scope'))
+    .select('organizationId', { [id]: 'organizationId' }, 'currency')
+    .select(db.raw('MAX(CASE WHEN latest = 1 THEN snapshotName END) AS ??', [name]))
+    .sum('amount as amount').groupBy('organizationId', 'currency').orderBy('organizationId').orderBy('currency');
+}
+
+async function groupOrganizationPeriods(db, query, type, deferBuhLabel) {
+  // Partition by recorded parent IDs as well as the leaf so later organizational moves cannot rewrite a report.
+  const dimensions = Object.values(organizationReports);
+  const index = Object.keys(organizationReports).indexOf(type);
+  const metadata = dimensions.slice(index);
+  const partitionColumns = metadata.map(level => level.idColumn);
+  const groups = metadata.map(level => level.id);
+  const counts = [db.raw('COUNT(DISTINCT subscriptionId) AS subscriptionCount')];
+  if (index >= 1) counts.push(db.raw('COUNT(DISTINCT recordedDepartmentId) AS departmentCount'));
+  if (index >= 2) counts.push(db.raw('COUNT(DISTINCT recordedDivisionId) AS divisionCount'));
+  const labels = deferBuhLabel ? metadata.filter(level => level.id !== 'buhId') : metadata;
+  const snapshots = query.select(Object.fromEntries([
+    ...metadata.map(level => [level.id, level.idColumn]),
+    ...labels.map(level => [level.name, recordedName(db, level)]),
+  ]))
+    .select('l.currency', 'l.amount', 'l.period_month as periodMonth', 'l.subscription_id as subscriptionId',
+      'l.department_id as recordedDepartmentId', 'l.division_id as recordedDivisionId')
+    .select(db.raw('ROW_NUMBER() OVER (PARTITION BY ' + partitionColumns.map(() => '??').join(', ') +
+      ', l.period_month, l.currency ORDER BY l.id DESC) AS latest', partitionColumns));
+  if (deferBuhLabel) snapshots.select('l.id as snapshotId');
+  const grouped = db.from(snapshots.as('scope'))
+    .select(...groups, 'currency', db.raw("DATE_FORMAT(periodMonth, '%Y-%m') AS month"),
+      ...labels.map(level => db.raw('MAX(CASE WHEN latest = 1 THEN ?? END) AS ??', [level.name, level.name])), ...counts)
+    .sum('amount as amount').groupBy([...groups, 'periodMonth', 'currency']).orderBy([...groups, 'periodMonth', 'currency']);
+  if (deferBuhLabel) grouped.select(db.raw('MAX(CASE WHEN latest = 1 THEN snapshotId END) AS snapshotId'));
+  const rows = await grouped;
+  return rows.map(row => ({
+    ...row, organizationId: row[metadata[0].id], subscriptionCount: Number(row.subscriptionCount),
+    ...(row.departmentCount != null && { departmentCount: Number(row.departmentCount) }),
+    ...(row.divisionCount != null && { divisionCount: Number(row.divisionCount) }),
+    annualizedAmount: decimalText(readMoney(row.amount) * 12n),
+  }));
+}
+
+function isOrganizationExpenditureReport(type) {
+  return Object.hasOwn(organizationReports, type);
+}
+
+async function readFinancialReport(db, type, filters = {}, selectRows) {
+  const query = postedExpenditure(db, filters);
+  const deferBuhLabel = Boolean(selectRows && isOrganizationExpenditureReport(type));
+  let breakdown;
+  if (isOrganizationExpenditureReport(type)) {
+    const dimension = organizationReports[type];
+    query.whereNotNull(dimension.idColumn);
+    breakdown = groupOrganizationPeriods(db, query.clone(), type, deferBuhLabel);
+  } else if (Object.hasOwn(catalogReports, type)) {
+    breakdown = groupCatalog(query.clone(), catalogReports[type]);
+  } else if (type === 'monthly-cost-trends') {
+    breakdown = monthly(db, query.clone());
+  } else {
+    throw new TypeError('Unsupported expenditure report.');
+  }
+  const [rows, byCurrency, asOf] = await Promise.all([breakdown, totals(db, query), readAsOf(db)]);
+  const summary = { status: rows.length ? 'ready' : 'empty', byCurrency };
+  if (!deferBuhLabel) return { rows, summary, asOf };
+  const visible = selectRows(rows);
+  if (!visible.length) return { rows: visible, total: rows.length, summary, asOf };
+  // Use the exact label source of each selected group and apply the same redaction in MySQL.
+  const snapshots = await db('subscription_cost_allocations as l').whereIn('l.id', visible.map(row => row.snapshotId))
+    .select('l.id', db.raw('?? AS buhName', [recordedName(db, organizationReports['buh-expenditure'])]));
+  const names = new Map(snapshots.map(row => [String(row.id), row.buhName]));
+  return {
+    rows: visible.map(({ snapshotId, ...row }) => ({ ...row, buhName: names.get(String(snapshotId)) ?? null })),
+    total: rows.length, summary, asOf,
+  };
+}
+
+function previousMonth(month) {
+  const previous = new Date(month + '-01T00:00:00.000Z');
+  previous.setUTCMonth(previous.getUTCMonth() - 1);
+  return previous.toISOString().slice(0, 7);
+}
+
+function sumByCurrency(rows) {
+  const byCurrency = new Map();
+  for (const row of rows) {
+    if (!byCurrency.has(row.currency)) byCurrency.set(row.currency, []);
+    byCurrency.get(row.currency).push(row.amount);
+  }
+  return [...byCurrency].sort(([left], [right]) => left.localeCompare(right))
+    .map(([currency, amounts]) => ({ currency, amount: sumMoney(amounts) }));
+}
+
+function monthChanges(current, previous) {
+  const byCurrency = new Map(previous.map(({ currency, amount }) => [currency, readMoney(amount)]));
+  return current.flatMap(({ currency, amount }) => {
+    if (!byCurrency.has(currency)) return [];
+    const prior = byCurrency.get(currency);
+    const difference = readMoney(amount) - prior;
+    return [{
+      currency, amount: decimalText(difference),
+      percentage: prior === 0n ? null : decimalText(roundDivide(difference * 10000n, prior)),
+    }];
+  });
+}
+
+function organizationRows(rows, { id, name }) {
+  return rows.map(row => ({ id: row[id], name: row[name], currency: row.currency, amount: row.amount }));
+}
+
+function catalogRows(rows, id, name) {
+  return rows.map(row => ({ id: row[id], name: row[name], currency: row.currency, amount: row.amount }));
+}
+
+async function readDashboardExpenditure(db, filters) {
+  const scoped = postedExpenditure(db, filters);
+  const [series, departments, divisions, buhs, vendors, categories, byCurrency] = await Promise.all([
+    monthly(db, scoped.clone()),
+    ...Object.values(organizationReports).map(dimension => groupOrganization(db, scoped.clone(), dimension)),
+    groupCatalog(scoped.clone(), catalogReports['vendor-expenditure']),
+    groupCatalog(scoped.clone(), catalogReports['category-expenditure']),
+    totals(db, scoped),
+  ]);
+  return {
+    status: byCurrency.length ? 'ready' : 'empty', monthly: series, byCurrency,
+    departments: organizationRows(departments, organizationReports['department-expenditure']),
+    divisions: organizationRows(divisions, organizationReports['division-expenditure']),
+    buhs: organizationRows(buhs, organizationReports['buh-expenditure']),
+    vendors: catalogRows(vendors, 'vendorId', 'vendorName'),
+    categories: catalogRows(categories, 'categoryId', 'categoryName'),
+  };
+}
+
+function compareCategories(current, previous) {
+  const byCategory = new Map();
+  for (const [rows, amountKey] of [[previous, 'previousAmount'], [current, 'currentAmount']]) {
+    for (const { id, name, currency, amount } of rows) {
+      const key = id + ':' + currency;
+      const record = byCategory.get(key) ?? { id, name, currency, currentAmount: null, previousAmount: null };
+      byCategory.set(key, { ...record, name, [amountKey]: amount });
+    }
+  }
+  return [...byCategory.values()].sort((left, right) => left.id - right.id || left.currency.localeCompare(right.currency))
+    .map(row => {
+      const hasBoth = row.currentAmount != null && row.previousAmount != null;
+      const [change] = hasBoth ? monthChanges(
+        [{ currency: row.currency, amount: row.currentAmount }],
+        [{ currency: row.currency, amount: row.previousAmount }],
+      ) : [];
+      return { ...row, varianceAmount: change?.amount ?? null, variancePercentage: change?.percentage ?? null };
+    });
+}
+
+async function readPostedUnusedByCurrency(db, { subscriptionIds } = {}, month) {
+  if (!subscriptionIds?.length) return [];
+  return postedExpenditure(db, { from: month, to: month }).whereIn('s.id', subscriptionIds)
+    .where('l.bucket', 'unused').select('l.currency').sum('l.amount as amount').groupBy('l.currency').orderBy('l.currency');
+}
+
+async function readBusinessExpenditure(db, grants, { buhId, divisionId, departmentId, month } = {}) {
+  const asOf = await readAsOf(db);
+  const currentMonth = month == null ? asOf.slice(0, 7) : (month.length === 7 ? month : asOf.slice(0, 4) + '-' + month.padStart(2, '0'));
+  const priorMonth = previousMonth(currentMonth);
+  const yearStart = currentMonth.slice(0, 4) + '-01';
+  // Filter against the ownership frozen into each approved posting.
+  const inScope = (from, to) => restrictToOrganizationGrants(
+    postedExpenditure(db, { buhId, divisionId, departmentId, from, to }),
+    grants, { buh: 'l.buh_id', division: 'l.division_id', department: 'l.department_id' },
+  );
+  const currentScope = inScope(currentMonth, currentMonth);
+  const earliestMonth = priorMonth < yearStart ? priorMonth : yearStart;
+  const priorScope = inScope(priorMonth, priorMonth);
+  const [series, departmentGroups, divisionGroups, buhGroups, categoryGroups, priorCategoryGroups,
+    vendorGroups, subscriptionGroups, postedActive] = await Promise.all([
+    monthly(db, inScope(earliestMonth, currentMonth)),
+    ...Object.values(organizationReports).map(dim => groupOrganization(db, currentScope.clone(), dim)),
+    groupCatalog(currentScope.clone(), catalogReports['category-expenditure']),
+    groupCatalog(priorScope, catalogReports['category-expenditure']),
+    groupCatalog(currentScope.clone(), catalogReports['vendor-expenditure']),
+    groupCatalog(currentScope.clone(), { id: 's.id', name: 's.subscription_name' }),
+    currentScope.where('s.status', 'active').countDistinct('s.id as count').first(),
+  ]);
+  const inMonth = selected => series.filter(row => row.month === selected).map(({ currency, amount }) => ({ currency, amount }));
+  const current = inMonth(currentMonth);
+  const previous = inMonth(priorMonth);
+  const yearSeries = series.filter(row => row.month >= yearStart);
+  const categories = catalogRows(categoryGroups, 'categoryId', 'categoryName');
+  const priorCategories = catalogRows(priorCategoryGroups, 'categoryId', 'categoryName');
+  return {
+    status: series.length ? 'ready' : 'empty', asOf,
+    periods: { currentMonth, previousMonth: priorMonth, yearStart },
+    currentMonth: current, previousMonth: previous, yearToDate: sumByCurrency(yearSeries),
+    monthChange: monthChanges(current, previous), monthly: yearSeries,
+    departments: organizationRows(departmentGroups, organizationReports['department-expenditure']),
+    divisions: organizationRows(divisionGroups, organizationReports['division-expenditure']),
+    buhs: organizationRows(buhGroups, organizationReports['buh-expenditure']),
+    categories, categoryComparison: compareCategories(categories, priorCategories),
+    vendors: catalogRows(vendorGroups, 'vendorId', 'vendorName'), subscriptions: subscriptionGroups,
+    postedActiveSubscriptions: { count: Number(postedActive.count), month: currentMonth },
+  };
+}
+
+module.exports = { isOrganizationExpenditureReport, readFinancialReport, readBusinessExpenditure,
+  readDashboardExpenditure, readPostedUnusedByCurrency };

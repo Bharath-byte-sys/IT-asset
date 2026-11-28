@@ -1,0 +1,195 @@
+import { useCallback, useRef, useState } from 'react';
+import { contractApi } from '../../api/subscription-contract.api.js';
+import { getFinancialDetails } from '../../api/financial.api.js';
+import { formatFinanceMoney } from '../finance/finance-presentation.js';
+import { ContractResourceStatus, stringFields, useContractResource } from './ContractResource.jsx';
+import { SubscriptionDocumentDisclosure } from './SubscriptionDocuments.jsx';
+
+const pricePattern = '[0-9]{1,12}([.][0-9]{1,2})?';
+const models = new Set(['fixed', 'per_seat']);
+
+function adjustmentValues(values) {
+    return [
+        ['Quantity', values?.quantity],
+        [values?.pricingModel === 'fixed' ? 'Fixed price' : 'Unit price',
+            formatFinanceMoney(values?.currency, values?.unitPrice)],
+        ['Discount', formatFinanceMoney(values?.currency, values?.discountAmount)],
+        ['Tax rate', values?.taxPercentage != null ? values.taxPercentage + '%' : null],
+        ['Tax amount', formatFinanceMoney(values?.currency, values?.taxAmount)],
+        ['Total', formatFinanceMoney(values?.currency, values?.totalAmount)],
+        ['Monthly equivalent', formatFinanceMoney(values?.currency, values?.monthlyEquivalent)],
+    ];
+}
+
+function AdjustmentHistory({ items }) {
+    if (!items.length) return <p>No financial adjustments recorded.</p>;
+    return <div className="contract-stack">
+        {items.map(item => <details key={item.id} className="financial-details-period">
+            <summary>Adjustment #{item.id} · {item.effectiveDate} · {item.status === 'pending_policy' ? 'Pending accounting policy' : item.status}</summary>
+            <dl className="admin-records-details">
+                <div><dt>Original financial period</dt><dd>#{item.originalPeriodId}</dd></div>
+                <div><dt>Supporting document</dt><dd>#{item.documentId}</dd></div>
+                <div><dt>Recorded by</dt><dd>{item.createdBy == null ? 'Unavailable' : 'User #' + item.createdBy}</dd></div>
+                <div><dt>Created at</dt><dd>{item.createdAt}</dd></div>
+                <div><dt>Reason</dt><dd>{item.reason}</dd></div>
+            </dl>
+            <div className="subscription-form-row contract-value-comparison">
+                {[['Original values', item.originalValues], ['Corrected values', item.correctedValues]].map(([title, values]) =>
+                    <section key={title}>
+                        <h4>{title}</h4>
+                        <dl className="admin-records-details">
+                            {adjustmentValues(values).map(([label, value]) =>
+                                <div key={label}><dt>{label}</dt><dd>{value ?? 'Unavailable'}</dd></div>)}
+                        </dl>
+                    </section>)}
+            </div>
+        </details>)}
+    </div>;
+}
+
+function AdjustmentForm({ subscriptionId, period, handleSessionError, onBusy, onSave, onCancel }) {
+    const relation = { documentType: 'financial_adjustment', relatedRecordId: period.id };
+    const loadDocuments = useCallback(signal => contractApi.documents(subscriptionId, signal, {
+        documentType: 'financial_adjustment', relatedRecordId: period.id,
+    }), [subscriptionId, period.id]);
+    const documents = useContractResource(loadDocuments, handleSessionError);
+    const [selectedDocumentId, selectDocument] = useState('');
+    const [saving, setSaving] = useState(false);
+    const [documentBusy, setDocumentBusy] = useState(false);
+    const [error, setError] = useState('');
+    const pending = useRef(false);
+    const fixed = period.pricingModel === 'fixed';
+    const items = documents.data?.items ?? [];
+
+    async function submit(event) {
+        event.preventDefault();
+        if (pending.current || documentBusy || !items.some(item => String(item.id) === selectedDocumentId)) return;
+        const value = stringFields(event.currentTarget);
+        pending.current = true;
+        setSaving(true);
+        onBusy(true);
+        setError('');
+        try {
+            await contractApi.recordAdjustment(subscriptionId, {
+                originalPeriodId: period.id,
+                documentId: selectedDocumentId,
+                effectiveDate: value('effectiveDate'),
+                reason: value('reason'),
+                quantity: Number(value('quantity')),
+                [fixed ? 'fixedPrice' : 'unitPrice']: value('price'),
+                discountAmount: value('discountAmount') || undefined,
+                taxPercentage: value('taxPercentage') || undefined,
+            });
+            onSave();
+        } catch (failure) {
+            if (!handleSessionError(failure)) setError(failure.message || 'Could not record the financial adjustment.');
+        } finally {
+            pending.current = false;
+            setSaving(false);
+            onBusy(false);
+        }
+    }
+
+    return <div className="contract-stack">
+        <SubscriptionDocumentDisclosure label="Manage supporting documents" subscriptionId={subscriptionId}
+            {...relation} handleSessionError={handleSessionError}
+            onBusy={value => { setDocumentBusy(value); onBusy(value); }}
+            onUploaded={item => {
+                selectDocument(String(item.id));
+                documents.refresh();
+            }}/>
+        <form className="subscription-form" onSubmit={submit}>
+            <fieldset className="subscription-form-fields" disabled={saving || documentBusy}>
+                <div className="subscription-form-row">
+                    <label>Effective date<input type="date" name="effectiveDate" defaultValue={period.effectiveFrom} required/></label>
+                    <label>Corrected quantity<input type="number" name="quantity" min="0" max="2147483647" step="1"
+                        defaultValue={period.quantity ?? ''} required/></label>
+                </div>
+                <div className="subscription-form-row">
+                    <label>{fixed ? 'Corrected fixed price' : 'Corrected unit price'} ({period.currency})
+                        <input name="price" inputMode="decimal" pattern={pricePattern} maxLength={15}
+                            defaultValue={(fixed ? period.fixedPrice ?? period.unitPrice : period.unitPrice) ?? ''} required/>
+                    </label>
+                    <label>Discount amount<input name="discountAmount" inputMode="decimal" pattern={pricePattern}
+                        maxLength={15} defaultValue={period.discountAmount ?? ''}/></label>
+                </div>
+                <label>Tax rate (%)<input name="taxPercentage" inputMode="decimal" pattern="[0-9]{1,3}([.][0-9]{1,4})?"
+                    maxLength={8} defaultValue={period.taxPercentage ?? ''}/></label>
+                <label>Reason<textarea name="reason" rows={3} maxLength={255} required/></label>
+                <ContractResourceStatus resource={documents} label="supporting documents"/>
+                <label>Supporting document
+                    <select required disabled={!items.length} value={selectedDocumentId}
+                        onChange={event => selectDocument(event.target.value)}>
+                        <option value="">Select a supporting document</option>
+                        {items.map(item => <option key={item.id} value={item.id}>{item.originalFilename}</option>)}
+                    </select>
+                </label>
+                {documents.data && !items.length && <p>Upload a supporting document for the selected financial period.</p>}
+            </fieldset>
+            {error && <p className="subscription-form-error" role="alert">{error}</p>}
+            <div className="admin-records-actions">
+                <button type="submit" className="admin-records-button admin-records-primary"
+                    disabled={saving || documentBusy || documents.loading || !selectedDocumentId}>
+                    {saving ? 'Saving\u2026' : 'Save pending adjustment'}
+                </button>
+                <button type="button" className="admin-records-button" disabled={saving || documentBusy} onClick={onCancel}>Back</button>
+            </div>
+        </form>
+    </div>;
+}
+
+function AdjustmentEditor({ subscriptionId, handleSessionError, onBusy, onSave, onCancel }) {
+    const load = useCallback(signal => getFinancialDetails({ subscriptionId, signal }), [subscriptionId]);
+    const resource = useContractResource(load, handleSessionError);
+    const [periodId, setPeriodId] = useState('');
+    const [saving, setSaving] = useState(false);
+    const periods = (resource.data?.history ?? []).filter(period => models.has(period.pricingModel));
+    const period = periods.find(item => String(item.id) === periodId);
+    return <div className="contract-stack">
+        <h4>Record financial adjustment</h4>
+        <p>A correction keeps the original financial period and records proposed corrected values separately.</p>
+        <ContractResourceStatus resource={resource} label="financial periods"/>
+        {!!periods.length && <div className="subscription-form">
+            <label>Original financial period
+                <select value={periodId} disabled={saving} onChange={event => setPeriodId(event.target.value)}>
+                    <option value="">Select a financial period</option>
+                    {periods.map(item => <option key={item.id} value={item.id}>
+                        {item.effectiveFrom} · {formatFinanceMoney(item.currency, item.totalAmount) ?? 'Amount unavailable'}
+                    </option>)}
+                </select>
+            </label>
+        </div>}
+        {period ? <AdjustmentForm key={period.id} subscriptionId={subscriptionId} period={period} onSave={onSave}
+            handleSessionError={handleSessionError} onBusy={value => { setSaving(value); onBusy(value); }} onCancel={onCancel}/>
+            : <div className="admin-records-actions">
+                {resource.data && !periods.length && <p>No eligible posted financial periods.</p>}
+                <button type="button" className="admin-records-button" onClick={onCancel}>Back</button>
+            </div>}
+    </div>;
+}
+
+export function SubscriptionAdjustments({ subscriptionId, handleSessionError, onBusy }) {
+    const load = useCallback(signal => contractApi.adjustments(subscriptionId, signal), [subscriptionId]);
+    const resource = useContractResource(load, handleSessionError);
+    const [recording, setRecording] = useState(false);
+    const [notice, setNotice] = useState('');
+    const { data } = resource;
+
+    return <section className="contract-panel" aria-label="Financial adjustments">
+        <h3>Financial adjustments</h3>
+        <p>Official adjustment posting requires an authorized accounting policy.</p>
+        <ContractResourceStatus resource={resource} label="financial adjustments"/>
+        {notice && <p role="status">{notice}</p>}
+        {data && <>
+            {data.actions.record === true && (recording ? <AdjustmentEditor subscriptionId={subscriptionId}
+                handleSessionError={handleSessionError} onBusy={onBusy} onCancel={() => setRecording(false)}
+                onSave={() => {
+                    setRecording(false);
+                    setNotice('Financial adjustment recorded pending accounting policy.');
+                    resource.refresh();
+                }}/> : <button className="admin-records-button admin-records-primary" type="button"
+                onClick={() => { setRecording(true); setNotice(''); }}>Record adjustment</button>)}
+            <AdjustmentHistory items={data.items}/>
+        </>}
+    </section>;
+}

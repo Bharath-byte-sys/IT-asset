@@ -1,0 +1,166 @@
+import { X } from 'lucide-react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { approvalsApi } from '../../api/approvals.api.js';
+import { subscriptionCycles } from '../admin/records/subscriptionPresentation.js';
+import { ApprovalTimeline } from './ApprovalHistory.jsx';
+import { approvalDate, approvalMoney, approvalStatuses, approvalText, approvalTypes } from './approval-presentation.js';
+
+const options = {
+    approve: { label: 'Approve', result: 'Request approved.' },
+    reject: { label: 'Reject', result: 'Request rejected.', required: true },
+    return: { label: 'Send Back', result: 'Request returned for correction.', required: true },
+    withdraw: { label: 'Withdraw', result: 'Request withdrawn.' },
+};
+const cycles = Object.fromEntries(subscriptionCycles);
+
+function ApprovalFacts({ item }) {
+    const snapshot = item.snapshot ?? {};
+    const amount = value => approvalMoney(value, snapshot.currency ?? item.currency);
+    const renewal = item.requestType === 'renewal';
+    const fields = [
+        ['Request ID', item.id], ['Request type', approvalTypes[item.requestType]],
+        ['Status', approvalStatuses[item.status]], ['Requested by', item.requesterName], ['Submitted date (UTC)', approvalDate(item.submittedAt)],
+        ['Subscription', item.subscriptionName], ['Vendor', item.vendorName], ['Product', item.productName],
+        ['Plan', snapshot.planName], ['License type', snapshot.licenseTypeName], ['Purchased seats', snapshot.purchasedQuantity],
+        ['Billing cycle', cycles[snapshot.billingCycle] ?? snapshot.billingCycle],
+        ['Start date', snapshot.startDate ?? snapshot.effectiveFrom], ['Billing start date', snapshot.billingStartDate],
+        ['End date', snapshot.endDate], ['Renewal date', snapshot.renewalDate],
+        ['Unit price', amount(snapshot.unitPrice)], ['Discount', amount(snapshot.discountAmount)],
+        ['Tax percentage', snapshot.taxPercentage == null ? null : snapshot.taxPercentage + '%'],
+        ['Tax amount', amount(snapshot.taxAmount)],
+        [renewal ? 'Current contract total' : 'Total contract cost', amount(snapshot.totalAmount ?? (renewal ? null : item.requestedAmount))],
+        ['Monthly equivalent cost', amount(snapshot.monthlyEquivalent)],
+        [renewal ? 'Current contract currency' : 'Currency', snapshot.currency ?? item.currency],
+        ...(renewal ? [
+            ['Requested renewal amount', approvalMoney(item.requestedAmount, item.currency)],
+            ['Requested renewal quantity', snapshot.expectedSeats],
+        ] : []),
+        ['Subscription owner', snapshot.ownerName], ['Responsible IT Manager', snapshot.responsibleManagerName],
+        ['BUH', item.buhName], ['Division', item.divisionName], ['Department', item.departmentName],
+    ];
+    if (item.decisionAt) {
+        fields.push(['Decided by', item.decisionActorName], ['Decision date (UTC)', approvalDate(item.decisionAt)],
+            ['Decision remarks', item.remarks]);
+    }
+    return <dl className="admin-records-details approval-facts">
+        {fields.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{approvalText(value)}</dd></div>)}
+    </dl>;
+}
+
+export function ApprovalDetailsDialog({ requestId, onClose, onDecision, handleSessionError }) {
+    const modal = useRef(null);
+    const pending = useRef(false);
+    const heading = useId();
+    const [result, setResult] = useState(null);
+    const [attempt, setAttempt] = useState(0);
+    const [mode, setMode] = useState('');
+    const [error, setError] = useState(null);
+    const [submitting, setSubmitting] = useState(false);
+    const [notice, setNotice] = useState('');
+    const current = result?.attempt === attempt ? result : null;
+    const item = current?.item;
+    const option = options[mode];
+
+    useLayoutEffect(() => {
+        const element = modal.current;
+        element.showModal();
+        return () => { if (element.open) element.close(); };
+    }, []);
+
+    useEffect(() => {
+        const controller = new AbortController();
+        void approvalsApi.detail(requestId, controller.signal).then(item => {
+            if (!controller.signal.aborted) setResult({ attempt, item });
+        }).catch(error => {
+            if (!controller.signal.aborted && !handleSessionError(error)) setResult({ attempt, error });
+        });
+        return () => controller.abort();
+    }, [attempt, handleSessionError, requestId]);
+
+    function close() {
+        if (!pending.current) onClose();
+    }
+
+    function reset() {
+        setMode('');
+        setError(null);
+    }
+
+    async function decide(event) {
+        event.preventDefault();
+        if (!option || !item?.actions?.[mode] || pending.current) return;
+        const remarks = String(new FormData(event.currentTarget).get('remarks') ?? '').trim();
+        if (option.required && Array.from(remarks).length < 10) {
+            setError({ message: 'Enter at least 10 characters.' });
+            return;
+        }
+        pending.current = true;
+        setSubmitting(true);
+        setError(null);
+        try {
+            const updated = await approvalsApi.decision(requestId, mode, remarks);
+            setResult({ attempt, item: updated });
+            setNotice(option.result);
+            reset();
+            onDecision();
+        } catch (failure) {
+            if (!handleSessionError(failure)) setError(failure);
+        } finally {
+            pending.current = false;
+            setSubmitting(false);
+        }
+    }
+
+    return <dialog ref={modal} className="admin-records-dialog approval-detail-dialog" aria-labelledby={heading}
+        aria-busy={!current || submitting || undefined} onCancel={event => { event.preventDefault(); close(); }}>
+        <div className="admin-records-dialog-content">
+            <button className="admin-records-dialog-dismiss" type="button" aria-label="Close request details"
+                disabled={submitting} onClick={close}><X size={20} aria-hidden="true"/></button>
+            <h2 id={heading}>Approval request #{requestId}</h2>
+            {!current && <p role="status">Loading request details…</p>}
+            {current?.error && <div role="alert" className="subscription-form-error">
+                <p>{current.error.message}</p>
+                <button type="button" className="admin-records-button" onClick={() => setAttempt(value => value + 1)}>Retry</button>
+            </div>}
+            {notice && <p role="status">{notice}</p>}
+            {item && <>
+                <ApprovalFacts item={item}/>
+                <section className="approval-history" aria-label="Approval history">
+                    <h3>Approval history</h3>
+                    <ApprovalTimeline events={item.history}/>
+                </section>
+                {option ? <form className="subscription-form" onSubmit={decide}>
+                    <h3>{option.label} request</h3>
+                    <fieldset className="subscription-form-fields" disabled={submitting}>
+                        <label>{mode === 'reject' ? 'Rejection reason' : mode === 'return' ? 'Correction remarks' : 'Remarks (optional)'}
+                            <textarea name="remarks" rows={4} maxLength={255} minLength={option.required ? 10 : undefined}
+                                required={option.required} autoFocus/>
+                        </label>
+                        {option.required && <p>Enter at least 10 characters.</p>}
+                    </fieldset>
+                    {error && <div role="alert" className="subscription-form-error">
+                        <p>{error.message}</p>
+                        {error.status === 409 && <button type="button" className="admin-records-button" onClick={() => {
+                            reset();
+                            setAttempt(value => value + 1);
+                        }}>Reload request</button>}
+                    </div>}
+                    <div className="admin-records-actions">
+                        <button type="submit" disabled={submitting || error?.status === 409}
+                            className="admin-records-button admin-records-primary">{submitting ? 'Saving…' : 'Confirm ' + option.label}</button>
+                        <button type="button" disabled={submitting} className="admin-records-button" onClick={reset}>Back to request</button>
+                    </div>
+                </form> : <>
+                    {item.status === 'pending' && !Object.keys(options).some(action => item.actions?.[action]) &&
+                        <p>Waiting for an authorized decision.</p>}
+                    <div className="admin-records-actions">
+                        {Object.entries(options).filter(([action]) => item.actions?.[action]).map(([action, config]) =>
+                            <button type="button" key={action} className={'admin-records-button' + (action === 'approve' ? ' admin-records-primary' : '')}
+                                onClick={() => setMode(action)}>{config.label}</button>)}
+                        <button type="button" className="admin-records-button" onClick={close}>Close</button>
+                    </div>
+                </>}
+            </>}
+        </div>
+    </dialog>;
+}

@@ -1,0 +1,223 @@
+.organization-field {
+  display: grid;
+  gap: 6px;
+  min-inline-size: 0;
+  color: var(--ui-text);
+  font-size: .875rem;
+  font-weight: 650;
+  line-height: 1.35;
+}
+
+.organization-filter {
+  flex: 1 1 165px;
+  max-inline-size: 260px;
+}
+
+.organization-field :is(input:not([type='checkbox']), select, textarea) {
+  min-height: var(--ui-control-size);
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  padding: 8px 11px;
+  color: var(--ui-text);
+  background: var(--ui-input);
+  border: 1px solid var(--ui-control-border);
+  border-radius: var(--ui-radius-sm);
+  font: inherit;
+  font-weight: 400;
+}
+
+.organization-field select:disabled {
+  color: var(--ui-muted);
+  background: var(--ui-subtle, var(--ui-canvas));
+}
+
+.organization-link {
+  color: var(--ui-accent);
+  font-weight: 650;
+  text-underline-offset: 3px;
+}
+
+.organization-message {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  margin: 0;
+  padding: 12px clamp(14px, 3vw, 24px);
+}
+
+.organization-error,
+.organization-form-error {
+  color: var(--ui-danger, var(--ui-accent));
+}
+
+.organization-form {
+  display: grid;
+  justify-self: stretch;
+  gap: 14px;
+  min-inline-size: 0;
+  margin: 0;
+}
+
+.organization-form h2 {
+  padding-inline-end: 44px;
+}
+
+.organization-form-fields {
+  display: grid;
+  gap: 12px;
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.organization-check {
+  display: flex;
+  align-items: start;
+  gap: 8px;
+}
+
+.organization-check input {
+  margin-block-start: .2em;
+  accent-color: var(--ui-accent);
+}
+
+.organization-form .organization-form-error {
+  color: var(--ui-danger, var(--ui-accent));
+}
+
+.organization-buh-table :is(th, td) {
+  padding: 10px clamp(10px, 2vw, 20px);
+  vertical-align: middle;
+}
+
+.organization-buh-table th:first-child {
+  inline-size: 22%;
+  min-inline-size: 7.5rem;
+}
+
+.organization-buh-table :is(th, td):nth-child(4) {
+  text-align: center;
+}
+
+.organization-buh-table th:nth-child(4) {
+  inline-size: 7.25rem;
+  min-inline-size: 7.25rem;
+}
+
+.organization-buh-table th:last-child {
+  inline-size: 14rem;
+  min-inline-size: 14rem;
+}
+
+.organization-cell-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.organization-buh-table .organization-cell-actions {
+  flex-wrap: nowrap;
+  gap: 10px;
+}
+
+.organization-buh-table .organization-cell-actions .admin-records-button {
+  flex: none;
+  gap: 8px;
+  min-block-size: 40px;
+  padding: 6px 12px;
+  white-space: nowrap;
+}
+
+.organization-division-badge,
+.organization-status-badge {
+  display: inline-block;
+  padding: 3px 8px;
+  border: 1px solid var(--ui-control-border);
+  border-radius: var(--ui-radius-sm);
+  background: var(--ui-subtle, var(--ui-canvas));
+  color: var(--ui-text);
+  overflow-wrap: anywhere;
+}
+
+.organization-buh-table .organization-status-badge {
+  display: inline-flex;
+  align-items: center;
+  min-block-size: 30px;
+  padding: 4px 12px;
+  overflow-wrap: normal;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+
+.organization-buh-details :is(h2, dd, li) {
+  overflow-wrap: anywhere;
+}
+
+.organization-buh-details h3 {
+  margin: 0 0 4px;
+  font-size: .875rem;
+}
+
+.organization-buh-details ul {
+  margin: 0;
+  padding-inline-start: 20px;
+}
+
+.organization-buh-facts {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+}
+
+.organization-buh-facts dt {
+  font-weight: 650;
+}
+
+.organization-buh-facts dd {
+  margin: 0;
+}
+
+.organization-field textarea {
+  resize: vertical;
+}
+
+.admin-records-dialog.organization-employee-dialog {
+  width: min(40rem, calc(100% - 24px));
+}
+
+.organization-history {
+  display: grid;
+  gap: 8px;
+  min-inline-size: 0;
+}
+
+.organization-buh-details .organization-history-periods {
+  display: grid;
+  gap: 8px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.organization-history-periods > li {
+  padding: 10px;
+  border: 1px solid var(--ui-control-border);
+  border-radius: var(--ui-radius-sm);
+}
+
+.organization-history-facts {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr));
+}
+
+.organization-history-reason {
+  grid-column: 1 / -1;
+}
+
+@media (max-width: 600px) {
+  .organization-filter {
+    max-inline-size: none;
+  }
+}

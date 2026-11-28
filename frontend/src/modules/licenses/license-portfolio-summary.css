@@ -1,0 +1,31 @@
+.license-portfolio-summary {
+  container-type: inline-size;
+  min-width: 0;
+}
+
+.license-portfolio-summary > p {
+  margin: 0 0 .75rem;
+  color: var(--ui-muted);
+  font-size: .875rem;
+}
+
+.license-portfolio-summary .admin-overview__metrics {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  margin: 0;
+}
+
+.license-portfolio-summary .admin-overview__metric dt {
+  overflow-wrap: anywhere;
+}
+
+@container (max-width: 560px) {
+  .license-portfolio-summary .admin-overview__metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@container (max-width: 235px) {
+  .license-portfolio-summary .admin-overview__metrics {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

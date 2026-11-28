@@ -1,0 +1,444 @@
+import { ChevronDown, Eye, Filter, FolderOpen, LoaderCircle, Pencil, Plus, Search, X } from 'lucide-react';
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
+import { subscriptionApi } from '../../../api/subscription.api.js';
+import { vendorApi } from '../../../api/vendor.api.js';
+import { DEFAULT_PAGE_SIZE } from '../../../components/common/usePagination.js';
+import { useRecordSessionError } from '../../auth/use-record-session-error.js';
+import { dashboardDestination } from '../../dashboard/dashboard-destination.js';
+import { AdminDataTable } from "./AdminDataTable.jsx";
+import { recordPages } from "./recordPages.js";
+import { ProductEditor } from './ProductEditor.jsx';
+import { SubscriptionEditor } from './SubscriptionEditor.jsx';
+import { SubscriptionDetailDialog } from './SubscriptionDetailDialog.jsx';
+import { SubscriptionRegisterFilters } from './SubscriptionRegisterFilters.jsx';
+import { SubscriptionSourceEntries } from './SubscriptionSourceEntries.jsx';
+import { displayedValue, statusLabel, subscriptionValues } from './subscriptionPresentation.js';
+import './records.css';
+
+const connectedPages = {
+    products: {
+        load: vendorApi.listProducts,
+        productEditor: true,
+        values: product => [String(product.id), product.productName, product.vendorName, product.categoryName, product.defaultBillingType],
+    },
+
+};
+
+const registerOrders = [
+    ['subscriptionName:asc', 'Subscription name (A to Z)'],
+    ['subscriptionName:desc', 'Subscription name (Z to A)'],
+    ['id:desc', 'Subscription ID (highest first)'],
+    ['vendorName:asc', 'Vendor name (A to Z)'],
+    ['productName:asc', 'Product name (A to Z)'],
+    ['renewalDate:desc', 'Renewal date (latest first)'],
+    ['status:asc', 'Status (A to Z)'],
+];
+const defaultRegisterOrder = registerOrders[0][0];
+
+
+export { useRecordSessionError };
+
+function SubscriptionRegister({ definition, workspace }) {
+    const [params, setParams] = useSearchParams();
+    const filters = useMemo(() => dashboardDestination(params), [params]);
+    const filterKey = JSON.stringify(filters);
+    return <SubscriptionRegisterPage key={filterKey} definition={definition} workspace={workspace}
+        filters={filters} clearDashboard={Object.keys(filters).length ? () => setParams({}) : undefined}/>;
+}
+
+function SubscriptionRegisterPage({ definition, workspace, filters, clearDashboard }) {
+    const handleSessionError = useRecordSessionError();
+    const [selection, setSelection] = useState({ q: '', status: statusLabel(filters.status), page: 1, order: defaultRegisterOrder });
+    const [result, setResult] = useState(null);
+
+    useEffect(() => {
+        const controller = new AbortController();
+        const [sort, direction] = selection.order.split(':');
+        const status = selection.status.toLowerCase().replace(/ /gu, '_') || undefined;
+        void subscriptionApi.listSubscriptions(controller.signal, {
+            filters: { ...filters, ...selection.commercial, status }, register: { q: selection.q || undefined, sort, direction,
+                page: selection.page, pageSize: DEFAULT_PAGE_SIZE },
+        }).then(data => {
+            if (!controller.signal.aborted) setResult({ selection, data });
+        }).catch(error => {
+            if (!controller.signal.aborted && !handleSessionError(error)) {
+                setResult(current => ({ selection, data: current?.data, error: error.message || 'Could not load subscriptions.' }));
+            }
+        });
+        return () => controller.abort();
+    }, [filters, selection, handleSessionError]);
+
+    const loading = result?.selection !== selection;
+    const error = loading ? null : result?.error;
+    const data = result?.data;
+    const records = (loading || error ? [] : data?.items ?? []).map(item => ({
+        item, id: item.id, values: [...subscriptionValues(item), statusLabel(item.status)],
+    }));
+    const page = !loading && !error ? data?.pagination : null;
+    const serverPagination = page && {
+        page: page.page, totalPages: page.totalPages, totalRecords: page.total,
+        firstRecord: page.total ? (page.page - 1) * page.pageSize + 1 : 0,
+        lastRecord: Math.min(page.page * page.pageSize, page.total),
+        setPage: value => setSelection(current => ({ ...current, page: value })),
+    };
+
+    function change(field, value) {
+        setSelection(current => current[field] === value ? current : { ...current, [field]: value, page: 1 });
+    }
+    function refresh() {
+        setSelection(current => ({ ...current }));
+    }
+    function clear() {
+        if (clearDashboard) clearDashboard();
+        else setSelection({ q: '', status: '', page: 1, order: defaultRegisterOrder });
+    }
+
+    return <RecordsPanel definition={definition} loading={loading} records={records} actions={error ? undefined : data?.actions}
+        handleSessionError={handleSessionError} onDraftSaved={refresh} error={error} retry={refresh}
+        workspace={workspace} clearDashboard={clearDashboard} serverPagination={serverPagination}
+        register={{ selection, change, clear, filters, apply: commercial =>
+            setSelection(current => ({ ...current, commercial, page: 1 })) }}/>;
+}
+
+function ConnectedRecordSelection({ definition, page, workspace }) {
+    const handleSessionError = useRecordSessionError();
+    const [result, setResult] = useState({ status: 'loading' });
+    const [attempt, setAttempt] = useState(0);
+    const { load, values } = page;
+    const { subject } = definition;
+
+    useEffect(() => {
+        const controller = new AbortController();
+        void load(controller.signal).then(response => {
+            if (controller.signal.aborted) return;
+            setResult({ status: 'ready', items: response.items ?? response, actions: response.actions });
+        }).catch(error => {
+            if (controller.signal.aborted || handleSessionError(error)) return;
+            setResult({ status: 'error', error: error.message || 'Could not load ' + subject + '.' });
+        });
+        return () => controller.abort();
+    }, [load, subject, attempt, handleSessionError]);
+
+    function retry() {
+        setResult({ status: 'loading' });
+        setAttempt(value => value + 1);
+    }
+
+    const records = (result.items ?? []).map(item => ({ item, id: item.id, values: [...values(item), statusLabel(item.status)] }));
+    return <RecordsPanel definition={definition} loading={result.status === 'loading'} records={records}
+        actions={result.actions} handleSessionError={handleSessionError}
+        error={result.error} retry={retry} workspace={workspace} productEditor={page.productEditor}/>;
+}
+
+export function SearchBar({ subject, input, inputRef, onInput, onSubmit, maxLength, placeholder = 'Enter a keyword' }) {
+    const id = useId();
+    const label = 'Search ' + subject;
+    return (<form className="admin-records-search" role="search" onSubmit={onSubmit}>
+      <label htmlFor={id}>{label}</label>
+      <div className="admin-records-search-fields">
+        <input id={id} ref={inputRef} type="search" autoComplete="off" placeholder={placeholder} maxLength={maxLength}
+            value={input} onChange={(event) => onInput(event.target.value)}/>
+        <button className="admin-records-button" type="submit"><Search size={16} aria-hidden="true"/> Search</button>
+      </div>
+    </form>);
+}
+export function FilterControls({ filter, value, onChange, children }) {
+    const [open, setOpen] = useState(false);
+    const id = useId();
+    const buttonRef = useRef(null);
+    const selectRef = useRef(null);
+    useLayoutEffect(() => {
+        if (open)
+            selectRef.current?.focus();
+    }, [open]);
+    return (<div className="admin-records-filter" onKeyDown={(event) => {
+            if (!open || event.key !== 'Escape')
+                return;
+            event.preventDefault();
+            event.stopPropagation();
+            setOpen(false);
+            buttonRef.current?.focus();
+        }}>
+      <button ref={buttonRef} className="admin-records-button" type="button" aria-expanded={open} aria-controls={id} onClick={() => setOpen((current) => !current)}>
+        <Filter size={16} aria-hidden="true"/> Filter
+      </button>
+      <div id={id} className="admin-records-filter-fields" hidden={!open}>
+        <label htmlFor={id + '-value'}>{filter.label}</label>
+        <select ref={selectRef} id={id + '-value'} value={value} onChange={(event) => onChange(event.target.value)}>
+          <option value="">All</option>
+          {filter.options.map((option) => <option key={option}>{option}</option>)}
+        </select>
+        {open && children}
+      </div>
+    </div>);
+}
+export function RecordActions({ name, canEdit, onView, onEdit, showEdit = true, onActivate, onSubmit }) {
+    return <div className="admin-records-actions admin-records-nowrap-actions">
+        <button className="admin-records-button" type="button" aria-haspopup="dialog" aria-label={'View ' + name} onClick={onView}>
+            <Eye size={16} aria-hidden="true"/> View
+        </button>
+        {showEdit && <button className="admin-records-button" type="button" aria-label={'Edit ' + name}
+            aria-haspopup={canEdit ? 'dialog' : undefined} disabled={!canEdit} onClick={onEdit}>
+            <Pencil size={16} aria-hidden="true"/> Edit
+        </button>}
+        {onActivate && <button className="admin-records-button" type="button" aria-haspopup="dialog"
+            aria-label={'Save & Activate ' + name} onClick={onActivate}>Save &amp; Activate</button>}
+        {onSubmit && <button className="admin-records-button" type="button" aria-haspopup="dialog"
+            aria-label={'Submit ' + name + ' for approval'} onClick={onSubmit}>Submit for Approval</button>}
+    </div>;
+}
+
+function RecordRow({ columns, record, searchTerm, nameIndex, canEdit, canActivate, canSubmit, onView, onEdit, showEdit }) {
+    const { values, entries, autoExpand } = record;
+    const name = values[nameIndex];
+    const accountListId = useId();
+    const [expansion, setExpansion] = useState(null);
+    const expanded = entries.length > 0 && (expansion?.searchTerm === searchTerm ? expansion.expanded : autoExpand);
+
+    return <>
+        <tr>
+            {values.map((value, index) => <td key={columns[index]}>
+                {columns[index] === 'Status'
+                    ? <span className="admin-records-status-badge">{displayedValue(value)}</span> : displayedValue(value)}
+                {index === nameIndex && entries.length > 0 && <button className="admin-records-button subscription-source-toggle"
+                    type="button" aria-expanded={expanded} aria-controls={expanded ? accountListId : undefined}
+                    aria-label={'Source entries (' + entries.length + ') for ' + name}
+                    onClick={() => setExpansion({ searchTerm, expanded: !expanded })}>
+                    <ChevronDown size={16} aria-hidden="true"/> Source entries ({entries.length})
+                </button>}
+            </td>)}
+            <td><RecordActions name={name} canEdit={canEdit} showEdit={showEdit}
+                onView={event => onView(name, event.currentTarget, values, record.item)}
+                onEdit={event => onEdit(event.currentTarget, record.item)}
+                onActivate={canActivate ? event => onEdit(event.currentTarget, record.item, 'activate') : undefined}
+                onSubmit={canSubmit ? event => onEdit(event.currentTarget, record.item, 'submit') : undefined}/></td>
+        </tr>
+        {expanded && <tr className="subscription-source-row">
+            <td colSpan={columns.length}><SubscriptionSourceEntries id={accountListId} entries={entries}/></td>
+        </tr>}
+    </>;
+}
+
+function RecordsPanel({ definition, loading, records, actions, error, retry, handleSessionError, onDraftSaved, workspace, productEditor,
+    clearDashboard, serverPagination, register }) {
+    const [input, setInput] = useState('');
+    const [localQuery, setQuery] = useState('');
+    const [localFilter, setFilter] = useState('');
+    const query = register?.selection.q ?? localQuery;
+    const filter = register?.selection.status ?? localFilter;
+    const [action, setAction] = useState(null);
+    const [subscriptionView, setSubscriptionView] = useState(null);
+    const [editor, setEditor] = useState(null);
+    const [savedStatus, setSavedStatus] = useState('');
+    const searchRef = useRef(null);
+    const dialogRef = useRef(null);
+    const previewTriggerRef = useRef(null);
+    const headingId = useId();
+    const statusId = useId();
+    const actionNoteId = useId();
+    const dialogTitleId = useId();
+    const dialogBodyId = useId();
+    const orderId = useId();
+    const { heading, subject, description, columns, primaryAction, previewAction, recordActions, draftEditor, nameIndex = 0 } = definition;
+    const connected = records !== undefined;
+    const managerCatalog = workspace === 'manager' && !draftEditor;
+    const canEditProducts = productEditor && !managerCatalog && actions?.edit === true;
+    const searchTerm = query.toLowerCase();
+    const matchesSearch = value => value != null && String(value).toLowerCase().includes(searchTerm);
+    const visibleRecords = records?.flatMap(record => {
+        if (!serverPagination && filter && record.values.at(-1) !== filter) return [];
+        const entries = record.item.sourceEntries ?? [];
+        const matchingEntries = searchTerm ? entries.filter(entry => Object.values(entry).some(matchesSearch)) : [];
+        if (!searchTerm || record.values.some(matchesSearch) || (serverPagination && !matchingEntries.length)) {
+            return [{ ...record, entries, autoExpand: matchingEntries.length > 0 }];
+        }
+        return matchingEntries.length > 0 ? [{ ...record, entries: matchingEntries, autoExpand: true }] : [];
+    }) ?? [];
+    const hasCommercial = Object.values(register?.selection.commercial ?? {}).some(Boolean);
+    const emptyTitle = loading ? 'Loading ' + subject + '\u2026'
+        : !connected ? 'No data connected yet'
+        : query || filter || hasCommercial ? 'No records match your search or filters.'
+        : 'No ' + subject + ' found.';
+    useLayoutEffect(() => {
+        const dialog = dialogRef.current;
+        if (action && dialog && !dialog.open)
+            dialog.showModal();
+    }, [action]);
+
+    function showAction(label, trigger, values, item) {
+        if (draftEditor && item) {
+            setSubscriptionView({ item, trigger });
+            return;
+        }
+        previewTriggerRef.current = trigger;
+        const details = productEditor && item ? [
+            ['Product ID', item.id], ['Vendor', item.vendorName], ['Product Category', item.categoryName],
+            ['Description', item.description], ['Website', item.productWebsite],
+            ['Default Billing Type', item.defaultBillingType], ['Default License Type', item.defaultLicenseTypeName],
+            ['Status', statusLabel(item.status)],
+        ] : values?.flatMap((value, index) => index === nameIndex ? [] : [[columns[index], value]]);
+        setAction({ label, details });
+    }
+    function closeSubscriptionView() {
+        const trigger = subscriptionView.trigger;
+        setSubscriptionView(null);
+        requestAnimationFrame(() => (trigger.isConnected ? trigger : searchRef.current)?.focus({ preventScroll: true }));
+    }
+    function showEditor(trigger, record = null, mode = 'edit') {
+        setSavedStatus('');
+        setEditor({ trigger, record, mode });
+    }
+    function closeEditor() {
+        const { trigger } = editor;
+        setEditor(null);
+        requestAnimationFrame(() => (trigger.isConnected ? trigger : searchRef.current)?.focus({ preventScroll: true }));
+    }
+    function search(event) {
+        event.preventDefault();
+        if (register) register.change('q', input.trim());
+        else setQuery(input.trim());
+    }
+    function selectFilter(value) {
+        if (register) register.change('status', value);
+        else setFilter(value);
+    }
+    function clear() {
+        setInput('');
+        if (register) register.clear();
+        else {
+            setQuery('');
+            setFilter('');
+        }
+        searchRef.current?.focus();
+    }
+    return (<section className="admin-records-card" aria-labelledby={headingId}>
+      <div className="admin-records-header">
+        <div>
+          <h2 id={headingId}>{heading}</h2>
+          <p>{description}</p>
+        </div>
+        {primaryAction && !managerCatalog && (!productEditor || canEditProducts) && (<button className="admin-records-button admin-records-primary" type="button" aria-haspopup="dialog"
+            disabled={draftEditor && actions?.create !== true}
+            onClick={event => draftEditor || productEditor
+                ? showEditor(event.currentTarget) : showAction(primaryAction, event.currentTarget)}>
+            <Plus size={18} aria-hidden="true"/> {primaryAction}
+          </button>)}
+      </div>
+      <div className="admin-records-toolbar">
+        <SearchBar subject={subject} input={input} inputRef={searchRef} onInput={setInput} onSubmit={search} maxLength={register ? 255 : undefined}
+          placeholder={draftEditor ? 'Name, vendor, or account identifier' : undefined}/>
+        <FilterControls filter={definition.filter} value={filter} onChange={selectFilter}>
+          {register && <>
+            <label htmlFor={orderId}>Sort by</label>
+            <select id={orderId} value={register.selection.order} onChange={event => register.change('order', event.target.value)}>
+              {registerOrders.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+            </select>
+            <SubscriptionRegisterFilters key={JSON.stringify(register.selection.commercial ?? register.filters)}
+                applied={register.selection.commercial ?? register.filters} onApply={register.apply}
+                handleSessionError={handleSessionError}/>
+          </>}
+        </FilterControls>
+        {(input || query || filter || hasCommercial || clearDashboard || (register && register.selection.order !== defaultRegisterOrder)) &&
+          <button className="admin-records-clear" type="button" onClick={clear}>Clear search and filters</button>}
+      </div>
+      {clearDashboard && <p className="admin-records-save-status">Portfolio filters from the IT Dashboard are applied.</p>}
+
+
+      {savedStatus && <p className="admin-records-save-status" role="status">{savedStatus}</p>}
+      <AdminDataTable headingId={headingId} columns={columns} loading={loading} serverPagination={serverPagination}
+          paginationKey={JSON.stringify([query, filter])}
+          descriptionId={visibleRecords.length ? undefined : statusId} className="admin-records-table" scrollClassName="admin-records-table-scroll">
+        {visibleRecords.map(record => <RecordRow key={record.id} columns={columns} record={record}
+            nameIndex={nameIndex} searchTerm={searchTerm} onView={showAction} onEdit={showEditor}
+            showEdit={productEditor ? canEditProducts : !managerCatalog}
+            canEdit={canEditProducts || (draftEditor && (
+                (record.item.status === 'draft' && actions?.edit === true)
+                || (record.item.status === 'active' && actions?.editActive === true)
+            ))}
+            canActivate={draftEditor && workspace !== 'manager' && actions?.activate === true && record.item.status === 'draft'}
+            canSubmit={draftEditor && workspace === 'manager' && actions?.submit === true &&
+                record.item.status === 'draft' && record.item.isDemo !== true}/>)}
+      </AdminDataTable>
+      {error ? (
+        <div id={statusId} className="admin-records-empty">
+          <p className="admin-records-empty-title" role="alert">{error}</p>
+          <button className="admin-records-button" type="button" onClick={retry}>Retry</button>
+        </div>
+      ) : !visibleRecords.length && (
+        <div id={statusId} className="admin-records-empty" role="status">
+          <span className="admin-records-empty-icon" aria-hidden="true">
+            {loading ? <LoaderCircle className="admin-records-spinner" size={25}/> : <FolderOpen size={25}/>}
+          </span>
+          <p className="admin-records-empty-title">{emptyTitle}</p>
+          {!connected && !loading && (query || filter) && (<p>
+              Preview: {query && <>search for <strong>{query}</strong>{filter ? ', ' : ''}</>}
+              {filter && <>{definition.filter.label.toLowerCase()} <strong>{filter}</strong></>}.
+            </p>)}
+        </div>
+      )}
+
+      {!connected && (recordActions || previewAction) && (<div className="admin-records-footer" role="group" aria-label="Record actions" aria-describedby={recordActions ? actionNoteId : undefined}>
+          {recordActions && <p id={actionNoteId}>Record actions become available when data is connected.</p>}
+          <div className="admin-records-actions">
+            {recordActions?.map((label) => (<button className="admin-records-button" key={label} type="button" disabled>{label}</button>))}
+            {previewAction && (<button className="admin-records-button" type="button" aria-haspopup="dialog" onClick={(event) => showAction(previewAction, event.currentTarget)}>
+                {previewAction}
+              </button>)}
+          </div>
+        </div>)}
+
+      <dialog className="admin-records-dialog" ref={dialogRef} aria-labelledby={dialogTitleId}
+          aria-describedby={!action?.details ? dialogBodyId : undefined} onClose={() => {
+            setAction(null);
+            previewTriggerRef.current?.focus({ preventScroll: true });
+        }}>
+        <div className="admin-records-dialog-content">
+          <button className="admin-records-dialog-dismiss" type="button" aria-label={action?.details ? 'Close details' : 'Close preview'}
+              onClick={() => dialogRef.current?.close()}><X size={20} aria-hidden="true"/></button>
+          {!action?.details && <p className="admin-records-preview-label">Coming soon</p>}
+          <h2 id={dialogTitleId}>{action?.label}</h2>
+          {action?.details ? <dl className="admin-records-details">
+              {action.details.map(([field, value]) => <div key={field}>
+                <dt>{field}</dt><dd>{displayedValue(value)}</dd>
+              </div>)}
+          </dl> : <p id={dialogBodyId}>{action?.label === previewAction
+            ? 'Approver reminders will be available when notifications are connected.'
+            : 'This action will be available when its record workflow is connected.'}</p>}
+          <button className="admin-records-button" type="button" onClick={() => dialogRef.current?.close()}>Close</button>
+        </div>
+      </dialog>
+      {subscriptionView && <SubscriptionDetailDialog record={subscriptionView.item} columns={columns}
+          onClose={closeSubscriptionView} onLifecycleChanged={retry}
+          handleSessionError={handleSessionError} workspace={workspace}/>}
+      {editor && productEditor && <ProductEditor record={editor.record} onClose={closeEditor}
+          handleSessionError={handleSessionError} onSaved={() => {
+              retry();
+              setSavedStatus('Product saved.');
+              closeEditor();
+          }}/>}
+      {editor && draftEditor && <SubscriptionEditor record={editor.record} activation={editor.mode === 'activate'}
+          submission={editor.mode === 'submit'} onClose={closeEditor} handleSessionError={handleSessionError} workspace={workspace}
+          onSaved={item => {
+              if (editor.mode === 'activate') {
+                  retry();
+                  setSavedStatus('Subscription activated and license pool created.');
+              } else if (editor.mode === 'submit') {
+                  retry();
+                  setSavedStatus(item.subscriptionStatus === 'active' ? 'Subscription activated under the configured policy.'
+                      : 'Subscription submitted for approval. Track it in My Approval Requests.');
+              } else {
+                  onDraftSaved(item);
+                  setSavedStatus(item.status === 'active' ? 'Subscription details saved.' : 'Subscription draft saved.');
+              }
+              closeEditor();
+          }}/>}
+    </section>);
+}
+export function AdminRecordsPage({ page, loading = false, workspace }) {
+    const definition = recordPages[page];
+    if (page === 'subscriptions') return <SubscriptionRegister definition={definition} workspace={workspace}/>;
+    return Object.hasOwn(connectedPages, page)
+        ? <ConnectedRecordSelection key={page} page={connectedPages[page]} definition={definition} workspace={workspace}/>
+        : <RecordsPanel key={page} definition={definition} loading={loading}/>;
+}

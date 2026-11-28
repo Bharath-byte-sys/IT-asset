@@ -1,0 +1,70 @@
+.renewal-windows,
+.renewal-filters,
+.renewal-forecast {
+  margin: 0 clamp(14px, 3vw, 24px) 16px;
+}
+
+.renewal-windows {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .5rem;
+}
+
+.renewal-windows button[aria-pressed="true"] {
+  color: var(--ui-accent);
+  background: var(--ui-accent-soft);
+  border-color: var(--ui-accent);
+}
+
+.renewal-windows small {
+  color: var(--ui-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.renewal-filter-grid,
+.renewal-details-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
+  gap: .75rem;
+}
+
+.renewal-filters > button { justify-self: start; }
+.renewal-filters p,
+.renewal-forecast p { margin: 0; color: var(--ui-muted); }
+
+.renewal-forecast {
+  margin-block-start: 16px;
+  padding: .75rem;
+  border: 1px solid var(--ui-border);
+  border-radius: var(--ui-radius-sm);
+}
+
+.renewal-forecast ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .25rem .75rem;
+  margin: .25rem 0 0;
+  padding: 0;
+  list-style: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.admin-data-table.renewal-table { min-width: 60rem; }
+.renewal-row-note { display: block; color: var(--ui-muted); margin-block-start: .25rem; }
+
+.renewal-detail-dialog { width: min(45rem, calc(100% - 24px)); }
+.renewal-detail-dialog .admin-records-dialog-content { justify-items: stretch; }
+.renewal-detail-dialog h2 { padding-inline-end: 38px; }
+.renewal-detail-dialog h3 { margin: 0; }
+.renewal-detail-dialog p { margin: 0; color: var(--ui-muted); }
+.renewal-detail-dialog .admin-records-status-badge { justify-self: start; }
+.renewal-detail-dialog textarea {
+  min-width: 0;
+  max-width: 100%;
+  padding: .5rem;
+  border: 1px solid var(--ui-control-border);
+  border-radius: var(--ui-radius-sm);
+  color: var(--ui-text);
+  background: var(--ui-input);
+  font: inherit;
+}

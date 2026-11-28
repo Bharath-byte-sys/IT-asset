@@ -1,0 +1,212 @@
+'use strict';
+
+const { randomUUID } = require('node:crypto');
+const { getDatabase } = require('../../config/database.js');
+const { AuthError } = require('../auth/auth.service.js');
+const { writeAuditEvent } = require('../audit/audit.service.js');
+
+const rulesTable = 'subscription_cost_allocation_rules';
+const ledgerTable = 'subscription_cost_allocations';
+const monthsTable = 'subscription_cost_allocation_months';
+
+function isoDay(db, column, alias) {
+  return db.raw("DATE_FORMAT(??, '%Y-%m-%d') AS ??", [column, alias]);
+}
+
+function monthStart(date) {
+  return date.slice(0, 7) + '-01';
+}
+
+function previousDay(date) {
+  const day = new Date(date + 'T00:00:00.000Z');
+  day.setUTCDate(day.getUTCDate() - 1);
+  return day.toISOString().slice(0, 10);
+}
+
+async function lockSubscription(db, id) {
+  if (!await db('subscriptions').where({ id }).first('id').forUpdate()) {
+    throw new AuthError(404, 'SUBSCRIPTION_NOT_FOUND', 'The subscription could not be found.');
+  }
+}
+
+function postingConflict() {
+  return new AuthError(409, 'COST_ALLOCATION_MONTH_EXISTS', 'This subscription month already has ledger entries.');
+}
+
+function rulesConflict() {
+  return new AuthError(409, 'COST_ALLOCATION_RULE_OVERLAP', 'The rule overlaps an existing allocation configuration.');
+}
+
+function postedRuleConflict() {
+  return new AuthError(409, 'COST_ALLOCATION_RULE_POSTED', 'A rule cannot change a month that already has cost allocation entries.');
+}
+
+async function hasPostedMonths(db, subscriptionId, from, to) {
+  for (const table of [monthsTable, ledgerTable]) {
+    const query = db(table).where('subscription_id', subscriptionId).where('period_month', '>=', monthStart(from));
+    if (to) query.where('period_month', '<=', monthStart(to));
+    if (await query.first('id').forUpdate()) return true;
+  }
+  return false;
+}
+
+async function listRules(db, subscriptionId) {
+  const rows = await db(rulesTable).where('subscription_id', subscriptionId).whereNotNull('rule_set_id')
+    .select('rule_set_id as id', 'allocation_method as method', 'department_id as departmentId',
+      'allocation_percentage as percentage', 'manual_amount as amount', 'manual_currency as currency',
+      isoDay(db, 'effective_from', 'effectiveFrom'), isoDay(db, 'effective_to', 'effectiveTo'))
+    .orderBy('effective_from', 'desc').orderBy('department_id').orderBy('id');
+  const bySet = new Map();
+  for (const { departmentId, percentage, amount, ...rule } of rows) {
+    if (!bySet.has(rule.id)) bySet.set(rule.id, { ...rule, targets: [] });
+    if (departmentId != null) bySet.get(rule.id).targets.push({ departmentId, percentage, amount });
+  }
+  return [...bySet.values()];
+}
+
+async function prepareRule(db, subscriptionId, input) {
+  const { effectiveFrom, effectiveTo, supersedeCurrent } = input;
+  const overlaps = db(rulesTable).where('subscription_id', subscriptionId)
+    .where(builder => builder.whereNull('effective_to').orWhere('effective_to', '>=', effectiveFrom));
+  if (effectiveTo) overlaps.where('effective_from', '<=', effectiveTo);
+
+  const current = await overlaps.select('rule_set_id as id', isoDay(db, 'effective_from', 'effectiveFrom'),
+    isoDay(db, 'effective_to', 'effectiveTo')).forUpdate();
+  const predecessor = current[0];
+  if (predecessor && (!supersedeCurrent || predecessor.id == null || predecessor.effectiveTo != null
+    || predecessor.effectiveFrom >= effectiveFrom || current.some(row => row.id !== predecessor.id))) {
+    throw rulesConflict();
+  }
+  if (await hasPostedMonths(db, subscriptionId, effectiveFrom, predecessor ? null : effectiveTo)) {
+    throw postedRuleConflict();
+  }
+  return predecessor ? { id: predecessor.id, effectiveTo: previousDay(effectiveFrom) } : null;
+}
+
+async function addRule(db, subscriptionId, input, actorId, validate, ipAddress) {
+  await lockSubscription(db, subscriptionId);
+  const predecessor = await prepareRule(db, subscriptionId, input);
+  const rule = {
+    id: randomUUID(), method: input.method, effectiveFrom: input.effectiveFrom,
+    effectiveTo: input.effectiveTo ?? null, currency: null,
+    targets: input.targets.map(target => ({
+      departmentId: target.departmentId, percentage: target.percentage ?? null, amount: target.amount ?? null,
+    })),
+  };
+  const existing = await listRules(db, subscriptionId);
+  const proposed = existing.map(row => row.id === predecessor?.id ? { ...row, effectiveTo: predecessor.effectiveTo } : row);
+  const validated = await validate?.(db, [...proposed, rule]);
+  rule.currency = validated?.currency ?? null;
+
+  if (predecessor) await db(rulesTable).where({ subscription_id: subscriptionId, rule_set_id: predecessor.id })
+    .update({ effective_to: predecessor.effectiveTo });
+
+  const targets = rule.targets.length ? rule.targets : [{ departmentId: null, percentage: null, amount: null }];
+  await db(rulesTable).insert(targets.map(target => ({
+    subscription_id: subscriptionId, rule_set_id: rule.id, allocation_method: rule.method,
+    department_id: target.departmentId, allocation_percentage: target.percentage, manual_amount: target.amount,
+    manual_currency: rule.currency, effective_from: rule.effectiveFrom, effective_to: rule.effectiveTo, created_by: actorId,
+  })));
+  const saved = (await listRules(db, subscriptionId)).find(row => row.id === rule.id);
+  const prior = predecessor ? existing.find(row => row.id === predecessor.id) : null;
+  await writeAuditEvent(db, {
+    actorUserId: actorId, module: 'cost_allocation',
+    action: predecessor ? 'rule_superseded' : 'rule_created', recordId: subscriptionId,
+    previousValues: prior ? { rule: prior } : null,
+    newValues: { rule: saved, ...(prior && { supersededRule: { ...prior, effectiveTo: predecessor.effectiveTo } }) },
+    ipAddress,
+    remarks: predecessor ? 'Cost allocation rule superseded.' : 'Cost allocation rule created.',
+  });
+  return saved;
+}
+
+function monthControl(db, subscriptionId, periodMonth) {
+  return db(monthsTable).where({ subscription_id: subscriptionId, period_month: periodMonth });
+}
+
+function ledgerMonth(db, subscriptionId, periodMonth) {
+  return db(ledgerTable).where({ subscription_id: subscriptionId, period_month: periodMonth });
+}
+
+async function readMonth(db, subscriptionId, month) {
+  const periodMonth = monthStart(month);
+  const control = await monthControl(db, subscriptionId, periodMonth).first(
+    'id as postingId', 'approval_reference as approvalReference', 'posted_by as postedBy', 'posted_at as postedAt',
+    'closed_by as closedBy', 'closed_at as closedAt',
+  );
+  const rows = await ledgerMonth(db, subscriptionId, periodMonth).select(
+    'id', 'department_id as departmentId', 'division_id as divisionId', 'buh_id as buhId',
+    'department_name as departmentName', 'division_name as divisionName', 'buh_name as buhName',
+    'financial_period_id as financialPeriodId', 'cost_center_id as costCenterId', 'allocation_basis as method',
+    'amount', 'currency', 'bucket', 'is_locked as isLocked',
+  ).orderBy('financial_period_id').orderBy('bucket').orderBy('department_id').orderBy('id');
+  const items = rows.map(row => ({ ...row, isLocked: Number(row.isLocked) === 1 }));
+  const legacy = !control && items.length > 0;
+  const closed = control?.closedAt || (legacy && items.every(row => row.isLocked));
+  return {
+    subscriptionId, month, status: closed ? 'closed' : (control?.postedAt || legacy ? 'posted' : 'unposted'),
+    ...(control ?? {}), ...(legacy && { legacy: true }), items,
+  };
+}
+
+async function requireCompletedMonth(db, month) {
+  const { currentMonth } = await db.select(db.raw("DATE_FORMAT(UTC_DATE(), '%Y-%m') AS currentMonth")).first();
+  if (month >= currentMonth) {
+    throw new AuthError(409, 'COST_ALLOCATION_MONTH_IN_PROGRESS', 'The subscription month must end before it can be posted or closed.');
+  }
+}
+
+async function postMonth(db, subscriptionId, month, actorId, buildPosting) {
+  await lockSubscription(db, subscriptionId);
+  const periodMonth = monthStart(month);
+  if (await monthControl(db, subscriptionId, periodMonth).first('id').forUpdate()
+    || await ledgerMonth(db, subscriptionId, periodMonth).first('id').forUpdate()) {
+    throw postingConflict();
+  }
+  await requireCompletedMonth(db, month);
+  const posting = await buildPosting(db);
+  if (typeof posting.approvalReference !== 'string' || !posting.approvalReference.trim()
+    || posting.approvalReference.length > 255 || !Array.isArray(posting.lines) || posting.lines.length === 0) {
+    throw new AuthError(409, 'COST_ALLOCATION_POSTING_UNAVAILABLE', 'Posting requires approved policy evidence and reconciled ledger lines.');
+  }
+
+  const [postingId] = await db(monthsTable).insert({
+    subscription_id: subscriptionId, period_month: periodMonth, posted_by: actorId,
+    approval_reference: posting.approvalReference.trim(),
+  });
+  await db(ledgerTable).insert(posting.lines.map(line => ({
+    posting_id: postingId, subscription_id: subscriptionId, period_month: periodMonth,
+    financial_period_id: line.financialPeriodId, allocation_basis: line.method, bucket: line.bucket,
+    currency: line.currency, amount: line.amount, department_id: line.departmentId ?? null,
+    division_id: line.divisionId ?? null, buh_id: line.buhId ?? null, cost_center_id: line.costCenterId ?? null,
+    department_name: line.departmentName ?? null, division_name: line.divisionName ?? null, buh_name: line.buhName ?? null,
+  })));
+  await db(monthsTable).where({ id: postingId }).update({ posted_at: db.fn.now(3) });
+  return readMonth(db, subscriptionId, month);
+}
+
+async function closeMonth(db, subscriptionId, month, actorId) {
+  await lockSubscription(db, subscriptionId);
+  const periodMonth = monthStart(month);
+  const control = await monthControl(db, subscriptionId, periodMonth).first('id', 'posted_at', 'closed_at').forUpdate();
+  if (!control?.posted_at || control.closed_at) {
+    throw new AuthError(409, 'COST_ALLOCATION_MONTH_NOT_CLOSABLE', 'Only a posted, open subscription month can be closed.');
+  }
+  await requireCompletedMonth(db, month);
+  await db(ledgerTable).where({ posting_id: control.id, is_locked: false }).update({ is_locked: true });
+  await db(monthsTable).where({ id: control.id }).update({ closed_at: db.fn.now(3), closed_by: actorId });
+  return readMonth(db, subscriptionId, month);
+}
+
+function createCostAllocationRepository(database = getDatabase) {
+  return {
+    listRules: (id, db = database()) => listRules(db, id),
+    addRule: (id, input, actor, { validate, ipAddress } = {}) =>
+      database().transaction(db => addRule(db, id, input, actor, validate, ipAddress)),
+    readMonth: (id, month) => database().transaction(db => readMonth(db, id, month), { readOnly: true }),
+    postMonth: (id, month, actor, buildPosting) => database().transaction(db => postMonth(db, id, month, actor, buildPosting)),
+    closeMonth: (id, month, actor) => database().transaction(db => closeMonth(db, id, month, actor)),
+  };
+}
+
+module.exports = { createCostAllocationRepository };

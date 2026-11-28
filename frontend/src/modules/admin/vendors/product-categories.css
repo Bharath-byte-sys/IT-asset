@@ -1,0 +1,65 @@
+.admin-overview__metrics.product-category-summary {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 145px), 1fr));
+}
+
+.product-category-table {
+  min-width: 46rem;
+}
+
+.product-category-table :is(th, td):nth-child(4) {
+  text-align: center;
+}
+
+.product-category-dialog .admin-records-dialog-content {
+  justify-items: stretch;
+  overflow-wrap: anywhere;
+}
+
+.product-category-dialog h2 {
+  padding-inline-end: 40px;
+}
+
+.product-category-form,
+.product-category-form fieldset {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+
+.product-category-form fieldset {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.product-category-form label {
+  display: grid;
+  gap: 5px;
+  font-size: .875rem;
+  font-weight: 650;
+}
+
+.product-category-form :is(input, textarea, select) {
+  min-height: var(--ui-control-size);
+  width: 100%;
+  min-width: 0;
+  padding: 7px 10px;
+  color: var(--ui-text);
+  background: var(--ui-input, var(--ui-surface));
+  border: 1px solid var(--ui-control-border);
+  border-radius: var(--ui-radius-sm);
+  font: inherit;
+}
+
+.product-category-form textarea {
+  resize: vertical;
+}
+
+.product-category-dialog :is(input, textarea, button, select):focus-visible {
+  outline: 2px solid var(--ui-focus);
+  outline-offset: 2px;
+}
+
+.product-category-dialog .product-category-error {
+  color: var(--ui-danger, var(--ui-accent));
+}
