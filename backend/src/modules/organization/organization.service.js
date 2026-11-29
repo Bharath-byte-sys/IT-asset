@@ -150,6 +150,15 @@ function employeeProfileValues(row) {
   };
 }
 
+function buhAuditValues(headEmployeeId, status) {
+  // BUH codes may double as employee sign-in codes. Keep them out of durable audit history.
+  return { buhCode: '[REDACTED]', headEmployeeId: headEmployeeId ?? null, status: status ?? null };
+}
+
+function departmentAuditValues(departmentName, divisionId, status) {
+  return { departmentName, divisionId: divisionId ?? null, status: status ?? null };
+}
+
 function costCenterAuditValues(item) {
   return {
     costCenterCode: item.costCenterCode ?? null,
@@ -286,21 +295,35 @@ function createOrganizationService(repository = createOrganizationRepository()) 
       return history;
     }),
 
-    createBuh(data, readOptions) {
+    createBuh(data, readOptions, actorUserId, audit = {}) {
       return transaction(async (tx) => {
         await requireActiveHead(tx, data.headEmployeeId);
         const id = await tx.insertBuh(data);
-        return firstOrNotFound(tx.listBuh, id, 'BUH', readOptions);
+        const item = await firstOrNotFound(tx.listBuh, id, 'BUH', readOptions);
+        await centralAudit(tx, { actorUserId, module: 'organization', action: 'buh_created', recordId: id,
+          newValues: buhAuditValues(item.headEmployee?.id, item.status), ipAddress: audit.ipAddress });
+        return item;
       }, 'That BUH code is already in use.');
     },
 
-    updateBuh(id, data, readOptions) {
+    updateBuh(id, data, readOptions, actorUserId, audit = {}) {
       return transaction(async (tx) => {
         const buh = await tx.findBuh(id);
         if (!buh) throw notFound('BUH');
-        if (data.headEmployeeId !== buh.head_employee_id) await requireActiveHead(tx, data.headEmployeeId);
+        const codeChanged = data.buhCode !== buh.buh_code;
+        const headChanged = data.headEmployeeId !== buh.head_employee_id;
+        const statusChanged = data.status !== buh.status;
+        if (!codeChanged && !headChanged && !statusChanged) return firstOrNotFound(tx.listBuh, id, 'BUH', readOptions);
+        if (headChanged) await requireActiveHead(tx, data.headEmployeeId);
         await tx.updateBuh(id, data);
-        return firstOrNotFound(tx.listBuh, id, 'BUH', readOptions);
+        const item = await firstOrNotFound(tx.listBuh, id, 'BUH', readOptions);
+        let action = 'buh_modified';
+        if (statusChanged) action = item.status === 'Active' ? 'buh_activated' : 'buh_deactivated';
+        await centralAudit(tx, { actorUserId, module: 'organization', action, recordId: id,
+          previousValues: buhAuditValues(buh.head_employee_id, buh.status),
+          newValues: buhAuditValues(item.headEmployee?.id, item.status),
+          remarks: codeChanged ? 'BUH code changed.' : null, ipAddress: audit.ipAddress });
+        return item;
       }, 'That BUH code is already in use.');
     },
 
@@ -315,7 +338,7 @@ function createOrganizationService(repository = createOrganizationRepository()) 
       }, 'That division name is already in use.');
     },
 
-    updateDivision(id, buhId, expectedImpact, readOptions) {
+    updateDivision(id, buhId, expectedImpact, readOptions, actorUserId, audit = {}) {
       return transaction(async (tx) => {
         const division = await tx.findDivision(id);
         if (!division) throw notFound('Division');
@@ -333,21 +356,28 @@ function createOrganizationService(repository = createOrganizationRepository()) 
           if (await tx.setDivisionBuh(id, buhId) !== 1) {
             throw conflict('ORGANIZATION_WRITE_CONFLICT', 'The division assignment changed. Refresh the page and try again.');
           }
+          await centralAudit(tx, { actorUserId, module: 'organization', action: 'division_buh_assigned', recordId: id,
+            previousValues: { divisionName: division.division_name, buhId: division.buh_id },
+            newValues: { divisionName: division.division_name, buhId },
+            remarks: 'Initial BUH assignment.', ipAddress: audit.ipAddress });
         }
         return firstOrNotFound(tx.listDivisions, id, 'Division', readOptions);
       });
     },
 
-    createDepartment(data, readOptions) {
+    createDepartment(data, readOptions, actorUserId, audit = {}) {
       return transaction(async (tx) => {
         const division = await requireDivision(tx, data.divisionId);
         const departmentName = normalizeDepartmentName(data.departmentName, division);
         const id = await tx.insertDepartment({ ...data, departmentName });
-        return firstOrNotFound(tx.listDepartments, id, 'Department', readOptions);
+        const item = await firstOrNotFound(tx.listDepartments, id, 'Department', readOptions);
+        await centralAudit(tx, { actorUserId, module: 'organization', action: 'department_created', recordId: id,
+          newValues: departmentAuditValues(item.departmentName, item.division?.id, item.status), ipAddress: audit.ipAddress });
+        return item;
       }, 'That department name is already in use in this division.');
     },
 
-    updateDepartment(id, data, readOptions) {
+    updateDepartment(id, data, readOptions, actorUserId, audit = {}) {
       return transaction(async (tx) => {
         const department = await tx.findDepartment(id);
         if (!department) throw notFound('Department');
@@ -356,8 +386,17 @@ function createOrganizationService(repository = createOrganizationRepository()) 
         }
         const division = data.divisionId === null ? null : await requireDivision(tx, data.divisionId);
         const departmentName = normalizeDepartmentName(data.departmentName, division);
+        if (department.department_name === departmentName && department.division_id === data.divisionId) {
+          return firstOrNotFound(tx.listDepartments, id, 'Department', readOptions);
+        }
         await tx.updateDepartment(id, { ...data, departmentName });
-        return firstOrNotFound(tx.listDepartments, id, 'Department', readOptions);
+        const item = await firstOrNotFound(tx.listDepartments, id, 'Department', readOptions);
+        await centralAudit(tx, { actorUserId, module: 'organization', action: 'department_modified', recordId: id,
+          previousValues: departmentAuditValues(department.department_name, department.division_id, department.status),
+          newValues: departmentAuditValues(item.departmentName, item.division?.id, item.status),
+          remarks: department.division_id !== data.divisionId ? 'Initial division assignment.' : null,
+          ipAddress: audit.ipAddress });
+        return item;
       }, 'That department name is already in use in this division.');
     },
 

@@ -58,13 +58,23 @@ async function fixture(page, role = 'admin') {
             state.writes.push(path); return json({ read: true });
         }
         if (path === '/audit-logs' && method === 'GET' && role === 'admin') {
-            state.auditQueries.push(Object.fromEntries(url.searchParams));
-            return json({ items: [{ id: '801', userId: 71, userName: 'Notification Fixture User', module: 'subscriptions',
-                action: 'updated', recordId: 52, occurredAt: '2026-11-27T07:10:00.000Z', ipAddress: '127.0.0.1',
-                remarks: 'Corrected renewal owner', previousValues: { ownerId: 4, status: 'draft' },
-                newValues: { ownerId: 8, status: 'draft' } }],
-                filterOptions: { users: [{ id: 71, name: 'Notification Fixture User' }], modules: ['subscriptions'], actions: ['updated'] },
-                pagination: { page: 1, pageSize: 15, total: 1, totalPages: 1 } });
+            const params = Object.fromEntries(url.searchParams);
+            state.auditQueries.push(params);
+            const records = [
+                { id: '802', userId: '71', userName: user.displayName, module: 'organization',
+                    action: 'division_buh_assigned', recordId: '53', occurredAt: '2026-11-27T07:20:00.000Z', ipAddress: '127.0.0.1',
+                    remarks: 'Initial BUH assignment.', previousValues: { divisionName: 'Fixture Division', buhId: null },
+                    newValues: { divisionName: 'Fixture Division', buhId: 17 } },
+                { id: '801', userId: '71', userName: user.displayName, module: 'subscriptions',
+                    action: 'updated', recordId: '52', occurredAt: '2026-11-27T07:10:00.000Z', ipAddress: '127.0.0.1',
+                    remarks: 'Corrected renewal owner', previousValues: { ownerId: 4, status: 'draft' },
+                    newValues: { ownerId: 8, status: 'draft' } },
+            ];
+            const items = params.module ? records.filter(record => record.module === params.module) : records;
+            return json({ items,
+                filterOptions: { users: [{ id: '71', name: user.displayName }], modules: ['organization', 'subscriptions'],
+                    actions: ['division_buh_assigned', 'updated'] },
+                pagination: { page: 1, pageSize: 15, total: items.length, totalPages: 1 } });
         }
         if (path === '/audit-logs/export' && method === 'GET' && role === 'admin') {
             state.auditExports.push(Object.fromEntries(url.searchParams));
@@ -110,6 +120,23 @@ test('Admin Audit Log supports server filters, detail comparison, and filtered E
     await page.getByRole('button', { name: 'Export Excel' }).click();
     await expect((await download).suggestedFilename()).toBe('audit-logs.xlsx');
     expect(state.auditExports).toEqual([{ module: 'subscriptions', sort: 'occurredAt', direction: 'desc' }]);
+});
+
+test('Admin Audit Log filters organization events and shows the Division ownership change', async ({ page }) => {
+    const { home, state } = await fixture(page);
+    await page.goto(home + '/administration/audit-log');
+    await page.getByLabel('Module', { exact: true }).selectOption('organization');
+    await expect.poll(() => state.auditQueries.at(-1)).toMatchObject({ module: 'organization' });
+    await expect(page.getByRole('button', { name: 'View audit event 801' })).toHaveCount(0);
+    await expect(page.getByRole('cell', { name: 'division_buh_assigned', exact: true })).toBeVisible();
+    await page.getByRole('button', { name: 'View audit event 802' }).click();
+
+    const dialog = page.getByRole('dialog', { name: 'organization: division_buh_assigned' });
+    await expect(dialog.getByText('Notification Fixture User', { exact: true })).toBeVisible();
+    await expect(dialog.getByText('53', { exact: true })).toBeVisible();
+    await expect(dialog.getByText('Initial BUH assignment.', { exact: true })).toBeVisible();
+    const ownership = dialog.locator('.audit-comparison__row').filter({ hasText: 'buhId' });
+    await expect(ownership.locator('pre')).toHaveText([String.fromCodePoint(0x2014), '17']);
 });
 
 test('IT Manager receives the shared inbox without Administration or policy links', async ({ page }) => {

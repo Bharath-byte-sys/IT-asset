@@ -14,6 +14,8 @@ const { createCatalogRepository } = require('../src/modules/vendors/catalog.repo
 const { createSubscriptionRepository } = require('../src/modules/subscriptions/subscription.repository.js');
 const { createSubscriptionService } = require('../src/modules/subscriptions/subscription.service.js');
 const { createCostAllocationRepository } = require('../src/modules/cost-allocation/cost-allocation.repository.js');
+const { createOrganizationRepository } = require('../src/modules/organization/organization.repository.js');
+const { createOrganizationService } = require('../src/modules/organization/organization.service.js');
 
 async function migrateFixture(db) {
   const directory = path.resolve(__dirname, '../database/migrations');
@@ -25,6 +27,69 @@ async function migrateFixture(db) {
         ? { up: async () => {}, down: async () => {} } : require(path.join(directory, file)),
     },
   });
+}
+
+async function verifyOrganizationAudit(db, auditService, userId, employeeId) {
+  const service = createOrganizationService(createOrganizationRepository(() => db));
+  const options = { hideEmployeeBuhCodes: true, hideEmployeeCode: true };
+  const audit = { ipAddress: '127.0.0.1' };
+  const buhData = { buhCode: 'AUDIT-ADMIN', headEmployeeId: null, status: 'Active' };
+  const buh = await service.createBuh(buhData, options, userId, audit);
+  const withHead = { ...buhData, headEmployeeId: employeeId };
+  await service.updateBuh(buh.id, withHead, options, userId, audit);
+  const deactivated = { ...withHead, buhCode: 'AUDIT-RENAMED', status: 'Inactive' };
+  await service.updateBuh(buh.id, deactivated, options, userId, audit);
+  await service.updateBuh(buh.id, deactivated, options, userId, audit);
+  await service.updateBuh(buh.id, { ...deactivated, status: 'Active' }, options, userId, audit);
+
+  const divisionName = 'Power Engineering (S)';
+  const division = await service.createDivision({ divisionName, buhId: buh.id }, options, userId, audit);
+  const legacyName = 'Legacy Division';
+  const [legacyDivisionId] = await db('divisions').insert({ division_name: legacyName, buh_id: null });
+  const impact = { departmentCount: 0, employeeCount: 0 };
+  await service.updateDivision(legacyDivisionId, buh.id, impact, options, userId, audit);
+  await service.updateDivision(legacyDivisionId, buh.id, impact, options, userId, audit);
+  await assert.rejects(service.updateDivision(legacyDivisionId, null, undefined, options, userId, audit),
+    { code: 'DIVISION_OWNERSHIP_REQUIRES_REVIEW' });
+
+  const departmentData = { divisionId: division.id, departmentName: 'Operations' };
+  const department = await service.createDepartment(departmentData, options, userId, audit);
+  assert.equal(department.departmentName, 'Operations (S)');
+  const modified = { ...departmentData, departmentName: 'Field Operations' };
+  await service.updateDepartment(department.id, modified, options, userId, audit);
+  await service.updateDepartment(department.id, modified, options, userId, audit);
+  const [legacyDepartmentId] = await db('departments').insert({ department_name: 'Legacy Department', division_id: null });
+  await service.updateDepartment(legacyDepartmentId, { divisionId: legacyDivisionId, departmentName: 'Legacy Department' },
+    options, userId, audit);
+  await assert.rejects(service.updateDepartment(department.id, { ...modified, departmentName: 'Must roll back' },
+    options, userId + 1000, audit), { code: 'ORGANIZATION_REFERENCE_CONFLICT' });
+  assert.equal((await service.getDepartment(department.id, options)).departmentName, 'Field Operations (S)');
+
+  const { items, filterOptions, pagination } = await auditService.list({
+    module: 'organization', userId: String(userId), sort: 'id', direction: 'asc',
+  });
+  assert.equal(pagination.total, 9);
+  assert.ok(filterOptions.modules.includes('organization'));
+  const buhValues = (headEmployeeId, status) => ({ buhCode: '[REDACTED]', headEmployeeId, status });
+  const departmentValues = (departmentName, divisionId) => ({ departmentName, divisionId, status: 'active' });
+  assert.deepEqual(items.map(({ action, recordId, previousValues, newValues }) => [action, recordId, previousValues, newValues]), [
+    ['buh_created', String(buh.id), null, buhValues(null, 'Active')],
+    ['buh_modified', String(buh.id), buhValues(null, 'Active'), buhValues(employeeId, 'Active')],
+    ['buh_deactivated', String(buh.id), buhValues(employeeId, 'Active'), buhValues(employeeId, 'Inactive')],
+    ['buh_activated', String(buh.id), buhValues(employeeId, 'Inactive'), buhValues(employeeId, 'Active')],
+    ['division_created', String(division.id), null, { divisionName, buhId: buh.id }],
+    ['division_buh_assigned', String(legacyDivisionId), { divisionName: legacyName, buhId: null }, { divisionName: legacyName, buhId: buh.id }],
+    ['department_created', String(department.id), null, departmentValues('Operations (S)', division.id)],
+    ['department_modified', String(department.id), departmentValues('Operations (S)', division.id),
+      departmentValues('Field Operations (S)', division.id)],
+    ['department_modified', String(legacyDepartmentId), departmentValues('Legacy Department', null),
+      departmentValues('Legacy Department', legacyDivisionId)],
+  ]);
+  assert.ok(items.every(item => item.userId === String(userId) && item.userName === 'Audit Admin'
+    && item.ipAddress === audit.ipAddress && Number.isFinite(Date.parse(item.occurredAt))));
+  assert.equal(items[2].remarks, 'BUH code changed.');
+  assert.equal(items[5].remarks, 'Initial BUH assignment.');
+  assert.equal(items[8].remarks, 'Initial division assignment.');
 }
 
 test('isolated MySQL central audit writes are redacted, filterable and append-only', {
@@ -68,6 +133,7 @@ test('isolated MySQL central audit writes are redacted, filterable and append-on
     assert.equal(result.items[0].userName, 'Audit Admin');
     assert.deepEqual(result.items[0].newValues, { status: 'active', nested: { sessionToken: '[REDACTED]' } });
     assert.deepEqual(result.filterOptions.users, [{ id: String(userId), name: 'Audit Admin' }]);
+    await verifyOrganizationAudit(db, service, userId, employeeId);
 
     const catalog = createCatalogService(createCatalogRepository(() => db));
     const actor = { actorUserId: userId, ipAddress: '127.0.0.1' };

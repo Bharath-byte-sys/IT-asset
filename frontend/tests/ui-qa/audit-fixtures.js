@@ -143,16 +143,22 @@ export async function useSyntheticApi(page, baseURL = 'http://127.0.0.1:5176') {
             });
             return respond(200, { items: [], filterOptions: { users: [], modules: [], actions: [] }, pagination: emptyPage });
         }
-        if (['/org/buh', '/org/divisions', '/org/departments', '/employees', '/subscriptions', '/vendors', '/products', '/product-categories'].includes(path) && method === 'GET') {
-            return state.role === 'admin' && !state.changeRequired
-                ? respond(200, {
-                    items: [],
-                    ...(path === '/employees' && { actions: {}, summary: { total: 0, active: 0, inactive: 0, exited: 0 },
-                        pagination: { page: 1, pageSize: 15, total: 0, totalPages: 1 } }),
-                    ...(path === '/subscriptions' && { actions: { create: true, edit: true } }),
-                    ...(['/vendors', '/products', '/product-categories'].includes(path) && { actions: { view: true, edit: true } }),
-                })
-                : failure(403, 'FORBIDDEN', 'This operation is not permitted.');
+        if (method === 'GET' && ['/org/buh', '/org/divisions', '/org/departments', '/employees', '/subscriptions',
+            '/vendors', '/products', '/products/license-types', '/product-categories'].includes(path)) {
+            if (state.role !== 'admin' || state.changeRequired)
+                return failure(403, 'FORBIDDEN', 'This operation is not permitted.');
+            if (path === '/vendors' && url.searchParams.get('choices') === 'active') {
+                return respond(200, {
+                    items: [], pagination: { page: Number(url.searchParams.get('page') ?? 1), hasNext: false },
+                });
+            }
+            return respond(200, {
+                items: [],
+                ...(path === '/employees' && { actions: {}, summary: { total: 0, active: 0, inactive: 0, exited: 0 },
+                    pagination: { page: 1, pageSize: 15, total: 0, totalPages: 1 } }),
+                ...(path === '/subscriptions' && { actions: { create: true, edit: true } }),
+                ...(['/vendors', '/products', '/product-categories'].includes(path) && { actions: { view: true, edit: true } }),
+            });
         }
         if (['/licenses/pools', '/licenses/exit-queue'].includes(path) && method === 'GET') {
             if (!['admin', 'it_manager'].includes(state.role) || state.changeRequired)

@@ -75,6 +75,10 @@ async function inspectRecord(page, key, exercise) {
             'product-categories': 'Save Category', 'cost-centers': 'Save Cost Center' }[key];
         if (saveLabel) {
             await expect(dialog.getByRole('button', { name: saveLabel, exact: true })).toBeVisible();
+            if (key === 'products') {
+                await expect(dialog.getByText('No matching choices.', { exact: true })).toBeVisible();
+                await expect(dialog.getByRole('alert')).toHaveCount(0);
+            }
         } else {
             await expect(dialog.getByText('Coming soon', { exact: true })).toBeVisible();
         }

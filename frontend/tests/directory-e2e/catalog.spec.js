@@ -285,6 +285,8 @@ test('category and product forms refresh counts, retain inactive assignments, an
     await page.getByRole('link', { name: 'Products', exact: true }).click();
     await page.getByRole('button', { name: 'Edit Fixture product' }).click();
     const editProduct = page.getByRole('dialog', { name: 'Edit Product' });
+    await expect(editProduct.getByRole('combobox', { name: 'Vendor', exact: true })).toHaveValue('1');
+    await expect(editProduct.getByLabel('Default Billing Type')).toHaveValue('monthly');
     await expect(editProduct.getByRole('combobox', { name: 'Product Category' }).locator('option:checked')).toHaveText('Renamed fixture category (Inactive)');
     await expect(editProduct.getByRole('combobox', { name: 'Product Category' }).locator('option', { hasText: 'Domain Registration' })).toHaveCount(1);
     await expect(editProduct.getByLabel('Default License Type')).toHaveValue('4');

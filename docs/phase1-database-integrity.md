@@ -225,7 +225,7 @@ Each edge represents a live MySQL foreign key. The parent end shows whether that
 erDiagram
     users ||--o{ app_settings : "updated_by"
     employees |o--o{ buh_master : "head_employee_id"
-    departments ||--o| cost_centers : "department_id"
+    departments ||--o{ cost_centers : "department_id"
     divisions |o--o{ departments : "division_id"
     buh_master |o--o{ divisions : "buh_id"
     users ||--o{ employee_master_audit_events : "actor_user_id"
@@ -358,7 +358,7 @@ erDiagram
 | `audit_logs` (`actor_user_id`) | `users` (`id`) | 0–1 parent per child, 0–many children per parent | NO ACTION / NO ACTION |
 | `audit_logs` (`approval_history_id`) | `approval_history` (`id`) | 0–1 parent per child, 0–1 children per parent | NO ACTION / NO ACTION |
 | `buh_master` (`head_employee_id`) | `employees` (`id`) | 0–1 parent per child, 0–many children per parent | RESTRICT / RESTRICT |
-| `cost_centers` (`department_id`) | `departments` (`id`) | 1 parent per child, 0–1 children per parent | NO ACTION / NO ACTION |
+| `cost_centers` (`department_id`) | `departments` (`id`) | 1 parent per child, 0–many children per parent | NO ACTION / NO ACTION |
 | `departments` (`division_id`) | `divisions` (`id`) | 0–1 parent per child, 0–many children per parent | RESTRICT / RESTRICT |
 | `divisions` (`buh_id`) | `buh_master` (`id`) | 0–1 parent per child, 0–many children per parent | RESTRICT / RESTRICT |
 | `employee_master_audit_events` (`actor_user_id`) | `users` (`id`) | 1 parent per child, 0–many children per parent | NO ACTION / NO ACTION |

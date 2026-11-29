@@ -348,7 +348,7 @@ function createOrganizationRepository(database = getDatabase) {
     }
 
     function findBuh(id) {
-      return locked(db('buh_master').where({ id }).first('id', 'head_employee_id', 'status'));
+      return locked(db('buh_master').where({ id }).first('id', 'buh_code', 'head_employee_id', 'status'));
     }
 
     function findDivision(id) {

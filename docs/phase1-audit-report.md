@@ -6,6 +6,41 @@ The audit compared the running implementation to the supplied **PRODUCT REQUIREM
 
 The updated 82-row PRD matrix records 55 PASS, 13 PARTIAL, 1 FAIL, 2 NOT VERIFIED, 10 BLOCKED — BUSINESS APPROVAL and 1 BLOCKED — ENVIRONMENT CONFIGURATION. The strict PASS percentage is 67.07%. The previous 75-case Design exercise recorded 56 PASS, 17 PARTIAL and 2 NOT IMPLEMENTED. The original 43 license items have 40 PASS, 1 PARTIAL for historical filters, 1 blocked by financial policy and 1 awaiting signed-in main verification.
 
+## Organization audit and Product regression follow-up
+
+The five organization write paths identified in the 29 November complete audit now write centralized events in the business transaction. The Admin Audit Log reads these events through the existing endpoint and details dialog.
+
+| Existing path | Event and captured changes |
+| --- | --- |
+| BUH create and edit | `buh_created` and `buh_modified` capture head and status. BUH codes are redacted. A remark identifies a code change without storing the value. |
+| BUH status update | `buh_activated` and `buh_deactivated` capture both snapshots in one event, including a simultaneous head change. |
+| Initial Division ownership assignment | `division_buh_assigned` records the previous empty ownership, the new BUH, and the Division ID. |
+| Department create and edit | `department_created` and `department_modified` capture the persisted normalized name and Division, including a permitted initial assignment. |
+
+New API events use the authenticated `users.id`, logical record ID, central timestamp, request IP, and remarks where relevant. Repeated unchanged organization requests create no duplicate event. The isolated audit test verifies nine events through the real filtered audit service, redaction and rollback on an audit actor FK failure. Existing Division creation, Cost Center and Employee Master audit pathways remain in use. The Chrome Audit Log test checks the organization filter and the before-and-after values for a Division assignment. [Organization service](../backend/src/modules/organization/organization.service.js) · [Isolated audit](../backend/tests/audit-mysql.test.js) · [Audit Log browser test](../frontend/tests/directory-e2e/notifications-audit.spec.js)
+
+The Product supplemental Chrome fixture now supports `GET /products/license-types` and the bounded `GET /vendors?choices=active` response with pagination. Both previously failing viewport cases passed in the full 18-case supplemental run. Catalog Chrome coverage verifies Add and Edit, Category and License Type behavior, and saved Vendor and Default Billing Type. [Supplemental fixture](../frontend/tests/ui-qa/audit-fixtures.js) · [Product browser tests](../frontend/tests/directory-e2e/catalog.spec.js)
+
+MySQL keeps the existing BUH → Division → Department → Employee hierarchy, Department → Cost Center one-to-many relationship, and dated employee organization history. Audit events reference `users.id`, and their business record remains a logical module-and-action reference. This change requires zero tables or migrations. Read-only before-and-after checks found matching schema and all 40 table fingerprints, including credentials, grants, and history. Main retained 54 applied migrations, 95 foreign keys with zero orphans, and six active pools with 112 purchased, 66 assigned, and 46 available seats. Main audit history remained empty. [Physical relationships](phase1-database-integrity.md#physical-foreign-keys)
+
+### Completion scores following the fixes
+
+Strict gives credit for PASS and estimated gives half credit for PARTIAL, under the same denominators as the complete November 29 audit. TST02 moves from PARTIAL to PASS after green supplemental QA. Frontend, database, integrations and audit immutability already had credit for their tested capabilities. The scoped organization audit omissions are closed. Project-wide AL01, BE40.3 and DEL13 retain PARTIAL because Product Category create/edit/status and standalone License Type/Pool creation still lack central audit events. DEL15 remains PARTIAL while deployment and restore evidence are outstanding. The migration guide and Cost Center relationship descriptions now agree with the live inventory. [Category writes](../backend/src/modules/vendors/catalog.repository.js) · [License Setup writes](../backend/src/modules/licenses/license-setup.service.js) · [Deployment guide](phase1-operations-and-demonstration.md#deployment-and-operations)
+
+| Category | Pass / applicable | Partial | Strict | Estimated |
+| --- | ---: | ---: | ---: | ---: |
+| Frontend | 82 / 100 | 9 | 82.00% | 86.50% |
+| Backend | 92 / 107 | 4 | 85.98% | 87.85% |
+| Database | 21 / 22 | 0 | 95.45% | 95.45% |
+| Integration | 47 / 71 | 5 | 66.20% | 69.72% |
+| Security | 13 / 16 | 0 | 81.25% | 81.25% |
+| Testing | 9 / 14 | 1 | 64.29% | 67.86% |
+| Documentation and delivery | 7 / 17 | 8 | 41.18% | 64.71% |
+| Overall Phase 1 | 55 / 81 | 13 | 67.90% | 75.93% |
+
+SU04, historical utilization and unused-license reporting, organization restructuring, architecture decisions, approval authority and accounting policies remain as recorded in the complete audit. The stable regression baseline supports planning Phase 2. Delivery still depends on which Phase 2 workflows reuse these pending decisions and on authorized signed-in acceptance, recovery transport, and staging verification for release. [Decision register](phase1-management-decisions.md)
+
+
 ## Independent Phase 1 technical follow-up
 
 **DB03 is closed.** The deployed mapping covers the PRD's 32 logical entities, 40 physical tables, and 95 foreign keys with zero orphans. Plans follow their subscription terms, and attachments use typed private document relationships. Three ER views show the actual keys and cardinalities. [Mapping and ER diagrams](phase1-database-integrity.md#current-deployed-logical-mapping)

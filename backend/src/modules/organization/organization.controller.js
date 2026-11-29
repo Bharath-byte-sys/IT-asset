@@ -40,11 +40,13 @@ function createOrganizationController(service) {
       response.json({ item: hideProtectedHeadCode(response, item), actions: response.locals.organizationActions });
     },
     async createBuh(request, response) {
-      const item = await service.createBuh(readBuh(request.body), protectedReadOptions(response));
+      const item = await service.createBuh(readBuh(request.body), protectedReadOptions(response),
+        actorId(response), { ipAddress: request.ip });
       response.status(201).json({ item: hideProtectedHeadCode(response, item) });
     },
     async updateBuh(request, response) {
-      const item = await service.updateBuh(itemId(request), readBuh(request.body, true), protectedReadOptions(response));
+      const item = await service.updateBuh(itemId(request), readBuh(request.body, true), protectedReadOptions(response),
+        actorId(response), { ipAddress: request.ip });
       response.json({ item: hideProtectedHeadCode(response, item) });
     },
     async listDivisions(request, response) {
@@ -62,7 +64,8 @@ function createOrganizationController(service) {
     },
     async updateDivision(request, response) {
       const { buhId, expectedImpact } = readDivisionBuh(request.body);
-      const item = await service.updateDivision(itemId(request), buhId, expectedImpact, protectedReadOptions(response));
+      const item = await service.updateDivision(itemId(request), buhId, expectedImpact, protectedReadOptions(response),
+        actorId(response), { ipAddress: request.ip });
       response.json({ item: hideProtectedHeadCode(response, item) });
     },
     async listDepartments(request, response) {
@@ -74,10 +77,14 @@ function createOrganizationController(service) {
       response.json({ item: await service.getDepartment(itemId(request), protectedReadOptions(response)) });
     },
     async createDepartment(request, response) {
-      response.status(201).json({ item: await service.createDepartment(readDepartment(request.body), protectedReadOptions(response)) });
+      const item = await service.createDepartment(readDepartment(request.body), protectedReadOptions(response),
+        actorId(response), { ipAddress: request.ip });
+      response.status(201).json({ item });
     },
     async updateDepartment(request, response) {
-      response.json({ item: await service.updateDepartment(itemId(request), readDepartment(request.body, true), protectedReadOptions(response)) });
+      const item = await service.updateDepartment(itemId(request), readDepartment(request.body, true), protectedReadOptions(response),
+        actorId(response), { ipAddress: request.ip });
+      response.json({ item });
     },
     async listCostCenters(request, response) {
       const result = await service.listCostCenters({ ...readCostCenterFilters(request.query), ...protectedReadOptions(response) });

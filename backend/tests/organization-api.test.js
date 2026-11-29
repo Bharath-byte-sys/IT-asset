@@ -76,8 +76,14 @@ async function api(t, service, { employeeCodePasswordsEnabled = false } = {}) {
 test('Organization writes require an admin grant and a CSRF token and only Organization permits PUT preflight', async (t) => {
   const calls = [];
   const { request, grant } = await api(t, {
-    async createBuh(data) { calls.push(data); return { id: 10, ...data }; },
-    async updateBuh(id, data) { calls.push(data); return { id, ...data }; },
+    async createBuh(data, _options, actor, audit) { calls.push({ actor, audit }); return { id: 10, ...data }; },
+    async updateBuh(id, data, _options, actor, audit) { calls.push({ actor, audit }); return { id, ...data }; },
+    async updateDivision(id, buhId, _impact, _options, actor, audit) {
+      calls.push({ actor, audit });
+      return { id, buhId };
+    },
+    async createDepartment(data, _options, actor, audit) { calls.push({ actor, audit }); return { id: 11, ...data }; },
+    async updateDepartment(id, data, _options, actor, audit) { calls.push({ actor, audit }); return { id, ...data }; },
   });
   const permits = ['employees.view', 'users.manage'];
   const admin = grant('admin', permits);
@@ -124,6 +130,15 @@ test('Organization writes require an admin grant and a CSRF token and only Organ
   assert.deepEqual(await updated.json(), {
     item: { id: 10, buhCode: 'SAMPLE-UNIT', headEmployeeId: 42, status: 'Inactive' },
   });
+  for (const [path, method, body, status] of [
+    ['/org/divisions/11', 'PUT', { buhId: 10 }, 200],
+    ['/org/departments', 'POST', { divisionId: 11, departmentName: 'Fixture Department' }, 201],
+    ['/org/departments/11', 'PUT', { divisionId: 11, departmentName: 'Renamed Department' }, 200],
+  ]) {
+    await expectedError(await request(path, { method, token: reader, body, csrf: true }), 403, 'FORBIDDEN');
+    assert.equal((await request(path, { method, token: admin, body, csrf: true })).status, status);
+  }
+  assert.deepEqual(calls, Array.from({ length: 5 }, () => ({ actor: 1, audit: { ipAddress: '127.0.0.1' } })));
 });
 
 test('Division creation requires an Admin write grant, CSRF and a named active parent', async t => {
