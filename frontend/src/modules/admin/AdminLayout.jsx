@@ -73,7 +73,11 @@ export function AdminLayout({ account, layout = adminLayout, ...actions }) {
         </div>
       </dialog>
       <div className="admin-workspace">
-        <AdminHeader account={account} home={home} roleLabel={roleLabel} workspaceLabel={workspaceLabel} title={current?.key === 'overview' ? roleLabel + ' Dashboard' : current?.label} group={current && current.key !== 'overview' && current.group !== current.label ? current.group : undefined} drawerId={drawerId} drawerOpen={drawerOpen} drawerTrigger={drawerTrigger} onOpenNavigation={openNavigation} {...actions}/>
+        <AdminHeader account={account} home={home} roleLabel={roleLabel} workspaceLabel={workspaceLabel}
+          title={current?.key === 'overview' ? roleLabel + ' Dashboard' : current?.label}
+          group={current && current.key !== 'overview' && current.group !== current.label ? current.group : undefined}
+          showCurrentBreadcrumb={current?.showCurrentBreadcrumb} drawerId={drawerId} drawerOpen={drawerOpen}
+          drawerTrigger={drawerTrigger} onOpenNavigation={openNavigation} {...actions}/>
         <main className="admin-content" id="admin-main" ref={content} tabIndex={-1}>
           <DevelopmentPreviewNotice />
           <Suspense fallback={<PageStatus inline kind="loading" title={'Loading ' + (current?.label?.toLowerCase() ?? 'page')}/>}>

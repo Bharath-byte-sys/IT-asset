@@ -23,7 +23,8 @@ const previewAssumptions = Object.freeze({
 const postingPolicy = Object.freeze({ ...previewAssumptions, closingMethod: 'completed_month' });
 
 function subscriptionRows(db) {
-  return operationalSubscriptions(subscriptionScope(db));
+  return operationalSubscriptions(subscriptionScope(db)).where(query => query
+    .where('s.status', '<>', 'archived').orWhereRaw('NOT ??', [demoCondition(db)]));
 }
 
 async function readSubscription(db, id) {
@@ -51,7 +52,9 @@ async function readCatalog(db) {
     buhName: department.buh?.displayLabel ?? department.buh?.buhName ?? department.buh?.buhCode
       ?? (department.buh ? 'BUH ' + department.buh.id : null),
   }));
-  return { subscriptions: rows.map(row => ({ ...row, isDemo: Boolean(Number(row.isDemo)) })), departments };
+  return { subscriptions: rows.map(row => ({
+    ...row, historical: row.status === 'archived', isDemo: Boolean(Number(row.isDemo)),
+  })), departments };
 }
 
 function ensureConfigurable(subscription) {
@@ -96,6 +99,7 @@ function attributionRollups(lines) {
     ['departments', 'departmentId', 'departmentName'],
     ['divisions', 'divisionId', 'divisionName'],
     ['buhs', 'buhId', 'buhName'],
+    ['costCenters', 'costCenterId', 'costCenterName'],
   ];
   return Object.fromEntries(levels.map(([label, idKey, nameKey]) => {
     const groups = new Map();

@@ -6,12 +6,12 @@ const {
   calculatePeriodMetrics, calculatePurchaseAmounts, decimalText, readMoney, roundDivide, sumMoney,
 } = require('../finance/cost-calculation.service.js');
 const { readDepartments } = require('../finance/cost-allocation-preview.repository.js');
-const { calculateCostAllocationPreview } = require('../finance/cost-allocation-preview.service.js');
+const { calculateCostAllocationPreview, createSeatSnapshot } = require('../finance/cost-allocation-preview.service.js');
 const { dateColumn, subscriptionScope } = require('../finance/financial-read.service.js');
 const { readSubscriptionId } = require('../subscriptions/subscription-draft.validation.js');
 const { currentFinancialRecord } = require('../subscriptions/subscription-financial.repository.js');
 const { attributionRollups } = require('./cost-allocation.service.js');
-const { readRule } = require('./cost-allocation.validation.js');
+const { readMonthBody, readRule } = require('./cost-allocation.validation.js');
 
 const methods = Object.freeze(['dedicated', 'seat_based', 'equal', 'license_based', 'percentage', 'manual']);
 const notice = 'DEMO \u2014 Not Actual Company Expenditure';
@@ -44,7 +44,8 @@ function snapshotRows(db, sourceIds) {
     .select('s.id', 's.subscription_name as subscriptionName', 's.vendor_id as vendorId', 's.product_id as productId',
       'p.product_name as productName', 's.department_id as owningDepartmentId',
       'cc.id as costCenterId', 'cc.cost_center_name as costCenterName', 'cc.cost_center_code as costCenterCode',
-      'pool.id as poolId', 'pool.purchased_quantity as purchasedSeats', 'lt.code as licenseType', 'lt.status as licenseTypeStatus',
+      'pool.id as poolId', 'pool.purchased_quantity as purchasedSeats', 'lt.code as licenseType', 'lt.name as licenseTypeName',
+      'lt.status as licenseTypeStatus',
       'f.quantity as financialQuantity', 'f.currency', 'f.total_amount as totalAmount', 'f.monthly_equivalent as monthlyEquivalent',
       'f.unit_price as unitPrice', 'f.discount_amount as discountAmount', 'f.tax_amount as taxAmount', 'f.change_reason as reason');
 }
@@ -159,7 +160,7 @@ function catalogEntry(snapshot) {
 }
 
 function readScenario(snapshot, body) {
-  const fields = ['method', 'monthlyCost', 'targets', 'dedicatedDepartmentId'];
+  const fields = ['month', 'method', 'monthlyCost', 'targets', 'dedicatedDepartmentId'];
   if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).some(key => !fields.includes(key))) {
     throw invalid('Send only temporary demonstration calculation settings.');
   }
@@ -168,7 +169,7 @@ function readScenario(snapshot, body) {
   if (typeof monthlyCost !== 'string' || !/^\d{1,12}(?:\.\d{1,2})?$/u.test(monthlyCost)) {
     throw invalid('Enter a simulated monthly amount with up to two decimal places.');
   }
-  const month = snapshot.asOf.slice(0, 7);
+  const month = readMonthBody({ month: body.month === undefined ? snapshot.asOf.slice(0, 7) : body.month });
   const [year, monthNumber] = month.split('-').map(Number);
   const effectiveTo = new Date(Date.UTC(year, monthNumber, 0)).toISOString().slice(0, 10);
   const rule = readRule({ method, effectiveFrom: month + '-01', effectiveTo, targets });
@@ -238,7 +239,13 @@ function calculateDemoSnapshot(snapshot, body = {}) {
     monthlyEquivalent, totalAmount: monthlyEquivalent, pricingModel, billingCycle: 'monthly',
     purchasedQuantity: seats.purchased, allocatedQuantity: seats.allocated, availableQuantity: seats.available,
   });
-  return { ...preview, lines, financialPeriodIds: [], mode: 'demo_snapshot', isDemo: true, notice,
+  const { poolId, licenseTypeName } = snapshot;
+  const pools = poolId == null ? [] : [{ poolId, licenseType: licenseTypeName, purchased: seats.purchased,
+    status: 'active', capacitySource: 'saved_pool' }];
+  const seatSnapshot = pools.length ? createSeatSnapshot({
+    asOf, pools, dailyUsage: { byPool: new Map([[poolId, snapshot.usage]]) }, period, pricedPools: pools,
+  }) : null;
+  return { ...preview, lines, seatSnapshot, financialPeriodIds: [], mode: 'demo_snapshot', isDemo: true, notice,
     asOf, method, monthlyCost: monthlyEquivalent, currency, seats, metrics, rule: { method, targets: rule.targets,
       ...(dedicatedId != null && { dedicatedDepartmentId: dedicatedId, dedicatedDepartmentIsSaved: dedicatedId === owningDepartmentId }) },
     subscriptionName: snapshot.subscriptionName, rollups: attributionRollups(lines),

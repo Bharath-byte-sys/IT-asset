@@ -27,7 +27,7 @@ async function seedSchema(db) {
       'password_change_required BOOLEAN DEFAULT FALSE, temporary_password_expires_at TIMESTAMP NULL',
     buh_master: ', buh_code VARCHAR(60), head_employee_id INT UNSIGNED, status VARCHAR(8) DEFAULT \'Active\'',
     divisions: ', buh_id INT UNSIGNED, division_name VARCHAR(150)',
-    departments: ', division_id INT UNSIGNED, department_name VARCHAR(150)',
+    departments: ', division_id INT UNSIGNED, department_name VARCHAR(150), status VARCHAR(20) DEFAULT \'active\'',
     subscriptions: ', department_id INT UNSIGNED, division_id INT UNSIGNED, buh_id INT UNSIGNED, ' +
       'product_id INT UNSIGNED, vendor_id INT UNSIGNED, ' +
       'subscription_reference_id VARCHAR(100), subscription_name VARCHAR(255), status VARCHAR(30), pricing_model VARCHAR(30)',
@@ -39,14 +39,24 @@ async function seedSchema(db) {
   for (const [table, columns] of Object.entries(sourceColumns)) {
     await db.raw('CREATE TABLE ?? (id INT UNSIGNED PRIMARY KEY' + columns + ') ENGINE=InnoDB', [table]);
   }
-  await db.raw(`CREATE TABLE audit_logs (
-    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
-    actor_user_id INT UNSIGNED NULL, module VARCHAR(80) NOT NULL, action VARCHAR(80) NOT NULL,
-    record_id BIGINT UNSIGNED NULL, previous_values JSON NULL, new_values JSON NULL,
-    occurred_at DATETIME(3) NOT NULL, ip_address VARCHAR(45) NULL, remarks VARCHAR(255) NULL,
-    approval_history_id BIGINT UNSIGNED NULL
-  ) ENGINE=InnoDB`);
   for (const migration of [terms, periods, rules, ledger, costCenters, financeInputs, commercialTerms]) await migration.up(db);
+  const seatAndGovernanceMigrations = [
+    '20261123000008_create_subscription_invoices',
+    '20261123000009_create_subscription_renewals',
+    '20261125000002_create_license_types',
+    '20261125000003_create_subscription_license_pools',
+    '20261125000004_create_license_allocations',
+    '20261125000005_create_license_allocation_history',
+    '20261126000002_add_subscription_license_pool_status',
+    '20261126000003_add_license_allocation_lifecycle',
+    '20261126000004_extend_license_history_events',
+    '20261127010002_structure_license_allocation_history',
+    '20261127020001_create_employee_organization_history',
+    '20261127090001_expand_subscription_renewal_workflow',
+    '20261127110001_create_approval_workflow',
+    '20261127130001_extend_central_audit_log',
+  ];
+  for (const migration of seatAndGovernanceMigrations) await require('../database/migrations/' + migration + '.cjs').up(db);
   const dimensions = [1, 2, 3];
   await db('users').insert(dimensions.map(id => ({ id })));
   await db('buh_master').insert(dimensions.map(id => ({ id, buh_code: 'BUH ' + id })));
@@ -99,16 +109,21 @@ async function seedDemoFixture(db) {
     id: 101 + i, employee_code: 'FIX-SNAPSHOT-' + i, full_name: 'Snapshot Fixture ' + i,
     department_id: i < 10 ? 1 : 2,
   })));
-  const migrations = [
-    '20261123000008_create_subscription_invoices',
-    '20261125000002_create_license_types',
-    '20261125000003_create_subscription_license_pools',
-    '20261125000004_create_license_allocations',
-    '20261126000002_add_subscription_license_pool_status',
-    '20261126000003_add_license_allocation_lifecycle',
-    '20261127020001_create_employee_organization_history',
-  ];
-  for (const migration of migrations) await require('../database/migrations/' + migration + '.cjs').up(db);
+  await db.transaction(async fixture => {
+    const memberships = await fixture('employees as e')
+      .join('departments as d', 'd.id', 'e.department_id').join('divisions as v', 'v.id', 'd.division_id')
+      .join('buh_master as b', 'b.id', 'v.buh_id').whereBetween('e.id', [101, 118])
+      .select('e.id as employee_id', 'd.id as department_id', 'v.id as division_id', 'b.id as buh_id',
+        'd.department_name', 'v.division_name', 'b.buh_code as buh_label');
+    await fixture.raw('SET timestamp = ?', [Date.parse(yesterday + 'T13:00:00Z') / 1000]);
+    try {
+      await fixture('employee_organization_history').insert(memberships.map(membership => ({
+        ...membership, effective_from: yesterday, source: 'baseline',
+      })));
+    } finally {
+      await fixture.raw('SET timestamp = DEFAULT');
+    }
+  });
   await db('license_types').insert({ id: 1, code: 'DEMO-NAMED-SEAT', name: 'Microsoft 365 fixture', is_exclusive: true });
   await db('subscription_license_pools').insert({ id: 7, subscription_id: 48, license_type_id: 1, purchased_quantity: 30 });
   await db('license_allocations').insert(Array.from({ length: 18 }, (_, i) => ({
@@ -378,6 +393,12 @@ test('isolated MySQL preserves legacy allocations and enforces transactional ver
       assert.deepEqual(preview.lines.map(row => [row.departmentName, row.costCenterId, row.amount]), [
         ['Engineering', 1, '6250.00'], ['IT', null, '3750.00'],
       ]);
+      assert.deepEqual(preview.rollups.costCenters, [{ id: 1, name: 'Fixture', currency: 'INR', amount: '6250.00' }]);
+      assert.equal(preview.seatSnapshot.poolCount, 0);
+      assert.equal(preview.seatSnapshot.available, 0);
+      assert.deepEqual(preview.seatSnapshot.pools, []);
+      assert.equal((await unapproved.preview('3', { month, recognitionMethod: 'calendar_days' })).issues[0].code,
+        'SUBSCRIPTION_TERM_REQUIRED');
       await assert.rejects(unapproved.post('4', body, '1'), { code: 'ACCOUNTING_POLICY_APPROVAL_REQUIRED' });
       await assert.rejects(unapproved.close('4', body, '1'), { code: 'ACCOUNTING_POLICY_APPROVAL_REQUIRED' });
       assert.equal((await unapproved.ledger('4', body)).status, 'unposted');
@@ -416,6 +437,7 @@ test('isolated MySQL preserves legacy allocations and enforces transactional ver
       assert.equal(preview.postingStatus, 'demo_only');
       assert.deepEqual(preview.financialPeriodIds, []);
       assert.equal(preview.asOf, today);
+      assert.equal(preview.month, today.slice(0, 7));
       assert.equal(preview.method, 'seat_based');
       assert.deepEqual(preview.seats, { purchased: 30, allocated: 18, available: 12, pending: 0, unattributed: 0 });
       assert.equal(preview.metrics.monthlyCostPerSeat, '400.00');
@@ -425,6 +447,14 @@ test('isolated MySQL preserves legacy allocations and enforces transactional ver
         unusedAmount: '4800.00', pendingAmount: '0.00', unattributedAmount: '0.00', reconciled: true,
       };
       assert.deepEqual(preview.totals, [total]);
+      const selectedMonth = today.startsWith('2030-02') ? '2030-03' : '2030-02';
+      const adjustedMonth = await demo.preview('48', { month: selectedMonth });
+      assert.equal(adjustedMonth.month, selectedMonth);
+      assert.equal(adjustedMonth.asOf, today);
+      assert.deepEqual(adjustedMonth.totals, [total]);
+      assert.deepEqual(adjustedMonth.seats, preview.seats);
+      assert.deepEqual(adjustedMonth.financialPeriodIds, []);
+      assert.equal(adjustedMonth.posted, false);
       function assignedAmounts(result) {
         return result.lines.filter(row => row.bucket === 'allocated')
           .map(row => [row.departmentId, row.amount]).sort(([a], [b]) => a - b);
@@ -488,6 +518,185 @@ test('isolated MySQL preserves legacy allocations and enforces transactional ver
         .every(row => row.departmentId == null));
       assert.deepEqual(await allocationSnapshot(db), beforeWithGap);
     });
+
+    await t.test('recorded multi-pool seats reconcile independently of price, current occupancy and inactive pools', async () =>
+      db.transaction(async fixture => {
+        const setClock = date => fixture.raw('SET timestamp = ?', [Date.parse(date + 'T13:00:00Z') / 1000]);
+        try {
+          await setClock('2026-12-01');
+          await fixture('subscriptions').insert({
+            id: 401, product_id: 1, status: 'active', pricing_model: 'per_seat',
+            subscription_name: 'Two-pool recorded fixture', department_id: 1, cost_center_id: 1,
+          });
+          await fixture('subscription_terms').insert({ id: 401, subscription_id: 401, billing_cycle: 'monthly' });
+          const finance = { subscription_term_id: 401, currency: 'INR', pricing_model: 'per_seat' };
+          await fixture('subscription_financial_history').insert([
+            { ...finance, id: 401, quantity: 3, unit_price: '100.00', total_amount: '300.00', monthly_equivalent: '300.00',
+              effective_from: '2026-12-01', effective_to: '2026-12-31' },
+            { ...finance, id: 402, quantity: 7, unit_price: '100.00', total_amount: '700.00', monthly_equivalent: '700.00',
+              effective_from: '2027-01-01', effective_to: '2027-01-15' },
+            { ...finance, id: 403, quantity: 7, unit_price: '200.00', total_amount: '1400.00', monthly_equivalent: '1400.00',
+              effective_from: '2027-01-16' },
+          ]);
+          await fixture('license_types').insert([
+            { id: 401, name: 'Fixture named team', code: 'FIX-MULTI-NAMED', is_exclusive: false },
+            { id: 402, name: 'Fixture shared team', code: 'FIX-MULTI-SHARED', is_exclusive: false },
+            { id: 403, name: 'Fixture inactive seats', code: 'FIX-MULTI-INACTIVE', is_exclusive: false },
+          ]);
+          await fixture('subscription_license_pools').insert([
+            { id: 401, subscription_id: 401, license_type_id: 401, purchased_quantity: 3 },
+            { id: 402, subscription_id: 401, license_type_id: 402, purchased_quantity: 4 },
+            { id: 403, subscription_id: 401, license_type_id: 403, purchased_quantity: 5, status: 'inactive' },
+          ]);
+          await fixture('employees').insert(Array.from({ length: 7 }, (_, index) => ({
+            id: 401 + index, employee_code: 'FIX-MULTI-' + index,
+            full_name: 'Multi-pool employee ' + index, department_id: index < 2 || index === 4 ? 1 : 2,
+          })));
+          await fixture('employee_organization_history').insert(Array.from({ length: 7 }, (_, index) => {
+            const departmentId = index < 2 || index === 4 ? 1 : 2;
+            return {
+              employee_id: 401 + index, department_id: departmentId, division_id: departmentId, buh_id: departmentId,
+              department_name: departmentId === 1 ? 'Engineering' : 'IT',
+              division_name: 'Division ' + departmentId, buh_label: 'BUH ' + departmentId,
+              effective_from: '2026-12-01', source: 'baseline',
+            };
+          }));
+          const allocation = (poolId, employeeId, seatNumber, date, status = 'allocated') => ({
+            license_pool_id: poolId, subscription_id: 401, employee_id: employeeId, seat_number: seatNumber,
+            is_exclusive: false, allocated_by_user_id: 1, effective_date: date, status,
+          });
+          async function saveAllocations(allocations) {
+            for (const row of allocations) {
+              const [id] = await fixture('license_allocations').insert(row);
+              await fixture('license_allocation_history').insert({
+                license_allocation_id: id, actor_user_id: 1, new_status: row.status,
+                event_type: row.status === 'pending' ? 'reserved' : 'allocated',
+              });
+            }
+          }
+          await saveAllocations([
+            allocation(401, 401, 1, '2026-12-01'), allocation(401, 402, 2, '2026-12-01'),
+            allocation(402, 403, 1, '2026-12-01'), allocation(402, 404, 2, '2026-12-01'),
+          ]);
+          await assert.rejects(fixture('license_allocations').insert(allocation(403, 405, 1, '2026-12-01')),
+            /Allocation requires an active license pool/);
+
+          const recorded = createCostAllocationService({ database: () => fixture });
+          await recorded.addRule('401', { method: 'dedicated', targets: [],
+            effectiveFrom: '2026-12-01', effectiveTo: '2026-12-31' }, '1');
+          await recorded.addRule('401', { method: 'seat_based', targets: [],
+            effectiveFrom: '2027-01-01' }, '1');
+          const preview = month => recorded.preview('401', { month, recognitionMethod: 'calendar_days' });
+          function evidence(result) {
+            const row = result.seatSnapshot;
+            return [row.asOf, row.poolCount, row.purchased, row.allocated, row.pending, row.occupied, row.available];
+          }
+          const poolValues = row => [
+            row.poolId, row.licenseType, row.purchased, row.assigned, row.pending, row.occupied, row.available,
+          ];
+          await setClock('2026-12-31');
+          const before = await preview('2026-12');
+          assert.deepEqual(evidence(before), ['2026-12-31', 2, 7, 4, 0, 4, 3]);
+          assert.deepEqual(before.seatSnapshot.pools.map(poolValues), [
+            [401, 'Fixture named team', 3, 2, 0, 2, 1], [402, 'Fixture shared team', 4, 2, 0, 2, 2],
+          ]);
+          assert.deepEqual(before.totals, [{ currency: 'INR', recognizedAmount: '300.00', allocatedAmount: '300.00',
+            unusedAmount: '0.00', pendingAmount: '0.00', unattributedAmount: '0.00', reconciled: true }]);
+          for (const level of ['departments', 'divisions', 'buhs', 'costCenters']) {
+            assert.deepEqual(before.rollups[level].map(row => [row.id, row.amount]), [[1, '300.00']]);
+          }
+
+          await setClock('2027-01-01');
+          await saveAllocations([
+            allocation(401, 405, 3, '2027-02-01', 'pending'), allocation(402, 406, 3, '2027-02-01', 'pending'),
+          ]);
+          assert.deepEqual(evidence(await preview('2027-01')), ['2027-01-01', 2, 7, 4, 2, 6, 1]);
+          await saveAllocations([allocation(402, 407, 4, '2027-02-01', 'pending')]);
+          await setClock('2027-02-01');
+          const full = await preview('2027-01');
+          assert.deepEqual(evidence(full), ['2027-01-31', 2, 7, 4, 3, 7, 0]);
+          assert.deepEqual(full.seatSnapshot.pools.map(poolValues), [
+            [401, 'Fixture named team', 3, 2, 1, 3, 0], [402, 'Fixture shared team', 4, 2, 2, 4, 0],
+          ]);
+          assert.equal(full.seatSnapshot.utilizationPercentage, 57.14);
+          assert.deepEqual(full.seatSnapshot.pools.map(pool => [
+            pool.utilizationPercentage, pool.financial.pricedQuantity, pool.financial.monthlyCostPerSeat,
+            pool.financial.monthlyEquivalent,
+          ]), [[66.67, 3, '200.00', '600.00'], [50, 4, '200.00', '800.00']]);
+          assert.deepEqual(full.financialPeriodIds, [402, 403]);
+          assert.equal(full.totals[0].recognizedAmount, '1061.29');
+          assert.equal(full.totals[0].reconciled, true);
+          assert.equal(full.totals[0].unusedAmount, '0.00');
+          assert.equal(full.totals[0].unattributedAmount, '0.00');
+          assert.ok(Number(full.totals[0].pendingAmount) > 0);
+          assert.deepEqual(full.rollups.divisions.map(row => row.amount), full.rollups.departments.map(row => row.amount));
+          assert.deepEqual(full.rollups.buhs.map(row => row.amount), full.rollups.departments.map(row => row.amount));
+          assert.deepEqual(full.rollups.costCenters.map(row => row.amount), [full.rollups.departments[0].amount]);
+          assert.deepEqual(evidence(await preview('2026-12')), evidence(before));
+          assert.equal((await recorded.ledger('401', { month: '2027-01' })).status, 'unposted');
+        } finally {
+          await fixture.raw('SET timestamp = DEFAULT');
+        }
+      }));
+
+    await t.test('historical capacity requires dated pool evidence and ignores later pool creation', async () =>
+      db.transaction(async fixture => {
+        const setClock = date => fixture.raw('SET timestamp = ?', [Date.parse(date + 'T13:00:00Z') / 1000]);
+        try {
+          await setClock('2026-12-01');
+          await fixture('subscriptions').insert({
+            id: 410, product_id: 1, status: 'active', pricing_model: 'per_seat', department_id: 1,
+          });
+          await fixture('subscription_terms').insert({ id: 410, subscription_id: 410, billing_cycle: 'monthly' });
+          const finance = { subscription_term_id: 410, currency: 'INR', pricing_model: 'per_seat', unit_price: '100.00' };
+          await fixture('subscription_financial_history').insert([
+            { ...finance, id: 410, quantity: 3, total_amount: '300.00', monthly_equivalent: '300.00',
+              effective_from: '2026-12-01', effective_to: '2026-12-31' },
+            { ...finance, id: 411, quantity: 5, total_amount: '500.00', monthly_equivalent: '500.00',
+              effective_from: '2027-01-01' },
+          ]);
+          await fixture('subscription_license_pools').insert({
+            id: 410, subscription_id: 410, license_type_id: 401, purchased_quantity: 3,
+          });
+          const recorded = createCostAllocationService({ database: () => fixture });
+          await recorded.addRule('410', { method: 'dedicated', targets: [], effectiveFrom: '2026-12-01' }, '1');
+
+          await setClock('2027-01-01');
+          await fixture('subscription_license_pools').where({ id: 410 }).update({ purchased_quantity: 5 });
+          await fixture('subscription_license_pools').insert({
+            id: 411, subscription_id: 410, license_type_id: 402, purchased_quantity: 2,
+          });
+          const preview = month => recorded.preview('410', { month, recognitionMethod: 'calendar_days' });
+          const current = await preview('2027-01');
+          assert.equal(current.seatSnapshot.asOf, '2027-01-01');
+          assert.equal(current.seatSnapshot.purchased, 7);
+          assert.equal(current.seatSnapshot.available, 7);
+          const unknown = await preview('2026-12');
+          assert.deepEqual(unknown.seatSnapshot.pools.map(pool => pool.poolId), [410]);
+          assert.equal(unknown.seatSnapshot.purchased, null);
+          assert.equal(unknown.seatSnapshot.available, null);
+          assert.ok(unknown.seatSnapshot.message);
+          assert.equal(unknown.totals[0].recognizedAmount, '300.00');
+
+          const { writeAuditEvent } = require('../src/modules/audit/audit.service.js');
+          await writeAuditEvent(fixture, {
+            actorUserId: 1, module: 'licenses', action: 'seat_capacity_revised', recordId: 410,
+            previousValues: { poolId: 410, subscriptionId: 410, financialPeriodId: 410,
+              purchasedQuantity: 3, effectiveFrom: '2026-12-01' },
+            newValues: { poolId: 410, subscriptionId: 410, financialPeriodId: 411,
+              purchasedQuantity: 5, effectiveFrom: '2027-01-01' },
+          });
+          const historical = await preview('2026-12');
+          assert.deepEqual(historical.seatSnapshot.pools.map(pool => pool.poolId), [410]);
+          assert.equal(historical.seatSnapshot.asOf, '2026-12-31');
+          assert.equal(historical.seatSnapshot.purchased, 3);
+          assert.equal(historical.seatSnapshot.available, 3);
+          assert.equal(historical.totals[0].recognizedAmount, '300.00');
+          assert.equal(historical.totals[0].reconciled, true);
+        } finally {
+          await fixture.raw('SET timestamp = DEFAULT');
+        }
+      }));
 
     await t.test('license utilization reports shared assignments by effective organization and exports the same whole-pool rows', async () => {
       const { Workbook } = require('exceljs');
@@ -757,6 +966,36 @@ test('isolated MySQL preserves legacy allocations and enforces transactional ver
       assert.equal(older.rows[0].changeType, 'First recorded financial period');
       assert.equal(older.rows[0].previousPrice, null);
       assert.equal(older.rows[0].changedBy, null);
+    });
+
+    await t.test('recorded catalog includes genuine historical records and filters domains and archived demo purchases', async () => {
+      await db('product_categories').insert({ id: 33, category_name: 'Domain Registration' });
+      await db('products').insert({ id: 33, category_id: 33 });
+      await db('subscriptions').insert([
+        { id: 31, product_id: 1, status: 'archived', subscription_name: 'Historical paid subscription' },
+        { id: 32, product_id: 1, status: 'archived', subscription_name: 'Archived demo subscription' },
+        { id: 33, product_id: 33, status: 'active', subscription_name: 'Domain subscription' },
+      ]);
+      await db('subscription_terms').insert([
+        { id: 31, subscription_id: 31, billing_cycle: 'monthly', end_date: '2025-06-30' },
+        { id: 32, subscription_id: 32, billing_cycle: 'monthly' },
+      ]);
+      await db('subscription_financial_history').insert([
+        { subscription_term_id: 31, currency: 'INR', pricing_model: 'fixed', total_amount: '125.00',
+          monthly_equivalent: '125.00', effective_from: '2025-01-01' },
+        { subscription_term_id: 32, currency: 'INR', total_amount: '0.00', effective_from: '2025-01-01',
+          change_reason: 'DEMO / NOT REAL PROCUREMENT - historical fixture' },
+      ]);
+      const service = createCostAllocationService({ database: () => db });
+      const { subscriptions } = await service.catalog();
+      assert.equal(subscriptions.find(row => row.id === 31)?.historical, true);
+      assert.ok(subscriptions.every(row => row.id !== 32 && row.id !== 33));
+      const month = { month: '2025-04', recognitionMethod: 'calendar_days' };
+      const historical = await service.preview('31', month);
+      assert.equal(historical.totals[0].recognizedAmount, '125.00');
+      assert.equal(historical.issues[0].code, 'ALLOCATION_RULE_UNAVAILABLE');
+      await assert.rejects(service.preview('32', month), { code: 'SUBSCRIPTION_NOT_FOUND' });
+      await assert.rejects(service.preview('33', month), { code: 'SUBSCRIPTION_NOT_FOUND' });
     });
   } finally {
     try {

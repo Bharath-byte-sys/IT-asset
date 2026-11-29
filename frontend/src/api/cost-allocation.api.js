@@ -67,6 +67,7 @@ async function demoPreview(id, draft, signal) {
         signal, headers: { 'X-CSRF-Token': csrfToken },
     });
     if (data?.mode !== 'demo_snapshot' || String(data.subscriptionId) !== String(id) || !/^\d{4}-\d{2}-\d{2}$/u.test(data.asOf)
+        || (draft.month && data.month !== draft.month)
         || !data.metrics || !data.seats || ![data.lines, data.totals, data.issues].every(Array.isArray)) {
         throw new Error('The API did not return the requested demo preview.');
     }

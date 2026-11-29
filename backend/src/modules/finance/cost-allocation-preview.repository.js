@@ -3,16 +3,20 @@
 const { AuthError } = require('../auth/auth.service.js');
 const { calendarMonth, dayIndex } = require('./cost-calculation.service.js');
 const { calculateCostAllocationPreview } = require('./cost-allocation-preview.service.js');
-const { buildDailySeatUsage } = require('./cost-allocation-seat-history.js');
+const { buildDailySeatUsage, buildDatedPoolStates } = require('./cost-allocation-seat-history.js');
 const { dateColumn, demoCondition, periodRows, subscriptionScope } = require('./financial-read.service.js');
 
-const seatMethods = new Set(['seat_based', 'license_based']);
+const revisionActions = ['seat_capacity_revised', 'price_and_capacity_revised', 'price_revised', 'financial_terms_revised'];
+
+function isoDay(day) {
+  return new Date(day * 86400000).toISOString().slice(0, 10);
+}
 
 async function readSubscription(db, subscriptionId) {
   const subscription = await subscriptionScope(db).where('s.id', subscriptionId)
     .leftJoin('cost_centers as cc', join => join.on('cc.id', 's.cost_center_id').andOn('cc.department_id', 's.department_id'))
     .first('s.id', 's.department_id as owningDepartmentId', 'cc.id as costCenterId',
-      db.raw('?? AS isDemo', [demoCondition(db)]));
+      'cc.cost_center_name as costCenterName', 'cc.cost_center_code as costCenterCode', db.raw('?? AS isDemo', [demoCondition(db)]));
   if (!subscription) throw new AuthError(404, 'SUBSCRIPTION_NOT_FOUND', 'The subscription could not be found.');
   return { ...subscription, isDemo: Boolean(Number(subscription.isDemo)) };
 }
@@ -35,7 +39,7 @@ function loadAllocations(db, subscriptionId, firstDate, exclusiveEndDate) {
     .where('a.allocated_at', '<', exclusiveEndDate + ' 00:00:00.000')
     .where(group => group.whereNull('a.revoked_at').orWhere('a.revoked_at', '>=', firstDate + ' 00:00:00.000'))
     .where(group => group.whereNull('a.expiry_date').orWhere('a.expiry_date', '>=', firstDate))
-    .select('a.id', 'a.license_pool_id as poolId', 'a.seat_number as seatNumber', 'a.employee_id as employeeId',
+    .select('a.id', 'a.license_pool_id as poolId', 'a.seat_number as seatNumber', 'a.employee_id as employeeId', 'a.status as currentStatus',
       dateColumn(db, 'a.allocated_at', 'allocatedDate'), dateColumn(db, 'a.effective_date', 'effectiveDate'),
       dateColumn(db, 'a.expiry_date', 'expiryDate'), dateColumn(db, 'a.revoked_at', 'revokedDate'));
 }
@@ -61,36 +65,162 @@ function loadMemberships(db, ids, firstDate, lastDate) {
       dateColumn(db, 'h.effective_from', 'effectiveFrom'), dateColumn(db, 'h.effective_to', 'effectiveTo'));
 }
 
-async function loadUsage(db, subscriptionId, month, asOf) {
+function loadPools(db, subscriptionId) {
+  return db('subscription_license_pools as p').innerJoin('license_types as lt', 'lt.id', 'p.license_type_id')
+    .where('p.subscription_id', subscriptionId)
+    .select('p.id as poolId', 'p.license_type_id as licenseTypeId', 'p.purchased_quantity as purchased',
+      'p.status', 'lt.name as licenseType', dateColumn(db, 'p.created_at', 'createdDate'),
+      dateColumn(db, 'p.updated_at', 'updatedDate'))
+    .orderBy('p.id');
+}
+
+function auditValues(raw) {
+  return typeof raw === 'string' ? JSON.parse(raw) : raw;
+}
+
+function loadPoolAudits(db, subscriptionId, poolIds) {
+  return db('audit_logs as a').where(query => query
+    .where({ 'a.module': 'subscriptions', 'a.action': 'opening_purchase_activated', 'a.record_id': subscriptionId })
+    .orWhere(poolAudit => poolAudit.where('a.module', 'licenses').whereIn('a.record_id', poolIds)
+      .whereIn('a.action', revisionActions)))
+    .select('a.module', 'a.action', 'a.record_id as recordId', 'a.previous_values as previousValues',
+      'a.new_values as newValues', dateColumn(db, 'a.occurred_at', 'recordedDate'))
+    .orderBy('a.occurred_at', 'desc').orderBy('a.id', 'desc');
+}
+
+function loadRenewals(db, subscriptionId) {
+  return db('subscription_renewals as r').innerJoin('subscription_terms as origin', 'origin.id', 'r.subscription_term_id')
+    .where({ 'origin.subscription_id': subscriptionId, 'r.renewal_status': 'renewed' })
+    .whereNotNull('r.completed_at').whereNotNull('r.successor_term_id')
+    .select('r.subscription_term_id as priorTermId', 'r.successor_term_id as successorTermId',
+      dateColumn(db, 'r.completed_at', 'recordedDate'));
+}
+
+function addCapacityChange(mutationsByPool, poolId, before, after, recordedDate, source) {
+  if (!before?.effectiveTo || before.effectiveFrom > before.effectiveTo || before.effectiveTo >= after.effectiveFrom
+      || before.quantity == null || after.quantity == null || Number(before.quantity) === Number(after.quantity)) return;
+  const changes = mutationsByPool.get(poolId) ?? [];
+  changes.push({
+    before: Number(before.quantity), after: Number(after.quantity), effectiveFrom: after.effectiveFrom,
+    previousFrom: before.effectiveFrom, previousTo: before.effectiveTo, recordedDate, source,
+  });
+  mutationsByPool.set(poolId, changes);
+}
+
+async function loadPoolEvidence(db, subscriptionId, pools, periods) {
+  const poolIds = new Set(pools.map(pool => pool.poolId));
+  const periodById = new Map(periods.map(period => [period.id, period]));
+  const mutationsByPool = new Map();
+  const periodLinks = new Map();
+  if (!poolIds.size || !periods.length) return { mutationsByPool, periodLinks };
+  const [events, approvals, renewals] = await Promise.all([
+    loadPoolAudits(db, subscriptionId, [...poolIds]),
+    db('approval_requests').where({ subscription_id: subscriptionId, request_type: 'subscription', status: 'approved' })
+      .pluck('snapshot'),
+    loadRenewals(db, subscriptionId),
+  ]);
+
+  function link(period, poolId) {
+    if (!period || !poolIds.has(poolId)) return;
+    const links = periodLinks.get(period.id) ?? new Set();
+    links.add(poolId);
+    periodLinks.set(period.id, links);
+  }
+
+  for (const event of events) {
+    const next = auditValues(event.newValues);
+    const prior = auditValues(event.previousValues);
+    const poolId = Number(event.module === 'licenses' ? event.recordId : next?.licensePoolId);
+    const nextPeriod = periodById.get(Number(next?.financialPeriodId));
+    if (!nextPeriod || !poolIds.has(poolId) || nextPeriod.effectiveFrom !== next?.effectiveFrom ||
+        nextPeriod.quantity == null || Number(nextPeriod.quantity) !== Number(next?.purchasedQuantity)) continue;
+    link(nextPeriod, poolId);
+    const priorPeriod = periodById.get(Number(prior?.financialPeriodId));
+    if (priorPeriod && Number(prior.purchasedQuantity) === Number(priorPeriod.quantity)) {
+      link(priorPeriod, poolId);
+      addCapacityChange(mutationsByPool, poolId, priorPeriod, nextPeriod, event.recordedDate, 'capacity_revision');
+    }
+  }
+
+  for (const raw of approvals) {
+    const approval = auditValues(raw);
+    const matchingPeriods = periods.filter(period => period.effectiveFrom === approval?.effectiveFrom
+      && period.totalAmount === approval?.totalAmount && period.currency === approval?.currency
+      && Number(period.quantity) === Number(approval?.purchasedQuantity));
+    const pool = pools.find(row => row.licenseTypeId === Number(approval?.licenseTypeId));
+    if (matchingPeriods.length === 1 && pool) link(matchingPeriods[0], pool.poolId);
+  }
+
+  for (const renewal of renewals) {
+    // Renewal can change capacity only when there is a single active pool. Require
+    // a unique pool already on record at completion before reconstructing capacity.
+    const then = pools.filter(pool => pool.createdDate <= renewal.recordedDate);
+    if (then.length !== 1 || then[0].status !== 'active') continue;
+    const [pool] = then;
+    const next = periods.filter(period => period.termId === renewal.successorTermId).at(-1);
+    if (!next) continue;
+    const prior = periods.find(period => period.termId === renewal.priorTermId
+      && period.effectiveTo && period.effectiveTo < next.effectiveFrom);
+    link(next, pool.poolId);
+    link(prior, pool.poolId);
+    addCapacityChange(mutationsByPool, pool.poolId, prior, next, renewal.recordedDate, 'renewal');
+  }
+
+  for (const changes of mutationsByPool.values()) {
+    changes.sort((a, b) => b.recordedDate.localeCompare(a.recordedDate) || b.effectiveFrom.localeCompare(a.effectiveFrom));
+  }
+  return { mutationsByPool, periodLinks };
+}
+
+async function loadUsage(db, subscriptionId, month, asOf, periods, pools) {
   const window = calendarMonth(month);
-  const last = Math.min(window.last, dayIndex(asOf));
-  if (last < window.first) return null;
-  if (!await db('subscription_license_pools').where('subscription_id', subscriptionId).first('id')) return null;
-  const firstDate = month + '-01';
-  const monthEnd = new Date(last * 86400000).toISOString().slice(0, 10);
-  const exclusiveEndDate = new Date((last + 1) * 86400000).toISOString().slice(0, 10);
+  const asOfDay = dayIndex(asOf);
+  const last = Math.min(window.last, asOfDay);
+  const { mutationsByPool, periodLinks } = await loadPoolEvidence(db, subscriptionId, pools, periods);
+  const poolStatesByDay = buildDatedPoolStates({ first: window.first, last, pools, mutationsByPool });
+  const result = { hasLicensePools: pools.length > 0, poolStatesByDay, periodLinks };
+  if (!pools.length || last < window.first) return result;
+  const first = Math.max(window.first, Math.min(...pools.map(pool => dayIndex(pool.createdDate))));
+  // A later pool cannot establish that earlier capacity was unused.
+  if (last < first) return result;
+  const firstDate = isoDay(first);
+  const monthEnd = isoDay(last);
+  const exclusiveEndDate = isoDay(last + 1);
   const allocations = await loadAllocations(db, subscriptionId, firstDate, exclusiveEndDate);
   const [events, memberships] = await Promise.all([
     loadEvents(db, allocations.map(item => item.id)),
     loadMemberships(db, [...new Set(allocations.map(item => item.employeeId))], firstDate, monthEnd),
   ]);
-  return buildDailySeatUsage({ first: window.first, last, allocations, events, memberships });
+  return { ...result, usageByDay: buildDailySeatUsage({ first, last, allocations, events, memberships, asOfDay }) };
 }
 
 async function loadCostAllocationPreview(db, subscriptionId, month, rules) {
-  const [subscription, periods, current] = await Promise.all([
+  const [subscription, periods, pools, current] = await Promise.all([
     readSubscription(db, subscriptionId),
     periodRows(db, [subscriptionId]),
+    loadPools(db, subscriptionId),
     db.select(db.raw("DATE_FORMAT(UTC_DATE(), '%Y-%m-%d') AS asOf")).first(),
   ]);
   const { asOf } = current;
   const departmentIds = new Set(rules.flatMap(rule => (rule.targets ?? []).map(target => target.departmentId)));
   if (subscription.owningDepartmentId != null) departmentIds.add(subscription.owningDepartmentId);
-  const [organizations, usageByDay] = await Promise.all([
+  const [organizations, seatHistory] = await Promise.all([
     readDepartments(db, [...departmentIds]),
-    rules.some(rule => seatMethods.has(rule.method)) ? loadUsage(db, subscriptionId, month, asOf) : null,
+    loadUsage(db, subscriptionId, month, asOf, periods, pools),
   ]);
-  return calculateCostAllocationPreview({ subscription, month, periods, rules, organizations, usageByDay, asOf });
+  const preview = calculateCostAllocationPreview({ subscription, month, periods, rules, organizations, ...seatHistory, asOf });
+  const noFinancialPeriod = preview.issues.find(issue => issue.code === 'NO_FINANCIAL_PERIOD');
+  if (noFinancialPeriod) {
+    const lastDate = isoDay(calendarMonth(month).last);
+    const term = await db('subscription_terms').where('subscription_id', subscriptionId)
+      .where(query => query.whereNull('start_date').orWhere('start_date', '<=', lastDate))
+      .where(query => query.whereNull('end_date').orWhere('end_date', '>=', month + '-01')).first('id');
+    if (!term) {
+      noFinancialPeriod.code = 'SUBSCRIPTION_TERM_REQUIRED';
+      noFinancialPeriod.message = 'No saved subscription term covers this month.';
+    }
+  }
+  return preview;
 }
 
 module.exports = { loadCostAllocationPreview, readDepartments };

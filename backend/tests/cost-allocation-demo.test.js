@@ -23,6 +23,7 @@ const snapshot = {
 test('default shared snapshot repeats current evidence for a full hypothetical month on the November history baseline', () => {
   const result = calculateDemoSnapshot(snapshot);
   assert.equal(result.mode, 'demo_snapshot');
+  assert.equal(result.month, '2026-11');
   assert.match(result.notice, /Not Actual Company Expenditure/u);
   assert.equal(result.posted, false);
   assert.equal(result.postingStatus, 'demo_only');
@@ -40,8 +41,24 @@ test('default shared snapshot repeats current evidence for a full hypothetical m
     [8, '3200.00', 8, '26.6667', null, null],
     [null, '4800.00', 12, '40.0000', null, null],
   ]);
-  for (const group of Object.values(result.rollups)) {
+  assert.deepEqual(result.rollups.costCenters, []);
+  for (const level of ['departments', 'divisions', 'buhs']) {
+    const group = result.rollups[level];
     assert.deepEqual(group.map(entry => entry.amount), ['4000.00', '3200.00']);
+  }
+});
+
+test('a selected hypothetical month uses the same current seat snapshot and simulated price', () => {
+  const defaultPreview = calculateDemoSnapshot(snapshot);
+  const result = calculateDemoSnapshot(snapshot, { month: '2028-02' });
+  assert.equal(result.month, '2028-02');
+  assert.equal(result.asOf, defaultPreview.asOf);
+  assert.deepEqual(result.seats, defaultPreview.seats);
+  assert.deepEqual(result.totals, defaultPreview.totals);
+  assert.equal(result.posted, false);
+  assert.deepEqual(result.financialPeriodIds, []);
+  for (const month of ['2028-13', '2028-2', null]) {
+    assert.throws(() => calculateDemoSnapshot(snapshot, { month }), { code: 'INVALID_COST_ALLOCATION' });
   }
 });
 

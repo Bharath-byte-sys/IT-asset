@@ -41,7 +41,7 @@ function groupBy(rows, key) {
   return groups;
 }
 
-function buildDailySeatUsage({ first, last, allocations, events, memberships }) {
+function buildDailySeatUsage({ first, last, allocations, events, memberships, asOfDay }) {
   const eventsByAllocation = groupBy(events, 'allocationId');
   const historyByEmployee = groupBy(memberships.map(history => ({
     ...history,
@@ -60,36 +60,92 @@ function buildDailySeatUsage({ first, last, allocations, events, memberships }) 
       const seats = dailySeats.get(day);
       const key = [allocation.poolId, allocation.seatNumber].join(':');
       if (seats.has(key)) {
-        seats.set(key, { status: 'unknown' });
+        seats.set(key, { status: 'unknown', poolId: allocation.poolId });
         continue;
       }
       let status = timeline.initial;
       if (status === 'pending' && day >= timeline.activationDay) status = 'allocated';
+      if (day === asOfDay && occupancy.has(allocation.currentStatus)) status = allocation.currentStatus;
       if (status === 'allocated' && day < timeline.assignedFrom) status = 'unknown';
       const matches = status === 'allocated' ? employee.filter(period => period.from <= day && day < period.until) : [];
       const organization = matches.length === 1 ? matches[0] : null;
-      seats.set(key, { status, organization });
+      seats.set(key, { status, organization, poolId: allocation.poolId });
     }
   }
 
   const dailyUsage = new Map();
   for (const [day, seats] of dailySeats) {
-    const usage = { pending: 0, unknown: 0, allocated: [], ambiguous: false };
-    const assigned = new Map();
-    for (const { status, organization } of seats.values()) {
-      if (status === 'pending') usage.pending++;
-      else if (status !== 'allocated') usage.unknown++;
-      else {
-        const key = organization ? [organization.departmentId, organization.divisionId, organization.buhId].join(':') : '';
-        const row = assigned.get(key);
-        assigned.set(key, { organization, count: (row?.count ?? 0) + 1 });
-      }
-    }
-    usage.ambiguous = usage.unknown > 0;
-    usage.allocated = [...assigned.values()];
-    dailyUsage.set(day, usage);
+    const allSeats = [...seats.values()];
+    const byPool = new Map([...groupBy(allSeats, 'poolId')].map(([poolId, rows]) => [poolId, summarize(rows)]));
+    dailyUsage.set(day, { ...combineSeatUsage(byPool.values()), byPool });
   }
   return dailyUsage;
 }
 
-module.exports = { buildDailySeatUsage };
+function summarize(seats) {
+  const usage = { pending: 0, unknown: 0, allocated: [], ambiguous: false };
+  const assigned = new Map();
+  for (const { status, organization } of seats) {
+    if (status === 'pending') usage.pending++;
+    else if (status !== 'allocated') usage.unknown++;
+    else {
+      const key = organization ? [organization.departmentId, organization.divisionId, organization.buhId].join(':') : '';
+      const row = assigned.get(key);
+      assigned.set(key, { organization, count: (row?.count ?? 0) + 1 });
+    }
+  }
+  usage.ambiguous = usage.unknown > 0;
+  usage.allocated = [...assigned.values()];
+  return usage;
+}
+
+function combineSeatUsage(usages) {
+  const combined = { allocated: [], pending: 0, unknown: 0, ambiguous: false };
+  for (const usage of usages) {
+    if (!usage) continue;
+    combined.allocated.push(...usage.allocated);
+    combined.pending += usage.pending;
+    combined.unknown += usage.unknown;
+    combined.ambiguous ||= usage.ambiguous;
+  }
+  return combined;
+}
+
+function poolStateOn(pool, date, mutations) {
+  if (pool.updatedDate <= date) {
+    return { status: pool.status, purchased: Number(pool.purchased), capacitySource: 'saved_pool' };
+  }
+
+  // Rewind only dated, linked changes beginning at the pool's last saved update.
+  if (pool.status !== 'active' || mutations[0]?.recordedDate !== pool.updatedDate) {
+    return { status: 'unverified', purchased: null, capacitySource: null };
+  }
+  let expected = Number(pool.purchased);
+  for (const change of mutations) {
+    if (change.after !== expected) break;
+    if (date >= change.effectiveFrom) {
+      return { status: 'active', purchased: expected, capacitySource: change.source };
+    }
+    if (change.previousFrom <= date && date <= change.previousTo) {
+      return { status: 'active', purchased: change.before, capacitySource: change.source };
+    }
+    expected = change.before;
+  }
+  return { status: 'unverified', purchased: null, capacitySource: null };
+}
+
+function buildDatedPoolStates({ first, last, pools, mutationsByPool }) {
+  const byDay = new Map();
+  for (let day = first; day <= last; day++) {
+    const date = new Date(day * 86400000).toISOString().slice(0, 10);
+    const recorded = pools.filter(pool => pool.createdDate <= date);
+    if (pools.length && !recorded.length) continue;
+    const states = recorded.map(pool => ({ poolId: pool.poolId, licenseType: pool.licenseType,
+      ...poolStateOn(pool, date, mutationsByPool.get(pool.poolId) ?? []) }))
+      .filter(pool => pool.status !== 'inactive');
+    byDay.set(day, states);
+  }
+  return byDay;
+}
+
+module.exports = { buildDailySeatUsage, buildDatedPoolStates, combineSeatUsage };

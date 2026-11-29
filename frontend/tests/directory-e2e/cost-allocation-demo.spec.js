@@ -26,9 +26,19 @@ function fixtureResult(preset, draft) {
         costCenterId: 71, costCenterName: 'Fixture Cloud Services', costCenterCode: 'FIXTURE-CC-01',
         seatCount: method === 'seat_based' ? allocatedSeats : null, allocationPercentage: '60.0000',
     };
-    return { subscriptionId: id, month: '2026-11', asOf, mode: 'demo_snapshot', method, notice,
+    return { subscriptionId: id, month: draft.month, asOf, mode: 'demo_snapshot', method, notice,
         metrics: { monthlyCostPerSeat: method === 'seat_based' ? '400.00' : null, annualizedRecurringCost: '144000.00' },
         seats: { purchased: purchasedSeats, allocated: allocatedSeats, pending: 0, available: availableSeats, unattributed: 0 },
+        seatSnapshot: {
+            asOf, poolCount: 1, purchased: purchasedSeats, allocated: allocatedSeats, pending: 0,
+            occupied: allocatedSeats, available: availableSeats, unattributed: 0, unverified: 0,
+            utilizationPercentage: 100 * allocatedSeats / purchasedSeats,
+            pools: [{ poolId: 601, licenseType: 'Fixture Demo Named Seat', purchased: purchasedSeats, assigned: allocatedSeats,
+                pending: 0, occupied: allocatedSeats, available: availableSeats,
+                utilizationPercentage: 100 * allocatedSeats / purchasedSeats,
+                financial: { currency, pricedQuantity: purchasedSeats, monthlyEquivalent: draft.monthlyCost ?? preset.defaultMonthlyCost,
+                    monthlyCostPerSeat: method === 'seat_based' ? '400.00' : null } }],
+        },
         totals: [{ currency, recognizedAmount: draft.monthlyCost ?? preset.defaultMonthlyCost, allocatedAmount: '7200.00',
             unusedAmount: '4800.00', pendingAmount: '0.00', unattributedAmount: '0.00', reconciled: true }],
         lines: [allocated, { method, bucket: 'unused', currency, amount: '4800.00', seatCount: availableSeats,
@@ -80,6 +90,7 @@ async function demoFixture(page, { role = 'admin', enabled = true } = {}) {
             expect(method).toBe('POST');
             expect(request.headers()['x-csrf-token']).toBe('demo-csrf');
             const draft = request.postDataJSON();
+            expect(draft.month).toMatch(/^\d{4}-\d{2}$/u);
             state.draftRequests.push({ id: preset.id, draft });
             if (draft.method === 'percentage' && draft.targets[0].percentage === '55.00') {
                 return route.fulfill({ status: 400, json: { error: { code: 'INVALID_COST_ALLOCATION',
@@ -97,6 +108,14 @@ async function demoFixture(page, { role = 'admin', enabled = true } = {}) {
 const control = page => page.getByRole('button', { name: 'Demo Preview', exact: true });
 const simulated = page => page.getByRole('region', { name: 'Simulated allocation preview' });
 
+async function verifySimulatedMethod(page, method) {
+    const result = simulated(page);
+    const summary = result.getByText('Allocation breakdown', { exact: true });
+    const lines = result.getByRole('table', { name: 'Allocation breakdown' });
+    if (await summary.evaluate(element => !element.parentElement.open)) await summary.click();
+    await expect(lines.getByRole('row').filter({ hasText: 'Fixture Engineering' })).toContainText(method);
+}
+
 test('renders the six development presets and keeps Microsoft 365 simulation separate from the ledger', async ({ page }) => {
     await page.setViewportSize({ width: 430, height: 850 });
     await page.emulateMedia({ colorScheme: 'light' });
@@ -106,21 +125,29 @@ test('renders the six development presets and keeps Microsoft 365 simulation sep
     await control(page).click();
     await expect(page.getByText(notice, { exact: true })).toBeVisible();
     const selector = page.getByRole('combobox', { name: 'Demo subscription', exact: true });
-    await expect(selector.getByRole('option')).toHaveText([
+    await selector.click();
+    await expect(page.getByRole('listbox').getByRole('option')).toHaveText([
         'Microsoft 365 (#48)', 'Slack (#41)', 'Cursor (#49)', 'Claude Code (#40)', 'DocuSign (#44)', 'Keka (#46)',
     ]);
-    await selector.selectOption('48');
-    await page.getByRole('button', { name: 'Preview demo scenario' }).click();
+    await page.getByRole('option', { name: 'Microsoft 365 (#48)', exact: true }).click();
+    await page.getByRole('button', { name: /^Preview Calculation$/i }).click();
     const result = simulated(page);
     const totals = result.getByRole('region', { name: 'INR totals' });
     for (const [label, value] of [
-        ['Monthly Subscription Cost', 'INR 12,000.00'], ['Allocated Cost', 'INR 7,200.00'], ['Unused License Cost', 'INR 4,800.00'],
+        ['Simulated Monthly Cost', 'INR 12,000.00'], ['Allocated Cost', 'INR 7,200.00'], ['Unused License Cost', 'INR 4,800.00'],
         ['Pending Reservation Cost', 'INR 0.00'], ['Unattributed Cost', 'INR 0.00'], ['Reconciliation Status', 'Reconciled'],
-    ]) await expect(totals.getByText(label, { exact: true }).locator('xpath=../following-sibling::dd')).toHaveText(value);
+    ]) await expect(totals.getByText(label, { exact: true }).locator('xpath=ancestor-or-self::dt/following-sibling::dd')).toHaveText(value);
     for (const [label, value] of [
-        ['Purchased seats', '30'], ['Allocated seats', '18'], ['Available seats', '12'],
+        ['Purchased Seats', '30'], ['Assigned Seats', '18'],
+        ['Pending Reservations', '0'], ['Occupied Seats', '18'], ['Available Seats', '12'],
+    ]) await expect(result.getByText(label, { exact: true }).locator('xpath=ancestor-or-self::dt/following-sibling::dd')).toHaveText(value);
+    await result.getByText('Allocation breakdown', { exact: true }).click();
+    for (const [label, value] of [
         ['Monthly cost per purchased seat', 'INR 400.00'], ['Annualized recurring cost', 'INR 1,44,000.00'],
     ]) await expect(result.getByText(label, { exact: true }).locator('xpath=following-sibling::dd')).toHaveText(value);
+    const pools = result.getByRole('table', { name: 'License Pool Breakdown' });
+    await expect(pools.getByRole('row', { name: /Fixture Demo Named Seat/ })).toContainText('INR 12,000.00');
+    await expect(pools.getByRole('row', { name: /^Total\b/ }).getByRole('cell', { name: '12', exact: true })).toBeVisible();
     const lines = result.getByRole('table', { name: 'Allocation breakdown' });
     await expect(lines.getByRole('row').filter({ hasText: 'Fixture Engineering' }).getByRole('cell')).toHaveText([
         'Fixture Business Services', 'Fixture Technology', 'Fixture Engineering', 'Fixture Cloud Services / FIXTURE-CC-01',
@@ -128,15 +155,15 @@ test('renders the six development presets and keeps Microsoft 365 simulation sep
     ]);
     await expect(lines.getByRole('row').filter({ hasText: 'Unallocated' })).not.toContainText('FIXTURE-CC-01');
     for (const label of ['Department', 'Division', 'BUH']) {
-        const name = label + ' cost distribution';
-        await result.getByText(name, { exact: true }).click();
-        await expect(result.getByRole('table', { name }).getByText('INR 7,200.00')).toBeVisible();
+        const chart = result.getByRole('region', { name: label + ' Expenditure' });
+        await expect(chart.getByText('INR 7,200.00', { exact: true })).toBeVisible();
     }
-    const ledger = page.getByRole('region', { name: 'Actual monthly ledger' });
+    const ledger = page.getByRole('region', { name: 'Official Ledger' });
     await expect(ledger.getByText('Unposted')).toBeVisible();
-    await expect(ledger.getByText('No approved expenditure has been posted for 2026-11.')).toBeVisible();
+    await expect(ledger.getByText(/Accounting approval pending/i)).toBeVisible();
+    await expect(ledger.getByText(/No ledger entries have been posted for 2026-11/i)).toBeVisible();
     await expect(ledger.getByText('INR 7,200.00')).toHaveCount(0);
-    expect(state.draftRequests).toEqual([{ id: 48, draft: {} }]);
+    expect(state.draftRequests).toEqual([{ id: 48, draft: { month: '2026-11' } }]);
     expect(state.ledger).toEqual([{ id: 48, month: '2026-11' }]);
     expect(state.requests.filter(request => request.method === 'POST')).toEqual([
         { method: 'POST', path: '/cost-allocation/subscriptions/48/demo-preview' },
@@ -147,6 +174,13 @@ test('renders the six development presets and keeps Microsoft 365 simulation sep
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
     await expect(totals.getByText('INR 7,200.00', { exact: true })).toBeVisible();
     await expect(page.getByText(notice, { exact: true })).toBeVisible();
+    await selector.fill('slack');
+    await page.getByRole('option', { name: 'Slack (#41)', exact: true }).click();
+    await expect(result).toHaveCount(0);
+    await page.getByRole('button', { name: 'Recorded Data', exact: true }).click();
+    await control(page).click();
+    await expect(selector).toHaveValue('Slack (#41)');
+    await expect(result).toHaveCount(0);
 });
 
 test('admin uses the existing rule dialog for temporary overrides and sees backend validation', async ({ page }) => {
@@ -168,9 +202,9 @@ test('admin uses the existing rule dialog for temporary overrides and sees backe
     await dialog.getByRole('button', { name: 'Apply and preview' }).click();
     await expect(dialog).toHaveCount(0);
     await expect(open).toBeFocused();
-    await expect(simulated(page).getByText(/Fixed shared percentage.*hypothetical full month/)).toBeVisible();
+    await verifySimulatedMethod(page, 'Fixed shared percentage');
     expect(state.draftRequests.at(-1)).toEqual({ id: 48, draft: {
-        method: 'percentage', monthlyCost: '12000.00', targets: [{ departmentId: 11, percentage: '100.00' }],
+        month: '2026-11', method: 'percentage', monthlyCost: '12000.00', targets: [{ departmentId: 11, percentage: '100.00' }],
     } });
     await page.getByRole('button', { name: 'Restore preset' }).click();
     await expect(simulated(page)).toHaveCount(0);
@@ -178,9 +212,9 @@ test('admin uses the existing rule dialog for temporary overrides and sees backe
     await method.selectOption('dedicated');
     await dialog.getByRole('combobox', { name: 'Demo owning department' }).selectOption('11');
     await dialog.getByRole('button', { name: 'Apply and preview' }).click();
-    await expect(simulated(page).getByText(/Dedicated subscription.*hypothetical full month/)).toBeVisible();
+    await verifySimulatedMethod(page, 'Dedicated subscription');
     expect(state.draftRequests.at(-1)).toEqual({ id: 48, draft: {
-        method: 'dedicated', monthlyCost: '12000.00', targets: [], dedicatedDepartmentId: 11,
+        month: '2026-11', method: 'dedicated', monthlyCost: '12000.00', targets: [], dedicatedDepartmentId: 11,
     } });
     for (const [mode, display] of [['equal', 'Fixed shared equal'], ['license_based', 'Fixed shared license-based'], ['manual', 'Fixed shared manual']]) {
         await open.click();
@@ -193,22 +227,49 @@ test('admin uses the existing rule dialog for temporary overrides and sees backe
         }
         await dialog.getByRole('button', { name: 'Apply and preview' }).click();
         await expect(dialog).toHaveCount(0);
-        await expect(simulated(page).getByText(display + ' \u00b7 Current seat snapshot applied to a hypothetical full month.')).toBeVisible();
+        await verifySimulatedMethod(page, display);
         expect(state.draftRequests.at(-1)).toEqual({ id: 48, draft: {
-            method: mode, monthlyCost: '12000.00', targets: [target],
+            month: '2026-11', method: mode, monthlyCost: '12000.00', targets: [target],
         } });
     }
     expect(state.unexpected).toEqual([]);
 });
 
 test('Manager previews server defaults and cannot edit temporary rules', async ({ page }) => {
+    if (process.env.COST_ALLOCATION_CAPTURE === '1') {
+        await page.emulateMedia({ colorScheme: 'dark' });
+        await page.setViewportSize({ width: 1920, height: 1080 });
+        test.info().annotations.push({ type: 'data source', description: 'Isolated browser fixture; API responses are intercepted' });
+    }
     const state = await demoFixture(page, { role: 'it_manager' });
     await control(page).click();
-    await page.getByRole('button', { name: 'Preview demo scenario' }).click();
+    await page.getByRole('button', { name: /^Preview Calculation$/i }).click();
     await expect(simulated(page)).toBeVisible();
     await expect(page.getByRole('button', { name: 'Configure demo rule' })).toHaveCount(0);
+    if (process.env.COST_ALLOCATION_CAPTURE === '1') {
+        await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+        await expect(simulated(page).getByRole('table', { name: 'License Pool Breakdown' })).toBeVisible();
+        await expect(page.getByRole('region', { name: 'Official Ledger' }).getByText(/Accounting approval pending/i)).toBeVisible();
+        await page.mouse.move(0, 0);
+        await page.screenshot({ path: test.info().outputPath('demo-preview.png'), fullPage: true, animations: 'disabled' });
+    }
     await expect(page.getByRole('button', { name: /Post allocation|Close month/ })).toHaveCount(0);
-    expect(state.draftRequests).toEqual([{ id: 48, draft: {} }]);
+    expect(state.draftRequests).toEqual([{ id: 48, draft: { month: '2026-11' } }]);
+    expect(state.unexpected).toEqual([]);
+});
+
+test('Demo Preview sends the selected month while keeping the source snapshot date', async ({ page }) => {
+    const state = await demoFixture(page);
+    await control(page).click();
+    const month = page.getByLabel('Allocation month');
+    await expect(month).toHaveValue('2026-11');
+    await month.fill('2026-10');
+    await page.getByRole('button', { name: /^Preview Calculation$/i }).click();
+    await expect(simulated(page).getByRole('table', { name: 'License Pool Breakdown' })).toBeVisible();
+    await expect(simulated(page).getByText(/2026-11-27/).first()).toBeVisible();
+    await expect(page.getByRole('region', { name: 'Official Ledger' }).getByText(/2026-10/)).toBeVisible();
+    expect(state.draftRequests).toEqual([{ id: 48, draft: { month: '2026-10' } }]);
+    expect(state.ledger).toContainEqual({ id: 48, month: '2026-10' });
     expect(state.unexpected).toEqual([]);
 });
 

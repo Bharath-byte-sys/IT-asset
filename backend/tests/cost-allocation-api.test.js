@@ -144,11 +144,16 @@ test('cost allocation permissions and CSRF separate reading, configuration, and 
   assert.equal((await request(demoPreview, 0, { body: [] })).status, 400);
   assert.equal((await request(demoPreview, 2, { body: {} })).status, 200);
   assert.equal((await request(demoPreview, 1, { body: {} })).status, 200);
+  const monthOnly = { month: '2027-01' };
+  assert.equal((await request(demoPreview, 2, { body: monthOnly })).status, 200);
   const override = { monthlyCost: '12000.00', method: 'seat_based', targets: [] };
+  assert.equal((await request(demoPreview, 2, { body: { ...monthOnly, ...override } })).status, 403);
   assert.equal((await request(demoPreview, 2, { body: override })).status, 403);
   assert.equal((await request(demoPreview, 1, { body: override })).status, 403);
   assert.equal((await request(demoPreview, 0, { body: override })).status, 200);
-  assert.deepEqual(demoCalls, [['catalog'], ['preview', '48', {}], ['preview', '48', {}], ['preview', '48', override]]);
+  assert.deepEqual(demoCalls, [
+    ['catalog'], ['preview', '48', {}], ['preview', '48', {}], ['preview', '48', monthOnly], ['preview', '48', override],
+  ]);
 });
 
 test('rule validation rejects duplicate departments, inexact percentage shares, and invalid manual periods', () => {

@@ -3,7 +3,8 @@ import { ChevronDown, ChevronRight, LogOut, Menu } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { InternalThemeToggle } from "../theme/InternalThemeToggle.jsx";
 import { NotificationBell } from '../notifications/NotificationBell.jsx';
-export function AdminHeader({ account, home, roleLabel, workspaceLabel, title, group, drawerId, drawerOpen, drawerTrigger, onOpenNavigation, signOut, signingOut, logoutError, }) {
+export function AdminHeader({ account, home, roleLabel, workspaceLabel, title, group, showCurrentBreadcrumb,
+    drawerId, drawerOpen, drawerTrigger, onOpenNavigation, signOut, signingOut, logoutError }) {
     const details = useRef(null);
     const summary = useRef(null);
     const accountDescriptionId = useId();
@@ -30,7 +31,9 @@ export function AdminHeader({ account, home, roleLabel, workspaceLabel, title, g
                 <ol>
                   <li><Link to={home}>Dashboard</Link></li>
                   <li><ChevronRight size={13} aria-hidden="true"/><span>{group}</span></li>
-                  <li className="admin-sr-only" aria-current="page">{title}</li>
+                  <li className={showCurrentBreadcrumb ? undefined : 'admin-sr-only'} aria-current="page">
+                    {showCurrentBreadcrumb && <ChevronRight size={13} aria-hidden="true"/>}{title}
+                  </li>
                 </ol>
               </nav>)}
             {title ? <h1 className="admin-heading-title">{title}</h1>

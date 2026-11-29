@@ -70,7 +70,7 @@ function createCostAllocationRoutes(auth, loadPermissions, service = createCostA
   router.route('/subscriptions/:id/demo-preview').options(writeOrigin)
     .post(writeOrigin, requireDemo, ...read, csrf, async (request, response) => {
       const body = requireDemoBody(request.body);
-      if (Object.keys(body).length && !await configurationAllowed(user(response))) {
+      if (Object.keys(body).some(key => key !== 'month') && !await configurationAllowed(user(response))) {
         throw new AuthError(403, 'FORBIDDEN', 'Only an authorized IT Admin can change temporary demo inputs.');
       }
       response.json(await demo.preview(request.params.id, body));

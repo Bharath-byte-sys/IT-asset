@@ -1,8 +1,10 @@
 'use strict';
 
 const {
-  calendarMonth, calendarRecognitionSegments, calculateRecognitionPreview, dayIndex, decimalText, readMoney,
+  calendarMonth, calendarRecognitionSegments, calculatePeriodMetrics, calculateRecognitionPreview, dayIndex, decimalText, readMoney,
 } = require('./cost-calculation.service.js');
+const { combineSeatUsage } = require('./cost-allocation-seat-history.js');
+const { calculateLicenseSeatMetrics } = require('../licenses/license-operational-metrics.js');
 
 const organizationHistoryStart = dayIndex('2026-11-27');
 const fixedMethods = new Set(['equal', 'license_based', 'percentage', 'manual']);
@@ -47,7 +49,7 @@ function ruleSlices(segment, rules, issue) {
   return result;
 }
 
-function usageWeights(slice, readUsage, restrictDepartments, issue) {
+function usageWeights(slice, readUsage, restrictDepartments, issue, hasLicensePools) {
   const perSeat = slice.rule.method === 'seat_based';
   const quantity = Number(slice.period.quantity);
   if (perSeat && (!Number.isSafeInteger(quantity) || quantity <= 0)) {
@@ -65,9 +67,12 @@ function usageWeights(slice, readUsage, restrictDepartments, issue) {
   let observedDays = 0;
   let observedWeight = 0;
   for (let day = slice.from; day <= slice.to; day++) {
-    const { usage, attributionDay } = readUsage(day);
+    const { usage, attributionDay, scopeUnavailable } = readUsage(day, slice.period, perSeat);
     if (!usage) {
-      issue('SEAT_HISTORY_UNAVAILABLE', 'Verified usage is unavailable for one or more seat-based service days.');
+      if (scopeUnavailable) issue('PRICED_POOL_SCOPE_UNVERIFIED',
+        'The priced quantity could not be matched to the applicable recorded license pools on one or more days.');
+      else if (hasLicensePools === false) issue('LICENSE_POOL_REQUIRED', 'No saved license pool exists for this subscription.');
+      else issue('SEAT_HISTORY_UNAVAILABLE', 'Verified usage is unavailable for one or more seat-based service days.');
       if (perSeat) add('unattributed', quantity);
       else missingDays++;
       continue;
@@ -173,8 +178,93 @@ function compatible(rule, period) {
   return fixedMethods.has(rule.method) && period.pricingModel === 'fixed';
 }
 
+function metricsForPool(purchased, usage, verified) {
+  const assigned = verified && usage && !usage.unknown ? usage.allocated.reduce((count, group) => count + group.count, 0) : null;
+  const pending = assigned == null ? null : usage.pending;
+  const occupied = assigned == null ? null : assigned + pending;
+  const validCapacity = purchased != null && occupied != null && occupied <= purchased;
+  const utilization = validCapacity ? calculateLicenseSeatMetrics(purchased, assigned).utilizationPercentage : null;
+  return {
+    purchased, assigned, pending, occupied, available: validCapacity ? purchased - occupied : null,
+    utilizationPercentage: utilization,
+  };
+}
+
+function pricedPoolScope(period, activePools, periodLinks) {
+  if (!period || period.quantity == null) return null;
+  const linked = periodLinks?.get(period.id);
+  if (linked?.size) {
+    if (linked.size !== 1) return null;
+    const match = activePools.find(pool => linked.has(pool.poolId));
+    return match?.purchased === Number(period.quantity) && match.status === 'active' ? [match] : null;
+  }
+  if (!activePools.length || activePools.some(pool => pool.status !== 'active' || pool.purchased == null)) return null;
+  return activePools.reduce((sum, pool) => sum + pool.purchased, 0) === Number(period.quantity) ? activePools : null;
+}
+
+function financialInfo(period) {
+  const { monthlyCostPerSeat } = calculatePeriodMetrics({ ...period, purchasedQuantity: period.quantity });
+  return { periodId: period.id, currency: period.currency, pricedQuantity: period.quantity,
+    monthlyCostPerSeat, monthlyEquivalent: period.monthlyEquivalent, pricingModel: period.pricingModel,
+    effectiveFrom: period.effectiveFrom, effectiveTo: period.effectiveTo };
+}
+
+function poolFinancialDetails(period, pricedPools) {
+  if (!period || !pricedPools.length) return new Map();
+  const details = financialInfo(period);
+  if (pricedPools.length === 1) return new Map([[pricedPools[0].poolId, details]]);
+  if (period.pricingModel !== 'per_seat' || period.monthlyEquivalent == null) return new Map();
+
+  // Only a verified common per-seat price can be apportioned across multiple pools.
+  const amounts = splitCents(readMoney(period.monthlyEquivalent), pricedPools.map(pool => BigInt(pool.purchased)));
+  return new Map(pricedPools.map((pool, index) => [pool.poolId, {
+    ...details, pricedQuantity: pool.purchased, monthlyEquivalent: decimalText(amounts[index]),
+  }]));
+}
+
+function createSeatSnapshot({ asOf, pools, dailyUsage, period, pricedPools = [], historyAvailable = true }) {
+  const emptyUsage = combineSeatUsage([]);
+  const financialByPool = poolFinancialDetails(period, pricedPools);
+  const rows = pools.map(({ poolId, licenseType, purchased, status, capacitySource }) => {
+    const usage = dailyUsage ? dailyUsage.byPool.get(poolId) ?? emptyUsage : null;
+    return {
+      poolId, licenseType, status, capacitySource,
+      ...metricsForPool(purchased, usage, status === 'active'),
+      financial: financialByPool.get(poolId) ?? null,
+    };
+  });
+  const knownPools = asOf != null && historyAvailable && rows.every(pool => pool.status === 'active');
+  const purchased = knownPools && rows.every(pool => pool.purchased != null)
+    ? rows.reduce((sum, row) => sum + row.purchased, 0) : null;
+  const usage = knownPools && (dailyUsage || rows.length === 0)
+    ? combineSeatUsage(rows.map(row => dailyUsage?.byPool.get(row.poolId))) : null;
+  const totals = metricsForPool(purchased, usage, knownPools);
+  // A cohort total is only complete when each row is independently reconcilable.
+  if (rows.some(row => row.available == null)) {
+    totals.available = null;
+    totals.utilizationPercentage = null;
+  }
+  const datedAttributionAvailable = asOf != null && dayIndex(asOf) >= organizationHistoryStart;
+  const unattributed = usage?.allocated.reduce((sum, row) =>
+    sum + (!datedAttributionAvailable || !row.organization?.departmentId ? row.count : 0), 0) ?? null;
+  let message = null;
+  if (!asOf) message = 'The selected month does not yet have a recorded UTC seat date.';
+  else if (!historyAvailable) message = 'A later pool cannot establish capacity for this historical date.';
+  else if (!rows.length) message = 'No active license pools are recorded for this date.';
+  else if (!knownPools || purchased == null) message = 'Historical pool capacity or status is incomplete for this date. Unverified totals are unavailable.';
+  else if (totals.available == null) message = 'Recorded assignment history is incomplete or does not reconcile with pool capacity for this date.';
+  return {
+    asOf, poolCount: knownPools ? rows.length : null,
+    purchased: totals.purchased, allocated: totals.assigned, pending: totals.pending, occupied: totals.occupied,
+    available: totals.available, utilizationPercentage: totals.utilizationPercentage, unattributed, unverified: usage?.unknown ?? null,
+    currency: period?.currency ?? null, monthlyCostPerSeat: period ? financialInfo(period).monthlyCostPerSeat : null,
+    pools: rows, message,
+  };
+}
+
 function calculateCostAllocationPreview({
-  subscription, month, periods, rules, organizations = new Map(), usageByDay, snapshotUsage, asOf,
+  subscription, month, periods, rules, organizations = new Map(), usageByDay, snapshotUsage, hasLicensePools, asOf,
+  poolStatesByDay, periodLinks,
 }) {
   const source = periods.map(period => ({
     ...period, currency: period.currency.trim().toUpperCase(),
@@ -184,17 +274,34 @@ function calculateCostAllocationPreview({
   const window = calendarMonth(month);
   const issues = new Map();
   const issue = (code, message) => issues.set(code, { code, message });
-  const result = { month, subscriptionId: subscription.id, lines: [], totals: [], issues: [], financialPeriodIds: [] };
+  const result = { month, subscriptionId: subscription.id, lines: [], totals: [], issues: [], financialPeriodIds: [],
+    ...(!snapshotUsage && { seatSnapshot: null }) };
+  const asOfDay = dayIndex(asOf);
+  const snapshotDay = Math.min(window.last, asOfDay);
+  const snapshotDate = snapshotDay < window.first ? null : new Date(snapshotDay * 86400000).toISOString().slice(0, 10);
+  const snapshotPools = poolStatesByDay?.get(snapshotDay) ?? [];
+  function setSnapshot(period) {
+    if (!snapshotUsage && poolStatesByDay) {
+      const scope = pricedPoolScope(period, snapshotPools, periodLinks);
+      result.seatSnapshot = createSeatSnapshot({
+        asOf: snapshotDate, pools: snapshotPools, dailyUsage: usageByDay?.get(snapshotDay), period,
+        historyAvailable: poolStatesByDay.has(snapshotDay),
+        pricedPools: scope ?? [],
+      });
+    }
+  }
   let segments;
   try {
     segments = calendarRecognitionSegments(source, window);
   } catch (error) {
     if (error.message !== 'Overlapping financial periods require reconciliation.') throw error;
+    setSnapshot(null);
     return { ...result, issues: [{ code: 'OVERLAPPING_FINANCIAL_PERIODS', message: error.message }] };
   }
   const recognition = calculateRecognitionPreview(source, { month, method: 'calendar_days' });
   if (recognition.unrecognizedPeriodCount) {
-    issue('UNRECOGNIZED_FINANCIAL_PERIOD', 'An overlapping financial period has no supported recurring monthly amount.');
+    issue('UNRECOGNIZED_FINANCIAL_PERIOD',
+      'A financial period covering this month is a one-time purchase or has no usable recurring monthly amount.');
   }
   if (!segments.length) issue('NO_FINANCIAL_PERIOD', 'No recorded financial period covers this month.');
   if (subscription.isDemo) issue('DEMO_SUBSCRIPTION', 'This subscription is designated as a demonstration purchase.');
@@ -202,10 +309,20 @@ function calculateCostAllocationPreview({
     ...rule, targets: rule.targets ?? [],
     from: dayIndex(rule.effectiveFrom), to: rule.effectiveTo == null ? Infinity : dayIndex(rule.effectiveTo),
   }));
-  const asOfDay = dayIndex(asOf);
-  const readUsage = snapshotUsage
-    ? () => ({ usage: snapshotUsage, attributionDay: asOfDay })
-    : day => ({ usage: day <= asOfDay ? usageByDay?.get(day) : null, attributionDay: day });
+  setSnapshot(segments.find(segment => segment.from <= snapshotDay && segment.to >= snapshotDay)?.period);
+  function readUsage(day, period, perSeat) {
+    if (snapshotUsage) return { usage: snapshotUsage, attributionDay: asOfDay };
+    const usage = day <= asOfDay ? usageByDay?.get(day) : null;
+    if (!usage || !poolStatesByDay) return { usage, attributionDay: day };
+
+    const pools = poolStatesByDay.get(day) ?? [];
+    if (!pools.length) return { usage: null, attributionDay: day };
+    const scope = perSeat ? pricedPoolScope(period, pools, periodLinks) : pools;
+    if (!scope) return { usage: null, attributionDay: day, scopeUnavailable: true };
+    if (scope.some(pool => pool.status !== 'active')) return { usage: null, attributionDay: day };
+    const selected = combineSeatUsage(scope.map(pool => usage.byPool.get(pool.poolId)));
+    return { usage: selected, attributionDay: day };
+  }
   const aggregates = new Map();
   function append(slice, bucket, amount, org) {
     if (amount === 0n) return;
@@ -214,12 +331,16 @@ function calculateCostAllocationPreview({
     const key = [period.id, method, bucket, org && organizationKey(org)].join('|');
     const previous = aggregates.get(key);
     const organization = org ?? {};
+    const costCenterId = organization.departmentId === subscription.owningDepartmentId ? subscription.costCenterId ?? null : null;
     aggregates.set(key, {
       bucket, method, financialPeriodId: period.id, currency: period.currency,
       departmentId: organization.departmentId ?? null, departmentName: organization.departmentName ?? null,
       divisionId: organization.divisionId ?? null, divisionName: organization.divisionName ?? null,
       buhId: organization.buhId ?? null, buhName: organization.buhName ?? null,
-      costCenterId: organization.departmentId === subscription.owningDepartmentId ? subscription.costCenterId ?? null : null,
+      costCenterId,
+      ...(costCenterId != null && subscription.costCenterName != null && {
+        costCenterName: subscription.costCenterName, costCenterCode: subscription.costCenterCode,
+      }),
       amount: (previous?.amount ?? 0n) + amount,
     });
   }
@@ -256,7 +377,7 @@ function calculateCostAllocationPreview({
         }
         if (rule.method === 'seat_based' || rule.method === 'license_based') {
           const targetSet = rule.targets.length ? new Set(rule.targets.map(target => target.departmentId)) : null;
-          return distribute(slice, usageWeights(slice, readUsage, targetSet, issue));
+          return distribute(slice, usageWeights(slice, readUsage, targetSet, issue, hasLicensePools));
         }
         return distribute(slice, targetWeights(rule, organizations, subscription, issue));
       });
@@ -297,4 +418,4 @@ function calculateCostAllocationPreview({
   return result;
 }
 
-module.exports = { calculateCostAllocationPreview };
+module.exports = { calculateCostAllocationPreview, createSeatSnapshot };

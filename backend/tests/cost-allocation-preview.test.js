@@ -33,6 +33,14 @@ function preview(method, options = {}) {
   });
 }
 
+function datedPool(purchased, usage, window = allDays) {
+  const pool = { poolId: 3, licenseType: 'Named seats', status: 'active', purchased, capacitySource: 'saved_pool' };
+  return {
+    poolStatesByDay: usageByDay([pool], window),
+    usageByDay: usageByDay({ ...usage, byPool: new Map([[pool.poolId, usage]]) }, window),
+  };
+}
+
 function allocated(result) {
   return result.lines.filter(line => line.bucket === 'allocated').map(line => [line.departmentName, line.amount]);
 }
@@ -41,6 +49,7 @@ test('dedicated attribution assigns the complete recognized cost and retains onl
   const detail = preview('dedicated');
   assert.deepEqual(allocated(detail), [['Engineering', '10000.00']]);
   assert.equal(detail.lines[0].costCenterId, 9);
+  assert.equal(detail.seatSnapshot, null);
   assert.equal(detail.lines[0].buhId, 21);
   assert.equal(detail.lines[0].divisionId, 11);
   assert.equal(detail.totals[0].reconciled, true);
@@ -55,10 +64,36 @@ test('shared per-seat allocates using purchased seats and keeps unused and pendi
     currency: 'INR', recognizedAmount: '10000.00', allocatedAmount: '8500.00', unusedAmount: '1500.00',
     pendingAmount: '0.00', unattributedAmount: '0.00', reconciled: true,
   }]);
-  const pending = preview('seat_based', { usageByDay: usageByDay({ ...verified, pending: 5 }) });
+  const pending = preview('seat_based', datedPool(100, { ...verified, pending: 5 }));
   assert.equal(pending.totals[0].pendingAmount, '500.00');
   assert.equal(pending.totals[0].unusedAmount, '1000.00');
+  const { asOf, currency, purchased, allocated: assigned, pending: reserved, occupied, available, monthlyCostPerSeat,
+    pools, utilizationPercentage } = pending.seatSnapshot;
+  assert.deepEqual([asOf, currency, purchased, assigned, reserved, occupied, available, monthlyCostPerSeat, utilizationPercentage],
+    [ends, 'INR', 100, 85, 5, 90, 10, '100.00', 85]);
+  assert.deepEqual(pools.map(row => [row.poolId, row.assigned, row.pending, row.available]), [[3, 85, 5, 10]]);
   assert.ok(pending.lines.filter(line => line.bucket === 'pending').every(line => !line.departmentId));
+});
+
+test('an opening price for one seat does not shrink recorded capacity across two empty pools', () => {
+  const usage = rows([]);
+  const dated = datedPool(1, usage);
+  const additionalPool = { poolId: 4, licenseType: 'Additional seats', status: 'active', purchased: 2,
+    capacitySource: 'saved_pool' };
+  for (const pools of dated.poolStatesByDay.values()) {
+    if (!pools.includes(additionalPool)) pools.push(additionalPool);
+  }
+  const result = preview('seat_based', {
+    ...dated, periods: [{ ...period, quantity: 1, currency: 'USD', monthlyEquivalent: '10.00' }],
+    periodLinks: new Map([[period.id, new Set([3])]]),
+  });
+  const { purchased, allocated: assigned, pending, occupied, available, pools } = result.seatSnapshot;
+  assert.deepEqual([purchased, assigned, pending, occupied, available], [3, 0, 0, 0, 3]);
+  assert.deepEqual(pools.map(pool => [pool.available, pool.financial?.monthlyEquivalent]), [[1, '10.00'], [2, undefined]]);
+  assert.deepEqual(result.totals, [{
+    currency: 'USD', recognizedAmount: '10.00', allocatedAmount: '0.00', unusedAmount: '10.00',
+    pendingAmount: '0.00', unattributedAmount: '0.00', reconciled: true,
+  }]);
 });
 
 test('fixed equal, percentage and license-based methods distribute according to their recorded weights', () => {
@@ -70,11 +105,16 @@ test('fixed equal, percentage and license-based methods distribute according to 
   ] })] });
   assert.deepEqual(allocated(percentage), [['Engineering', '5555.55'], ['IT', '4444.45']]);
   const license = preview('license_based', { periods: [fixed], rules: [book('license_based', { targets })],
-    usageByDay: usageByDay(rows([[engineering, 40], [it, 30]], 10)) });
+    ...datedPool(100, rows([[engineering, 40], [it, 30]], 10)) });
   assert.deepEqual(allocated(license), [['Engineering', '5000.00'], ['IT', '3750.00']]);
   assert.equal(license.totals[0].pendingAmount, '1250.00');
   assert.equal(license.totals[0].unusedAmount, '0.00');
   assert.equal(license.totals[0].reconciled, true);
+  assert.equal(license.seatSnapshot.allocated, 70);
+  assert.equal(license.seatSnapshot.purchased, 100);
+  assert.equal(license.seatSnapshot.available, 20);
+  assert.equal(license.seatSnapshot.monthlyCostPerSeat, null);
+  assert.equal(equal.seatSnapshot, null);
 });
 
 test('manual amounts reconcile exactly across financial periods with mid-month price changes', () => {
@@ -130,11 +170,13 @@ test('the preview preserves organization-history gaps and future seat days witho
     month: previousMonth, asOf: '2026-11-27',
     periods: [{ ...period, monthlyEquivalent: '3000.00', quantity: 1, effectiveFrom: '2026-11-26' }],
     rules: [{ ...book('seat_based'), effectiveFrom: '2026-11-01' }],
-    usageByDay: usageByDay(rows([[engineering, 1]]), window),
+    ...datedPool(1, rows([[engineering, 1]]), window),
   });
   assert.deepEqual(allocated(result), [['Engineering', '100.00']]);
   assert.equal(result.totals[0].unattributedAmount, '400.00');
   assert.equal(result.totals[0].recognizedAmount, '500.00');
+  assert.equal(result.seatSnapshot.asOf, '2026-11-27');
+  assert.equal(result.seatSnapshot.available, 0);
   assert.deepEqual(result.issues.map(issue => issue.code), ['ORGANIZATION_HISTORY_UNAVAILABLE', 'SEAT_HISTORY_UNAVAILABLE']);
 });
 
