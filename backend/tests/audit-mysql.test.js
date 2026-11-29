@@ -9,6 +9,7 @@ const knex = require('knex');
 const { readDatabaseConfig } = require('../src/config/database.js');
 const { loadEnvironment } = require('../src/config/env.js');
 const { createAuditService, writeAuditEvent } = require('../src/modules/audit/audit.service.js');
+const { createLicenseSetupService } = require('../src/modules/licenses/license-setup.service.js');
 const { createCatalogService } = require('../src/modules/vendors/catalog.service.js');
 const { createCatalogRepository } = require('../src/modules/vendors/catalog.repository.js');
 const { createSubscriptionRepository } = require('../src/modules/subscriptions/subscription.repository.js');
@@ -90,6 +91,49 @@ async function verifyOrganizationAudit(db, auditService, userId, employeeId) {
   assert.equal(items[2].remarks, 'BUH code changed.');
   assert.equal(items[5].remarks, 'Initial BUH assignment.');
   assert.equal(items[8].remarks, 'Initial division assignment.');
+}
+
+async function verifyLicenseSetupAudit(db, auditService, draft, userId) {
+  const setup = createLicenseSetupService(() => db);
+  const audit = { ipAddress: '127.0.0.1' };
+  const typeFields = {
+    code: 'AUDIT-STANDALONE', name: 'Audited standalone seat', description: 'Standalone seat type', isExclusive: true,
+  };
+  const type = await setup.createType(typeFields, userId, audit);
+  await assert.rejects(setup.createType(typeFields, userId, audit), { code: 'LICENSE_SETUP_DUPLICATE' });
+  const rejectedType = { ...typeFields, code: 'AUDIT-ROLLED-BACK', name: 'Rolled back seat type' };
+  const missingUserId = userId + 1000;
+  await assert.rejects(setup.createType(rejectedType, missingUserId, audit), { code: 'ER_NO_REFERENCED_ROW_2' });
+  assert.equal(await db('license_types').where({ code: rejectedType.code }).first('id'), undefined);
+
+  const poolFields = {
+    subscriptionId: draft.id, subscriptionRevision: draft.revision, licenseTypeId: type.id,
+    purchasedQuantity: 3, verified: true, contractBoundaryVerified: true,
+  };
+  const pool = await setup.createPool(poolFields, userId, audit);
+  await assert.rejects(setup.createPool(poolFields, userId, audit), { code: 'LICENSE_SETUP_DUPLICATE' });
+  const [otherTypeId] = await db('license_types').insert({
+    code: 'AUDIT-OTHER', name: 'Alternate seat type', is_exclusive: false,
+  });
+  await assert.rejects(setup.createPool({ ...poolFields, licenseTypeId: otherTypeId }, missingUserId, audit),
+    { code: 'ER_NO_REFERENCED_ROW_2' });
+  assert.deepEqual(await db('subscription_license_pools').where({ subscription_id: draft.id }).pluck('id'), [pool.id]);
+
+  const { items, filterOptions, pagination } = await auditService.list({
+    module: 'licenses', userId: String(userId), sort: 'id', direction: 'asc',
+  });
+  assert.equal(pagination.total, 2);
+  assert.deepEqual(filterOptions.actions.filter(action => /^license_(?:pool|type)_created$/u.test(action)),
+    ['license_pool_created', 'license_type_created']);
+  assert.deepEqual(items.map(({ action, recordId, previousValues, newValues }) => [action, recordId, previousValues, newValues]), [
+    ['license_type_created', String(type.id), null, { ...typeFields, status: 'active' }],
+    ['license_pool_created', String(pool.id), null, {
+      subscriptionId: draft.id, licensePoolId: pool.id, licenseTypeId: type.id, licenseTypeName: type.name,
+      purchasedQuantity: 3, status: 'active',
+    }],
+  ]);
+  assert.ok(items.every(item => item.userId === String(userId) && item.userName === 'Audit Admin'
+    && item.ipAddress === audit.ipAddress && Number.isFinite(Date.parse(item.occurredAt))));
 }
 
 test('isolated MySQL central audit writes are redacted, filterable and append-only', {
@@ -178,6 +222,7 @@ test('isolated MySQL central audit writes are redacted, filterable and append-on
     const fields = { subscriptionName: 'Audited draft', vendorId: vendor.id, productId: product.id,
       billingCycle: 'monthly', scopeType: 'unassigned', scopeId: null, sourceCost: null };
     const draft = await subscriptions.createDraft(fields, { nonDomainOnly: true, userId, ipAddress: '127.0.0.1' });
+    await verifyLicenseSetupAudit(db, service, draft, userId);
     const unchanged = await subscriptions.updateDraft(draft.id, { ...fields, revision: draft.revision },
       { nonDomainOnly: true, userId, ipAddress: '127.0.0.1' });
     await subscriptions.updateDraft(draft.id, { ...fields, subscriptionName: 'Audited draft renamed', revision: unchanged.revision },

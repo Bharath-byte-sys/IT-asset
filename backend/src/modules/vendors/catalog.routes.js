@@ -73,18 +73,18 @@ function createCatalogRoutes(auth, loadPermissions, service = createCatalogServi
       items: await service.listProductCategories(request.query), actions: await catalogActions(response),
     }))
     .post(createOrigin, ...write, async (request, response) =>
-      response.status(201).json({ item: await service.createProductCategory(request.body) }));
+      response.status(201).json({ item: await service.createProductCategory(request.body, audit(request, response)) }));
   router.route('/product-categories/:id')
     .options(detailOrigin)
     .get(detailOrigin, ...read, async (request, response) => response.json({
       item: await service.getProductCategory(request.params.id), actions: await catalogActions(response),
     }))
     .put(detailOrigin, ...write, async (request, response) =>
-      response.json({ item: await service.updateProductCategory(request.params.id, request.body) }));
+      response.json({ item: await service.updateProductCategory(request.params.id, request.body, audit(request, response)) }));
   router.route('/product-categories/:id/status')
     .options(statusOrigin)
     .patch(statusOrigin, ...write, async (request, response) =>
-      response.json({ item: await service.updateProductCategoryStatus(request.params.id, request.body) }));
+      response.json({ item: await service.updateProductCategoryStatus(request.params.id, request.body, audit(request, response)) }));
   return router;
 }
 

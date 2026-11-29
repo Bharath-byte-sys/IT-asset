@@ -305,6 +305,7 @@ test('category writes validate input, save updates to the same ID, and return pr
     id: 1, categoryName: 'Domain Registration', description: null, status: 'active', productCount: 2, isProtected: true,
   }]]);
   const operations = [];
+  const audits = [];
   const filters = [];
   const service = createCatalogService({
     listProductCategories: async filter => {
@@ -312,8 +313,9 @@ test('category writes validate input, save updates to the same ID, and return pr
       return [...categories.values()];
     },
     getProductCategory: async id => categories.get(id),
-    async createProductCategory(payload) {
+    async createProductCategory(payload, audit) {
       operations.push(['create', payload]);
+      audits.push(audit);
       if ([...categories.values()].some(item => item.categoryName.toLowerCase() === payload.category_name.toLowerCase())) {
         throw Object.assign(new Error('private database detail'), { code: 'ER_DUP_ENTRY' });
       }
@@ -322,8 +324,9 @@ test('category writes validate input, save updates to the same ID, and return pr
       categories.set(item.id, item);
       return item;
     },
-    async updateProductCategory(id, payload) {
+    async updateProductCategory(id, payload, audit) {
       operations.push(['update', id, payload]);
+      audits.push(audit);
       const category = categories.get(id);
       if (!category) return null;
       if (category.isProtected && payload.category_name !== undefined) {
@@ -334,8 +337,9 @@ test('category writes validate input, save updates to the same ID, and return pr
       categories.set(id, updated);
       return updated;
     },
-    async updateProductCategoryStatus(id, status) {
+    async updateProductCategoryStatus(id, status, audit) {
       operations.push(['status', id, status]);
+      audits.push(audit);
       const category = categories.get(id);
       if (!category) return null;
       if (category.isProtected && status === 'inactive') {
@@ -354,7 +358,8 @@ test('category writes validate input, save updates to the same ID, and return pr
   const read = suffix => request(path + suffix, { token });
 
   for (const body of [{}, { categoryName: '   ' }, { categoryName: 'Fixture', status: 'enabled' },
-    { categoryName: 'Fixture', description: {} }, { categoryName: 'Fixture', id: 2 }]) {
+    { categoryName: 'Fixture', description: {} }, { categoryName: 'Fixture', id: 2 },
+    { categoryName: 'Fixture', actorUserId: 9 }]) {
     await expectError(await write(path, 'POST', body), 400, 'INVALID_PRODUCT_CATEGORY');
   }
   await expectError(await write(path + '/2', 'PUT', { status: 'inactive' }), 400, 'INVALID_PRODUCT_CATEGORY');
@@ -390,6 +395,10 @@ test('category writes validate input, save updates to the same ID, and return pr
   assert.deepEqual(await (await read('/2')).json(), { item: edited, actions: { view: true, edit: true } });
   await expectError(await write(path + '/1', 'PUT', { categoryName: 'Renamed Domain' }), 409, 'DOMAIN_CATEGORY_PROTECTED');
   await expectError(await write(path + '/1/status', 'PATCH', { status: 'inactive' }), 409, 'DOMAIN_CATEGORY_PROTECTED');
+  assert.deepEqual(operations.map(([operation]) => operation), [
+    'create', 'create', 'update', 'status', 'status', 'update', 'status',
+  ]);
+  assert.deepEqual(audits, operations.map(() => ({ actorUserId: '1', ipAddress: '127.0.0.1' })));
 });
 
 test('product write routes persist the category ID and surface protected or inactive assignment conflicts', async t => {

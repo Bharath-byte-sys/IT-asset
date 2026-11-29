@@ -14,6 +14,7 @@ const { readDatabaseConfig } = require('../src/config/database.js');
 const { loadEnvironment } = require('../src/config/env.js');
 const { errorHandler } = require('../src/middleware/errorHandler.js');
 const { createApprovalsService } = require('../src/modules/approvals/approvals.service.js');
+const { createAuditService } = require('../src/modules/audit/audit.service.js');
 const { createAuthRepository } = require('../src/modules/auth/auth.repository.js');
 const { createAuthService, hashPassword } = require('../src/modules/auth/auth.service.js');
 const { createCostAllocationService } = require('../src/modules/cost-allocation/cost-allocation.service.js');
@@ -112,6 +113,73 @@ async function setClock(db, date) {
   await db.raw('SET timestamp = ?', [Date.parse(date + 'T13:00:00Z') / 1000]);
   const [[{ today }]] = await db.raw("SELECT DATE_FORMAT(UTC_DATE(), '%Y-%m-%d') AS today");
   assert.equal(today, date);
+}
+
+async function verifyCategoryAudit(db, admin) {
+  const database = () => db;
+  const catalog = createCatalogService(createCatalogRepository(database));
+  const auditLog = createAuditService({ database });
+  const audit = { actorUserId: admin.id, ipAddress: '127.0.0.1' };
+
+  const category = await catalog.createProductCategory({
+    categoryName: '  Fixture   Audit Category  ', description: '  Initial notes  ',
+  }, audit);
+  const edited = await catalog.updateProductCategory(category.id, {
+    categoryName: '  Edited   Audit Category  ', description: ' ',
+  }, audit);
+  assert.equal(category.categoryName, 'Fixture Audit Category');
+  assert.equal(edited.categoryName, 'Edited Audit Category');
+  assert.equal(edited.description, null);
+  assert.deepEqual(await catalog.updateProductCategory(category.id, { categoryName: ' Edited   Audit Category ' }, audit), edited);
+
+  const [inactive, replay] = await Promise.all([
+    catalog.updateProductCategoryStatus(category.id, { status: 'inactive' }, audit),
+    catalog.updateProductCategoryStatus(category.id, { status: 'inactive' }, audit),
+  ]);
+  assert.deepEqual(inactive, { ...edited, status: 'inactive' });
+  assert.deepEqual(replay, inactive);
+  assert.deepEqual(await catalog.updateProductCategoryStatus(category.id, { status: 'active' }, audit), edited);
+
+  const [domainId] = await db('product_categories').insert({ category_name: 'Domain Registration' });
+  const domain = await catalog.getProductCategory(domainId);
+  assert.ok(domain.isProtected);
+  await assert.rejects(catalog.updateProductCategory(domainId, { categoryName: 'Fixture domain rename' }, audit),
+    { code: 'DOMAIN_CATEGORY_PROTECTED' });
+  await assert.rejects(catalog.updateProductCategoryStatus(domainId, { status: 'inactive' }, audit),
+    { code: 'DOMAIN_CATEGORY_PROTECTED' });
+  assert.deepEqual(await catalog.getProductCategory(domainId), domain);
+
+  const invalidAudit = { ...audit, actorUserId: admin.id + 1000 };
+  const rollback = { code: 'ER_NO_REFERENCED_ROW_2' };
+  await assert.rejects(catalog.createProductCategory({ categoryName: 'Fixture rolled-back category' }, invalidAudit), rollback);
+  await assert.rejects(catalog.updateProductCategory(category.id, { description: 'Should roll back' }, invalidAudit), rollback);
+  await assert.rejects(catalog.updateProductCategoryStatus(category.id, { status: 'inactive' }, invalidAudit), rollback);
+  assert.equal(await db('product_categories').where('category_name', 'Fixture rolled-back category').first('id'), undefined);
+  assert.deepEqual(await catalog.getProductCategory(category.id), edited);
+
+  const module = 'product_categories';
+  const log = await auditLog.list({ module, sort: 'id', direction: 'asc' });
+  assert.equal(log.pagination.total, 4);
+  assert.ok(log.filterOptions.modules.includes(module));
+  for (const item of log.items) {
+    assert.equal(item.userId, String(admin.id));
+    assert.equal(item.userName, 'Fixture Admin');
+    assert.equal(item.module, module);
+    assert.equal(item.recordId, String(category.id));
+    assert.equal(item.ipAddress, audit.ipAddress);
+    assert.ok(Number.isFinite(Date.parse(item.occurredAt)));
+  }
+  assert.deepEqual(log.items.map(({ action, previousValues, newValues, remarks }) =>
+    ({ action, previousValues, newValues, remarks })), [
+    { action: 'product_category_created', previousValues: null, remarks: 'Product category created.',
+      newValues: { categoryName: 'Fixture Audit Category', description: 'Initial notes', status: 'active' } },
+    { action: 'product_category_updated', previousValues: { categoryName: 'Fixture Audit Category', description: 'Initial notes' },
+      newValues: { categoryName: 'Edited Audit Category', description: null }, remarks: 'Product category updated.' },
+    { action: 'product_category_deactivated', previousValues: { status: 'active' }, newValues: { status: 'inactive' },
+      remarks: 'Product category deactivated.' },
+    { action: 'product_category_activated', previousValues: { status: 'inactive' }, newValues: { status: 'active' },
+      remarks: 'Product category activated.' },
+  ]);
 }
 
 async function verifyWorkflow(db, fixture) {
@@ -557,6 +625,8 @@ test('Phase 1 integration uses a temporary schema for the full workflow and last
     await t.test('20 authenticated requests for one remaining seat preserve purchased capacity', () => verifyLastSeat(db, fixture));
     await t.test('all report exports match their pages and allocation reports preserve historical privacy and ordering',
       () => verifyReportPaging(db, fixture));
+    await t.test('Product Category audit records normalized changes, protects Domain Registration, and rolls back failed writes',
+      () => verifyCategoryAudit(db, fixture.admin));
   } finally {
     if (db) await db.destroy();
     if (created) await owner.raw('DROP DATABASE ??', [schema]);

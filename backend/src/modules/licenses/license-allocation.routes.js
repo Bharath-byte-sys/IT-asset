@@ -117,12 +117,14 @@ function createLicenseAllocationRoutes(auth, loadPermissions = listRolePermissio
       response.json({ items: await setup.listTypes() });
     })
     .post(origin, authenticateSession, writeSetup, csrf, async (request, response) => {
-      response.status(201).json({ item: await setup.createType(request.body) });
+      response.status(201).json({ item: await setup.createType(request.body, actor(response).id,
+        { ipAddress: request.ip }) });
     });
   router.route('/licenses/pools').options(origin)
     .get(origin, ...read, listPools)
     .post(origin, authenticateSession, writeSetup, csrf, async (request, response) => {
-      response.status(201).json({ item: await setup.createPool(request.body) });
+      response.status(201).json({ item: await setup.createPool(request.body, actor(response).id,
+        { ipAddress: request.ip }) });
     });
   router.route('/licenses/pools/filter-options').options(origin).get(origin, ...read, async (request, response) => {
     response.json(await setup.poolOptions(readPoolOptions(request.query)));

@@ -1,6 +1,7 @@
 'use strict';
 
 const { getDatabase } = require('../../config/database.js');
+const { writeAuditEvent } = require('../audit/audit.service.js');
 const { AuthError } = require('../auth/auth.service.js');
 const { filterDashboardSubscriptions } = require('../dashboard/it-dashboard-scope.js');
 const { subscriptionScope } = require('../finance/financial-read.service.js');
@@ -332,19 +333,24 @@ function createLicenseSetupService(database = getDatabase) {
       }, { readOnly: true }));
     },
 
-    createType(body) {
+    createType(body, actorUserId, audit = {}) {
       bodyFields(body, ['code', 'name', 'description', 'isExclusive']);
       const code = textValue(body.code, 50, 'a license type code');
       const name = textValue(body.name, 100, 'a license type name');
       const description = textValue(body.description, 1000, 'a description', { optional: true });
       if (typeof body.isExclusive !== 'boolean') throw invalid('Select whether the license type is exclusive.');
-      return setupOperation(async () => {
-        const [id] = await database()('license_types').insert({ code, name, description, is_exclusive: body.isExclusive });
-        return { id, code, name, description, isExclusive: body.isExclusive, status: 'active' };
-      }, 'A license type with that code or name already exists.');
+      return setupOperation(() => database().transaction(async db => {
+        const [id] = await db('license_types').insert({ code, name, description, is_exclusive: body.isExclusive });
+        const { id: recordId, ...newValues } = typeView(await db('license_types').where({ id }).first(typeFields));
+        if (actorUserId != null) await writeAuditEvent(db, {
+          actorUserId, module: 'licenses', action: 'license_type_created', recordId,
+          newValues, ipAddress: audit.ipAddress,
+        });
+        return { id: recordId, ...newValues };
+      }), 'A license type with that code or name already exists.');
     },
 
-    createPool(body) {
+    createPool(body, actorUserId, audit = {}) {
       bodyFields(body, ['subscriptionId', 'subscriptionRevision', 'licenseTypeId', 'purchasedQuantity', 'verified',
         'contractBoundaryVerified']);
       const subscriptionId = positiveInteger(body.subscriptionId, 'subscription ID');
@@ -415,7 +421,17 @@ function createLicenseSetupService(database = getDatabase) {
         const [id] = await db('subscription_license_pools').insert({
           subscription_id: subscriptionId, license_type_id: licenseTypeId, purchased_quantity: purchasedQuantity,
         });
-        return poolView(await poolRows(db).where('pool.id', id).first());
+        const item = poolView(await poolRows(db).where('pool.id', id).first());
+        if (actorUserId != null) await writeAuditEvent(db, {
+          actorUserId, module: 'licenses', action: 'license_pool_created', recordId: id,
+          newValues: {
+            subscriptionId: item.subscriptionId, licensePoolId: id,
+            licenseTypeId: item.licenseTypeId, licenseTypeName: item.licenseTypeName,
+            purchasedQuantity: item.purchasedQuantity, status: item.poolStatus,
+          },
+          ipAddress: audit.ipAddress,
+        });
+        return item;
       }, { isolationLevel: 'read committed' }), duplicate);
     },
 

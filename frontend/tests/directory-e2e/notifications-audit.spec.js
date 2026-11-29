@@ -9,6 +9,19 @@ const configuration = {
     ],
 };
 
+const catalogAuditEvents = [
+    { id: '805', module: 'licenses', action: 'license_pool_created', recordId: '27',
+        remarks: 'Created a license pool.', previousValues: null,
+        newValues: { subscriptionId: 14, licensePoolId: 27, licenseTypeId: 18, licenseTypeName: 'Fixture Named Seat',
+            purchasedQuantity: 12, status: 'active' } },
+    { id: '804', module: 'licenses', action: 'license_type_created', recordId: '18',
+        remarks: 'Created a license type.', previousValues: null,
+        newValues: { code: 'fixture-seat', name: 'Fixture Named Seat', description: null, isExclusive: false, status: 'active' } },
+    { id: '803', module: 'product_categories', action: 'product_category_updated', recordId: '16',
+        remarks: 'Updated a product category.', previousValues: { categoryName: 'Fixture Category' },
+        newValues: { categoryName: 'Fixture Design Tools' } },
+];
+
 async function fixture(page, role = 'admin') {
     const slug = role === 'admin' ? 'admin' : 'it-manager';
     const home = '/dashboard/' + slug;
@@ -61,6 +74,9 @@ async function fixture(page, role = 'admin') {
             const params = Object.fromEntries(url.searchParams);
             state.auditQueries.push(params);
             const records = [
+                ...catalogAuditEvents.map(event => ({
+                    ...event, userId: '71', userName: user.displayName, occurredAt: '2026-11-27T07:30:00.000Z', ipAddress: '127.0.0.1',
+                })),
                 { id: '802', userId: '71', userName: user.displayName, module: 'organization',
                     action: 'division_buh_assigned', recordId: '53', occurredAt: '2026-11-27T07:20:00.000Z', ipAddress: '127.0.0.1',
                     remarks: 'Initial BUH assignment.', previousValues: { divisionName: 'Fixture Division', buhId: null },
@@ -70,10 +86,12 @@ async function fixture(page, role = 'admin') {
                     remarks: 'Corrected renewal owner', previousValues: { ownerId: 4, status: 'draft' },
                     newValues: { ownerId: 8, status: 'draft' } },
             ];
-            const items = params.module ? records.filter(record => record.module === params.module) : records;
+            const items = records.filter(record => (!params.module || record.module === params.module)
+                && (!params.action || record.action === params.action));
             return json({ items,
-                filterOptions: { users: [{ id: '71', name: user.displayName }], modules: ['organization', 'subscriptions'],
-                    actions: ['division_buh_assigned', 'updated'] },
+                filterOptions: { users: [{ id: '71', name: user.displayName }],
+                    modules: [...new Set(records.map(record => record.module))].sort(),
+                    actions: [...new Set(records.map(record => record.action))].sort() },
                 pagination: { page: 1, pageSize: 15, total: items.length, totalPages: 1 } });
         }
         if (path === '/audit-logs/export' && method === 'GET' && role === 'admin') {
@@ -138,6 +156,35 @@ test('Admin Audit Log filters organization events and shows the Division ownersh
     const ownership = dialog.locator('.audit-comparison__row').filter({ hasText: 'buhId' });
     await expect(ownership.locator('pre')).toHaveText([String.fromCodePoint(0x2014), '17']);
 });
+
+const comparisons = {
+    license_pool_created: { subscriptionId: ['—', '14'], licenseTypeName: ['—', 'Fixture Named Seat'],
+        purchasedQuantity: ['—', '12'], status: ['—', 'active'] },
+    license_type_created: { name: ['—', 'Fixture Named Seat'], isExclusive: ['—', 'No'] },
+    product_category_updated: { categoryName: ['Fixture Category', 'Fixture Design Tools'] },
+};
+
+for (const event of catalogAuditEvents) {
+    test('Admin Audit Log filters and displays ' + event.action, async ({ page }) => {
+        const { home, state } = await fixture(page);
+        await page.goto(home + '/administration/audit-log');
+        await page.getByLabel('Module', { exact: true }).selectOption(event.module);
+        await page.getByLabel('Action', { exact: true }).selectOption(event.action);
+        await expect.poll(() => state.auditQueries.at(-1)).toMatchObject({ module: event.module, action: event.action });
+
+        const detailButtons = page.getByRole('button', { name: /View audit event/u });
+        await expect(detailButtons).toHaveCount(1);
+        await page.getByRole('button', { name: 'View audit event ' + event.id }).click();
+
+        const dialog = page.getByRole('dialog', { name: event.module + ': ' + event.action });
+        await expect(dialog.getByText('Notification Fixture User', { exact: true })).toBeVisible();
+        await expect(dialog.locator('.audit-dialog__metadata').getByText(event.recordId, { exact: true })).toBeVisible();
+        for (const [field, values] of Object.entries(comparisons[event.action])) {
+            const row = dialog.locator('.audit-comparison__row').filter({ has: page.getByText(field, { exact: true }) });
+            await expect(row.locator('pre')).toHaveText(values);
+        }
+    });
+}
 
 test('IT Manager receives the shared inbox without Administration or policy links', async ({ page }) => {
     const { home } = await fixture(page, 'it_manager');

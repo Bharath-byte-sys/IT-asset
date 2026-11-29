@@ -240,14 +240,15 @@ function createCatalogService(repository = createCatalogRepository()) {
     listProductCategories: query => runCatalog(() => repository.listProductCategories(categoryFilters(query))),
     getProductCategory: value => runCatalog(async () =>
       requireItem(await repository.getProductCategory(categoryId(value)), 'PRODUCT_CATEGORY_NOT_FOUND')),
-    createProductCategory: body => runCatalog(() => repository.createProductCategory(categoryDetails(body)), 'PRODUCT_CATEGORY_DUPLICATE'),
-    updateProductCategory: (value, body) => runCatalog(async () =>
-      requireItem(await repository.updateProductCategory(categoryId(value), categoryDetails(body, true)), 'PRODUCT_CATEGORY_NOT_FOUND'),
+    createProductCategory: (body, audit) => runCatalog(() =>
+      repository.createProductCategory(categoryDetails(body), audit), 'PRODUCT_CATEGORY_DUPLICATE'),
+    updateProductCategory: (value, body, audit) => runCatalog(async () =>
+      requireItem(await repository.updateProductCategory(categoryId(value), categoryDetails(body, true), audit), 'PRODUCT_CATEGORY_NOT_FOUND'),
     'PRODUCT_CATEGORY_DUPLICATE'),
-    updateProductCategoryStatus: (value, body) => runCatalog(async () => {
+    updateProductCategoryStatus: (value, body, audit) => runCatalog(async () => {
       fields(body, ['status'], invalidCategory, 'product category');
       const status = statusValue(body.status, invalidCategory);
-      return requireItem(await repository.updateProductCategoryStatus(categoryId(value), status), 'PRODUCT_CATEGORY_NOT_FOUND');
+      return requireItem(await repository.updateProductCategoryStatus(categoryId(value), status, audit), 'PRODUCT_CATEGORY_NOT_FOUND');
     }),
   };
 }

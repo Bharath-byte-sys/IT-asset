@@ -104,12 +104,12 @@ async function fixture(t, poolId) {
     async listTypes() {
       return [type];
     },
-    async createType(body) {
-      controls.changes.push({ action: 'createType', input: body });
+    async createType(body, actorId, audit) {
+      controls.changes.push({ action: 'createType', input: body, actorId, audit });
       return type;
     },
-    async createPool(body) {
-      controls.changes.push({ action: 'createPool', input: body });
+    async createPool(body, actorId, audit) {
+      controls.changes.push({ action: 'createPool', input: body, actorId, audit });
       return { id: 9 };
     },
     async lookups(query) {
@@ -340,8 +340,8 @@ test('license setup requires Admin view access and settings permission, with CSR
   }
   assert.deepEqual(controls.setupReads, [false, false, true]);
   assert.deepEqual(controls.changes, [
-    { action: 'createType', input: writes[0][1] },
-    { action: 'createPool', input: writes[1][1] },
+    { action: 'createType', input: writes[0][1], actorId: '1', audit: { ipAddress: '127.0.0.1' } },
+    { action: 'createPool', input: writes[1][1], actorId: '1', audit: { ipAddress: '127.0.0.1' } },
   ]);
 });
 

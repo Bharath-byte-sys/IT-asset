@@ -74,9 +74,9 @@ async function checkCategoryName(trx, name, id) {
   if (await duplicate.first('id')) throw catalogError('PRODUCT_CATEGORY_DUPLICATE');
 }
 
-async function changeCategory(trx, id, fields) {
+async function changeCategory(trx, id, fields, audit) {
   const existing = await trx('product_categories').where({ id })
-    .first('category_name as categoryName', categoryProtection(trx)).forUpdate();
+    .first('category_name as categoryName', 'description', 'status', categoryProtection(trx)).forUpdate();
   if (!existing) return null;
   const renamed = fields.category_name !== undefined && fields.category_name !== existing.categoryName;
   if (Number(existing.isProtected) === 1 && (renamed || fields.status === 'inactive')) {
@@ -84,7 +84,17 @@ async function changeCategory(trx, id, fields) {
   }
   if (renamed) await checkCategoryName(trx, fields.category_name, id);
   await trx('product_categories').where({ id }).update(fields);
-  return categoryDetail(trx, id);
+  const item = await categoryDetail(trx, id);
+  const changes = auditChanges(categoryAuditSnapshot(existing), categoryAuditSnapshot(item));
+  if (changes.changed.length) {
+    const action = { active: 'activated', inactive: 'deactivated' }[fields.status] ?? 'updated';
+    await auditCatalog(trx, audit, {
+      module: 'product_categories', action: 'product_category_' + action, recordId: id,
+      previousValues: changes.previousValues, newValues: changes.newValues,
+      remarks: 'Product category ' + action + '.',
+    });
+  }
+  return item;
 }
 
 async function checkProductLinks(trx, fields, existing) {
@@ -263,6 +273,10 @@ function productAuditSnapshot(item) {
   };
 }
 
+function categoryAuditSnapshot(item) {
+  return { categoryName: item.categoryName, description: item.description ?? null, status: item.status };
+}
+
 function auditChanges(previous, next) {
   const keys = [...new Set([...Object.keys(previous), ...Object.keys(next)])];
   const changed = keys.filter(key => JSON.stringify(previous[key] ?? null) !== JSON.stringify(next[key] ?? null));
@@ -373,18 +387,23 @@ function createCatalogRepository(database = getDatabase) {
     getProductCategory(id) {
       return categoryDetail(database(), id);
     },
-    createProductCategory(fields) {
+    createProductCategory(fields, audit) {
       return database().transaction(async trx => {
         await checkCategoryName(trx, fields.category_name);
         const [id] = await trx('product_categories').insert(fields);
-        return categoryDetail(trx, id);
+        const item = await categoryDetail(trx, id);
+        await auditCatalog(trx, audit, {
+          module: 'product_categories', action: 'product_category_created', recordId: id,
+          newValues: categoryAuditSnapshot(item), remarks: 'Product category created.',
+        });
+        return item;
       });
     },
-    updateProductCategory(id, fields) {
-      return database().transaction(trx => changeCategory(trx, id, fields));
+    updateProductCategory(id, fields, audit) {
+      return database().transaction(trx => changeCategory(trx, id, fields, audit));
     },
-    updateProductCategoryStatus(id, status) {
-      return database().transaction(trx => changeCategory(trx, id, { status }));
+    updateProductCategoryStatus(id, status, audit) {
+      return database().transaction(trx => changeCategory(trx, id, { status }, audit));
     },
   };
 }
