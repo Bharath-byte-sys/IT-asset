@@ -35,8 +35,14 @@ function expectFields(body, permitted) {
   }
 }
 
+// An empty or null BUH Name clears it. An omitted name leaves a saved name unchanged.
+function readBuhName(value) {
+  if (value === null || (typeof value === 'string' && !value.trim())) return null;
+  return readText(value, 'BUH name', 150).replace(/\s+/gu, ' ');
+}
+
 function readBuh(body, existing = false) {
-  expectFields(body, ['buhCode', 'headEmployeeId', 'status']);
+  expectFields(body, ['buhCode', 'buhName', 'headEmployeeId', 'status']);
   if (existing && (!Object.hasOwn(body, 'headEmployeeId') || !Object.hasOwn(body, 'status'))) {
     throw invalid('Provide both the head employee and status when updating a BUH.');
   }
@@ -44,6 +50,7 @@ function readBuh(body, existing = false) {
   if (status !== 'Active' && status !== 'Inactive') throw invalid('Status must be Active or Inactive.');
   return {
     buhCode: readText(body.buhCode, 'BUH code', 50),
+    ...(Object.hasOwn(body, 'buhName') ? { buhName: readBuhName(body.buhName) } : existing ? {} : { buhName: null }),
     headEmployeeId: readId(Object.hasOwn(body, 'headEmployeeId') ? body.headEmployeeId : null, 'Head employee', true),
     status,
   };
@@ -85,7 +92,8 @@ function readDepartment(body, existing = false) {
   };
 }
 
-function readDepartmentStatusChange(body) {
+// Departments and Divisions share one status-change shape: a status plus a reason when deactivating.
+function readOrganizationStatusChange(body) {
   expectFields(body, ['status', 'reason']);
   const status = readCostCenterStatus(body.status);
   const reason = status === 'inactive' || Object.hasOwn(body, 'reason')
@@ -266,7 +274,8 @@ function readEmployeeActivation(body) {
 
 module.exports = {
   invalid, readId, readBuh, readDivisionCreate, readDivisionBuh, readDepartment, readEmployeeDepartment, readEmployeeTransfer, readFilters,
-  readCostCenter, readCostCenterFilters, readCostCenterStatusChange, readDepartmentStatusChange,
+  readCostCenter, readCostCenterFilters, readCostCenterStatusChange,
+  readDepartmentStatusChange: readOrganizationStatusChange, readDivisionStatusChange: readOrganizationStatusChange,
   readEmployeeDirectoryFilters, readEmployeeManagerFilters, readEmployeeCreate, readEmployeeEdit,
   readEmployeeDeactivation, readEmployeeActivation,
 };

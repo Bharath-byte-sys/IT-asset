@@ -1,5 +1,7 @@
 'use strict';
 
+const { preferBuhNameSql } = require('./buh-name.js');
+
 const table = 'employee_organization_history';
 
 function organizationHistoryRepository(db) {
@@ -10,11 +12,12 @@ function organizationHistoryRepository(db) {
 
   async function list(id, { hideEmployeeBuhCodes = false } = {}) {
     if (!await db('employees').where({ id }).first('id')) return null;
-    const buhLabel = hideEmployeeBuhCodes
-      ? db.raw(`CASE WHEN EXISTS (SELECT 1 FROM employees code_owner
+    // The recorded label stays in history; a configured BUH Name for the same BUH id is shown first.
+    const buhLabel = db.raw(preferBuhNameSql('h.buh_id', hideEmployeeBuhCodes
+      ? `CASE WHEN EXISTS (SELECT 1 FROM employees code_owner
           WHERE LOCATE(code_owner.employee_code, h.buh_label) > 0)
-        THEN CONCAT('BUH ', h.buh_id) ELSE h.buh_label END AS buhLabel`)
-      : 'h.buh_label as buhLabel';
+        THEN CONCAT('BUH ', h.buh_id) ELSE h.buh_label END`
+      : 'h.buh_label') + ' AS buhLabel');
     const periods = await db(table + ' as h').where('h.employee_id', id)
       .leftJoin('users as actor', 'actor.id', 'h.actor_user_id')
       .leftJoin('employees as actor_employee', 'actor_employee.id', 'actor.employee_id').select(

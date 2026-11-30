@@ -226,7 +226,7 @@ it('saves a user-entered BUH code with an existing head and reloads the list', a
 
     const inserted = await screen.findByRole('row', { name: /00123.*Ari Sample/ });
     expect(within(inserted).getByRole('cell', { name: 'Unassigned' })).toBeInTheDocument();
-    expect(post).toHaveBeenCalledWith('/org/buh', { buhCode: 'OFFICIAL-TEST', headEmployeeId: 10, status: 'Active' },
+    expect(post).toHaveBeenCalledWith('/org/buh', { buhCode: 'OFFICIAL-TEST', buhName: null, headEmployeeId: 10, status: 'Active' },
         { headers: { 'X-CSRF-Token': 'synthetic-token' } });
     expect(get.mock.calls.filter(([path]) => path === '/org/buh')).toHaveLength(2);
 });
@@ -329,14 +329,15 @@ it('finds BUHs by code or assigned head, filters by status, and drills into deta
     open('buh');
     const active = await screen.findByRole('row', { name: /00123.*Ari Sample/ });
     expect(screen.getAllByRole('columnheader').map(heading => heading.textContent)).toEqual([
-        'BUH Head Employee Code', 'Assigned BUH Head', 'Head’s Division', 'Status', 'Actions',
+        'BUH Name', 'BUH Head Employee Code', 'Assigned BUH Head', 'Head’s Division', 'Status', 'Actions',
     ]);
     expect(screen.getByText('View BUH heads and their employment divisions.')).toBeVisible();
     expect(screen.getByText('Head’s Division shows the employee’s department-linked division.')).toBeVisible();
     expect(within(active).queryByRole('cell', { name: 'TEST-EAST', exact: true })).not.toBeInTheDocument();
     const activeCells = within(active).getAllByRole('cell');
-    expect(activeCells).toHaveLength(5);
-    expect(activeCells[0]).toHaveTextContent(/^00123$/);
+    expect(activeCells).toHaveLength(6);
+    expect(activeCells[0]).toHaveTextContent(/^Not set$/);
+    expect(activeCells[1]).toHaveTextContent(/^00123$/);
     expect(within(active).queryByRole('cell', { name: 'East Unit', exact: true })).not.toBeInTheDocument();
     expect(within(active).getByRole('cell', { name: 'Ari Sample', exact: true })).toBeVisible();
     expect(within(active).getByRole('cell', { name: 'Employment Division', exact: true })).toBeVisible();
@@ -346,7 +347,7 @@ it('finds BUHs by code or assigned head, filters by status, and drills into deta
     expect(within(inactive).getByRole('cell', { name: 'Unassigned', exact: true })).toBeVisible();
     expect(within(inactive).queryByText('Coast Division')).not.toBeInTheDocument();
     const status = screen.getByRole('combobox', { name: 'Filter by status' });
-    const search = screen.getByRole('searchbox', { name: 'BUH code or head' });
+    const search = screen.getByRole('searchbox', { name: 'BUH name, code or head' });
 
     await user.selectOptions(status, 'Inactive');
     expect(active).not.toBeInTheDocument();
@@ -446,7 +447,7 @@ it('edits a BUH head and deactivates it through the API, then reloads the saved 
 
     expect(await screen.findByRole('row', { name: /SYN-002.*Bill Sample.*Inactive/ })).toBeInTheDocument();
     expect(put).toHaveBeenCalledWith('/org/buh/1',
-        { buhCode: 'SYN-REVIEWED', headEmployeeId: 11, status: 'Inactive' },
+        { buhCode: 'SYN-REVIEWED', buhName: null, headEmployeeId: 11, status: 'Inactive' },
         { headers: { 'X-CSRF-Token': 'synthetic-token' } });
     expect(get.mock.calls.filter(([path]) => path === '/org/buh')).toHaveLength(2);
 });
@@ -497,6 +498,70 @@ it('edits a Division name without changing its existing BUH ownership', async ()
     expect(await screen.findByRole('cell', { name: 'Updated East Division' })).toBeVisible();
 });
 
+it('deactivates a Division with a required reason and shows its saved status', async () => {
+    const active = { ...eastDivision, status: 'active' };
+    const replies = { '/org/buh': [eastBuh], '/org/divisions': [active] };
+    stubReads(replies);
+    const patch = vi.spyOn(apiClient, 'patch').mockImplementation(async (_path, body) => {
+        const item = { ...active, status: body.status };
+        replies['/org/divisions'] = [item];
+        return { data: { item } };
+    });
+    const user = userEvent.setup();
+    open('divisions');
+
+    const row = await screen.findByRole('row', { name: /East Division/ });
+    expect(within(row).getByText('Active')).toBeVisible();
+    await user.click(within(row).getByRole('button', { name: 'Deactivate East Division' }));
+    const dialog = within(screen.getByRole('dialog', { name: 'Deactivate division' }));
+    await user.click(dialog.getByRole('button', { name: 'Deactivate' }));
+    expect(patch).not.toHaveBeenCalled();
+    await user.type(dialog.getByRole('textbox', { name: /Reason/ }), 'Merged into Coast Division.');
+    await user.click(dialog.getByRole('button', { name: 'Deactivate' }));
+    expect(patch).toHaveBeenCalledWith('/org/divisions/3/status', { status: 'inactive', reason: 'Merged into Coast Division.' },
+        { headers: { 'X-CSRF-Token': 'synthetic-token' } });
+    expect(await screen.findByText('Division deactivated.')).toBeVisible();
+    const saved = await screen.findByRole('row', { name: /East Division/ });
+    expect(within(saved).getByText('Inactive')).toBeVisible();
+    expect(within(saved).getByRole('button', { name: 'Activate East Division' })).toBeVisible();
+});
+
+it('saves a BUH name and shows it as the BUH label in the directory', async () => {
+    const east = { ...eastBuh, name: null, headEmployee: people[0], divisions: [] };
+    const replies = { '/org/buh': [east], '/employees': people };
+    stubReads(replies);
+    const put = vi.spyOn(apiClient, 'put').mockImplementation(async (_path, body) => {
+        const item = { ...east, name: body.buhName };
+        replies['/org/buh'] = [item];
+        return { data: { item } };
+    });
+    const user = userEvent.setup();
+    open('buh');
+
+    const row = await screen.findByRole('row', { name: /00123.*Ari Sample/ });
+    expect(within(row).getAllByRole('cell')[0]).toHaveTextContent('Not set');
+    await user.click(within(row).getByRole('button', { name: 'Edit TEST-EAST' }));
+    const dialog = within(screen.getByRole('dialog', { name: 'Edit BUH' }));
+    await user.type(dialog.getByRole('textbox', { name: 'BUH name (optional)' }), '  Power Engineering ');
+    await user.click(dialog.getByRole('button', { name: 'Save BUH' }));
+    expect(put).toHaveBeenCalledWith('/org/buh/1',
+        { buhCode: 'TEST-EAST', buhName: 'Power Engineering', headEmployeeId: 10, status: 'Active' },
+        { headers: { 'X-CSRF-Token': 'synthetic-token' } });
+    const saved = await screen.findByRole('row', { name: /Power Engineering/ });
+    expect(within(saved).getByRole('button', { name: 'Edit Power Engineering' })).toBeVisible();
+});
+
+it('offers only active divisions when adding a department', async () => {
+    const retired = { id: 5, divisionName: 'Retired Division', buh: eastBuh, status: 'inactive' };
+    stubReads({ '/org/buh': [eastBuh], '/org/divisions': [{ ...eastDivision, status: 'active' }, retired], '/org/departments': [] });
+    const user = userEvent.setup();
+    open('departments');
+    await user.click(await screen.findByRole('button', { name: 'Add Department' }));
+    const division = within(screen.getByRole('dialog', { name: 'Add Department' })).getByRole('combobox', { name: 'Division' });
+    expect(within(division).getByRole('option', { name: 'East Division' })).toBeInTheDocument();
+    expect(within(division).queryByRole('option', { name: 'Retired Division' })).not.toBeInTheDocument();
+});
+
 
 it('can save a BUH without a head and keeps an unconfirmed API response in the editor', async () => {
     const replies = { '/org/buh': [], '/employees': people };
@@ -526,9 +591,9 @@ it('can save a BUH without a head and keeps an unconfirmed API response in the e
 
     await user.click(dialog.getByRole('button', { name: 'Save BUH' }));
     const view = await screen.findByRole('button', { name: 'View SYN-HEAD-PENDING' });
-    expect(within(view.closest('tr')).getAllByRole('cell')[0]).toHaveTextContent(/^Unassigned$/);
+    expect(within(view.closest('tr')).getAllByRole('cell')[1]).toHaveTextContent(/^Unassigned$/);
     expect(post).toHaveBeenLastCalledWith('/org/buh', {
-        buhCode: 'SYN-HEAD-PENDING', headEmployeeId: null, status: 'Active',
+        buhCode: 'SYN-HEAD-PENDING', buhName: null, headEmployeeId: null, status: 'Active',
     }, { headers: { 'X-CSRF-Token': 'synthetic-token' } });
     expect(get.mock.calls.filter(([path]) => path === '/org/buh')).toHaveLength(2);
 });

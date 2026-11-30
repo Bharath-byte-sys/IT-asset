@@ -165,6 +165,52 @@ test('Cost Center HTTP workflows persist and enforce department-scoped subscript
     await call('/org/departments/32/status', { ...changeDepartment, body: { status: 'active' } });
     assert.equal((await db('departments').where('id', 32).first('status')).status, 'active');
 
+    // PRD §5.9: a Division is deactivated, never deleted, once nothing active depends on it.
+    const divisionStatus = status => db('divisions').where('id', 22).first('status').then(row => row.status);
+    const changeDivision = { method: 'PATCH', body: { status: 'inactive', reason: 'Division merged into Engineering.' } };
+    await call('/org/divisions/22/status', { ...changeDivision, status: 409, code: 'DIVISION_HAS_ACTIVE_DEPARTMENTS' });
+    await call('/org/divisions/22/status', { ...changeDivision, account: 'manager', status: 403, code: 'FORBIDDEN' });
+    await call('/org/divisions/22/status', { ...changeDivision, csrf: false, status: 403, code: 'CSRF_REJECTED' });
+    await call('/org/divisions/22/status', { method: 'PATCH', body: { status: 'inactive' }, status: 400,
+      code: 'INVALID_ORGANIZATION_INPUT' });
+    assert.equal(await divisionStatus(), 'active');
+    await call('/org/departments/33/status', changeDepartment);
+    const { item: retiredDivision } = await call('/org/divisions/22/status', changeDivision);
+    assert.equal(retiredDivision.status, 'inactive');
+    assert.equal((await call('/org/divisions/22')).item.status, 'inactive');
+    assert.equal((await call('/org/departments/33')).item.employeeEligible, false);
+    await call('/org/departments', { method: 'POST', body: { departmentName: 'Late addition', divisionId: 22 },
+      status: 400, code: 'INVALID_ORGANIZATION_INPUT' });
+    await call('/org/departments/33/status', { ...changeDepartment, body: { status: 'active' }, status: 400,
+      code: 'INVALID_ORGANIZATION_INPUT' });
+    // An inactive Division no longer blocks its BUH, and an inactive BUH blocks the Division's reactivation.
+    const southBuh = { method: 'PUT', body: { buhCode: 'Fixture South', headEmployeeId: null, status: 'Inactive' } };
+    await call('/org/buh/12', southBuh);
+    await call('/org/divisions/22/status', { ...changeDivision, body: { status: 'active' }, status: 400,
+      code: 'INVALID_ORGANIZATION_INPUT' });
+    await call('/org/buh/12', { ...southBuh, body: { ...southBuh.body, status: 'Active' } });
+    assert.equal((await call('/org/divisions/22/status', { ...changeDivision, body: { status: 'active' } })).item.status, 'active');
+    await call('/org/departments/33/status', { ...changeDepartment, body: { status: 'active' } });
+    assert.deepEqual(await db('audit_logs').where({ module: 'organization', record_id: 22 })
+      .whereIn('action', ['division_activated', 'division_deactivated']).orderBy('id').pluck('action'),
+    ['division_deactivated', 'division_activated']);
+
+    // PRD §3: a configurable BUH Name is the label shown on related organization records.
+    const nameBuh = (id, code, buhName, options) => call('/org/buh/' + id,
+      { method: 'PUT', body: { buhCode: code, buhName, headEmployeeId: null, status: 'Active' }, ...options });
+    assert.equal((await nameBuh(11, 'Fixture North', '  North   Business Unit ')).item.name, 'North Business Unit');
+    assert.equal((await call('/org/departments/31')).item.buh.displayLabel, 'North Business Unit');
+    assert.equal((await call('/org/divisions/21')).item.buh.name, 'North Business Unit');
+    await nameBuh(12, 'Fixture South', 'north business unit', { status: 409, code: 'DUPLICATE_ORGANIZATION_RECORD' });
+    await call('/org/buh/11', { method: 'PUT', body: { buhCode: 'Fixture North', headEmployeeId: null, status: 'Active' } });
+    assert.equal((await db('buh_master').where('id', 11).first('buh_name')).buh_name, 'North Business Unit');
+    const namedAudit = await db('audit_logs').where({ module: 'organization', action: 'buh_modified', record_id: 11 })
+      .orderBy('id', 'desc').first('new_values');
+    const namedValues = typeof namedAudit.new_values === 'string' ? JSON.parse(namedAudit.new_values) : namedAudit.new_values;
+    assert.equal(namedValues.buhName, 'North Business Unit');
+    await nameBuh(11, 'Fixture North', '');
+    assert.equal((await db('buh_master').where('id', 11).first('buh_name')).buh_name, null);
+
     const { item: first } = await addCenter(centerInput);
     assert.equal(first.costCenterCode, 'FIX-CC-01');
     assert.equal(first.costCenterName, 'Build Tools %');

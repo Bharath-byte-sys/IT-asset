@@ -25,8 +25,8 @@ async function seedSchema(db) {
   const sourceColumns = {
     users: ', employee_id INT UNSIGNED, role_id INT UNSIGNED, status VARCHAR(30), ' +
       'password_change_required BOOLEAN DEFAULT FALSE, temporary_password_expires_at TIMESTAMP NULL',
-    buh_master: ', buh_code VARCHAR(60), head_employee_id INT UNSIGNED, status VARCHAR(8) DEFAULT \'Active\'',
-    divisions: ', buh_id INT UNSIGNED, division_name VARCHAR(150)',
+    buh_master: ', buh_code VARCHAR(60), buh_name VARCHAR(150) NULL, head_employee_id INT UNSIGNED, status VARCHAR(8) DEFAULT \'Active\'',
+    divisions: ', buh_id INT UNSIGNED, division_name VARCHAR(150), status VARCHAR(8) DEFAULT \'active\'',
     departments: ', division_id INT UNSIGNED, department_name VARCHAR(150), status VARCHAR(20) DEFAULT \'active\'',
     subscriptions: ', department_id INT UNSIGNED, division_id INT UNSIGNED, buh_id INT UNSIGNED, ' +
       'product_id INT UNSIGNED, vendor_id INT UNSIGNED, ' +

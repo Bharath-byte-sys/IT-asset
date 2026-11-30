@@ -13,6 +13,7 @@ const { readSubscriptionId } = require('../subscriptions/subscription-draft.vali
 const { currentFinancialRecord } = require('../subscriptions/subscription-financial.repository.js');
 const { attributionRollups } = require('./cost-allocation.service.js');
 const { readMonthBody, readRule } = require('./cost-allocation.validation.js');
+const { preferBuhNameSql } = require('../organization/buh-name.js');
 
 const methods = Object.freeze(['dedicated', 'seat_based', 'equal', 'license_based', 'percentage', 'manual']);
 const notice = 'DEMO \u2014 Not Actual Company Expenditure';
@@ -59,8 +60,8 @@ function readCurrentSeats(db, poolIds, asOf) {
       dateColumn(db, 'a.effective_date', 'effectiveDate'), dateColumn(db, 'a.expiry_date', 'expiryDate'),
       'h.department_id as departmentId', 'h.department_name as departmentName', 'h.division_id as divisionId',
       'h.division_name as divisionName', 'h.buh_id as buhId',
-      db.raw("CASE WHEN EXISTS (SELECT 1 FROM employees AS code_owner WHERE LOCATE(code_owner.employee_code, h.buh_label) > 0) " +
-        "THEN CONCAT('BUH ', h.buh_id) ELSE h.buh_label END AS buhName"));
+      db.raw(preferBuhNameSql('h.buh_id', "CASE WHEN EXISTS (SELECT 1 FROM employees AS code_owner WHERE LOCATE(code_owner.employee_code, h.buh_label) > 0) " +
+        "THEN CONCAT('BUH ', h.buh_id) ELSE h.buh_label END") + ' AS buhName'));
 }
 
 function completeScope(row) {

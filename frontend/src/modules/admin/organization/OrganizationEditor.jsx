@@ -36,6 +36,7 @@ function HeadEmployeeSelect({ employees, currentHead, value, update, employeeCod
 
 function divisionOwnerLabel(buh) {
     const headName = buh.headEmployee?.fullName;
+    if (buh.name) return headName ? buh.name + ' — ' + headName : buh.name;
     if (!headName) return buhLabel(buh);
     return buh.buhCode ? headName + ' — ' + buh.buhCode : headName;
 }
@@ -51,6 +52,7 @@ function initialFields(page, record, defaultDivisionId) {
         case 'buh':
             return {
                 buhCode: record?.buhCode ?? '',
+                buhName: record?.name ?? '',
                 headEmployeeId: stringId(record?.headEmployee?.id),
                 status: record?.status ?? 'Active',
             };
@@ -69,6 +71,7 @@ async function saveRecord(page, record, fields, divisionImpact, assignOwner) {
         case 'buh': {
             const payload = {
                 buhCode: fields.buhCode.trim(),
+                buhName: fields.buhName.trim() || null,
                 headEmployeeId: optionalId(fields.headEmployeeId),
                 status: fields.status,
             };
@@ -105,6 +108,9 @@ export function OrganizationEditor({ page, record, mode, data, defaultDivisionId
         ? !divisionOwned && divisionImpact && fields.buhId !== '' && fields.verified
         : Boolean(fields.divisionName.trim()) && (editingDivision || fields.buhId !== ''));
     const activeBuhs = page === 'divisions' ? data.buhs.filter(buh => buh.status === 'Active' || buh.id === record?.buh?.id) : [];
+    // Inactive divisions cannot receive departments; keep a department's current division selectable.
+    const activeDivisions = page === 'departments'
+        ? data.divisions.filter(division => division.status !== 'inactive' || division.id === record?.division?.id) : [];
     const label = page === 'buh' ? 'BUH' : page === 'divisions' ? 'Division' : 'Department';
     const title = (record ? 'Edit ' : 'Add ') + label;
 
@@ -170,6 +176,11 @@ export function OrganizationEditor({ page, record, mode, data, defaultDivisionId
                                 <input autoFocus required maxLength={50} value={fields.buhCode}
                                     onChange={event => update('buhCode', event.target.value)}/>
                             </label>
+                            <label className="organization-field">
+                                BUH name (optional)
+                                <input maxLength={150} value={fields.buhName} placeholder="e.g. Power Engineering"
+                                    onChange={event => update('buhName', event.target.value)}/>
+                            </label>
                             <HeadEmployeeSelect employees={data.employees} currentHead={record?.headEmployee} employeeCodesHidden={employeeCodesHidden}
                                 value={fields.headEmployeeId} update={value => update('headEmployeeId', value)}/>
                             <label className="organization-field">
@@ -211,7 +222,7 @@ export function OrganizationEditor({ page, record, mode, data, defaultDivisionId
                                     onChange={event => update('departmentName', event.target.value)}/>
                             </label>
                             <RecordSelect label="Division" value={fields.divisionId} update={value => update('divisionId', value)}
-                                empty="Select a division" records={data.divisions} labelFor={division => division.divisionName} required/>
+                                empty="Select a division" records={activeDivisions} labelFor={division => division.divisionName} required/>
                         </>}
                     </fieldset>
                     {error && <p className="organization-form-error" role="alert">{error}</p>}

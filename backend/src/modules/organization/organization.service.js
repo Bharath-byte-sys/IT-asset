@@ -48,6 +48,7 @@ async function requireActiveBuh(tx, buhId) {
 async function requireDivision(tx, divisionId) {
   const division = await tx.findDivision(divisionId);
   if (!division) throw invalid('The selected division does not exist.');
+  if (division.status === 'inactive') throw invalid('The selected division is inactive.');
   if (division.buh_id != null) await requireActiveBuh(tx, division.buh_id);
   return division;
 }
@@ -150,9 +151,10 @@ function employeeProfileValues(row) {
   };
 }
 
-function buhAuditValues(headEmployeeId, status) {
+function buhAuditValues(headEmployeeId, status, buhName) {
   // BUH codes may double as employee sign-in codes. Keep them out of durable audit history.
-  return { buhCode: '[REDACTED]', headEmployeeId: headEmployeeId ?? null, status: status ?? null };
+  // The BUH Name is a public display label, so it is recorded.
+  return { buhCode: '[REDACTED]', buhName: buhName ?? null, headEmployeeId: headEmployeeId ?? null, status: status ?? null };
 }
 
 function departmentAuditValues(departmentName, divisionId, status) {
@@ -177,6 +179,7 @@ async function requireEmployeeDepartment(tx, departmentId, expected = {}) {
   if (department.division_id == null) throw invalid('The selected department has no division yet.');
   const division = await tx.findDivision(department.division_id);
   if (!division) throw invalid('The selected division does not exist.');
+  if (division.status === 'inactive') throw invalid('The selected division is inactive.');
   if ((Object.hasOwn(expected, 'divisionId') && department.division_id !== expected.divisionId) ||
       (Object.hasOwn(expected, 'buhId') && (division.buh_id ?? null) !== expected.buhId)) {
     throw invalid('The selected department, division and BUH do not match.');
@@ -304,9 +307,9 @@ function createOrganizationService(repository = createOrganizationRepository()) 
         const id = await tx.insertBuh(data);
         const item = await firstOrNotFound(tx.listBuh, id, 'BUH', readOptions);
         await centralAudit(tx, { actorUserId, module: 'organization', action: 'buh_created', recordId: id,
-          newValues: buhAuditValues(item.headEmployee?.id, item.status), ipAddress: audit.ipAddress });
+          newValues: buhAuditValues(item.headEmployee?.id, item.status, item.name), ipAddress: audit.ipAddress });
         return item;
-      }, 'That BUH code is already in use.');
+      }, 'That BUH code or BUH name is already in use.');
     },
 
     updateBuh(id, data, readOptions, actorUserId, audit = {}) {
@@ -316,9 +319,10 @@ function createOrganizationService(repository = createOrganizationRepository()) 
         const codeChanged = data.buhCode !== buh.buh_code;
         const headChanged = data.headEmployeeId !== buh.head_employee_id;
         const statusChanged = data.status !== buh.status;
-        if (!codeChanged && !headChanged && !statusChanged) return firstOrNotFound(tx.listBuh, id, 'BUH', readOptions);
+        const nameChanged = data.buhName !== undefined && data.buhName !== (buh.buh_name ?? null);
+        if (!codeChanged && !headChanged && !statusChanged && !nameChanged) return firstOrNotFound(tx.listBuh, id, 'BUH', readOptions);
         if (statusChanged && data.status === 'Inactive' && await tx.buhHasDivisions(id)) {
-          throw conflict('BUH_HAS_ACTIVE_DIVISIONS', 'Resolve the assigned divisions before deactivating this BUH.');
+          throw conflict('BUH_HAS_ACTIVE_DIVISIONS', 'Deactivate or reassign the active divisions before deactivating this BUH.');
         }
         if (headChanged) await requireActiveHead(tx, data.headEmployeeId);
         await tx.updateBuh(id, data);
@@ -326,11 +330,11 @@ function createOrganizationService(repository = createOrganizationRepository()) 
         let action = 'buh_modified';
         if (statusChanged) action = item.status === 'Active' ? 'buh_activated' : 'buh_deactivated';
         await centralAudit(tx, { actorUserId, module: 'organization', action, recordId: id,
-          previousValues: buhAuditValues(buh.head_employee_id, buh.status),
-          newValues: buhAuditValues(item.headEmployee?.id, item.status),
+          previousValues: buhAuditValues(buh.head_employee_id, buh.status, buh.buh_name),
+          newValues: buhAuditValues(item.headEmployee?.id, item.status, item.name),
           remarks: codeChanged ? 'BUH code changed.' : null, ipAddress: audit.ipAddress });
         return item;
-      }, 'That BUH code is already in use.');
+      }, 'That BUH code or BUH name is already in use.');
     },
 
     createDivision(data, readOptions, actorUserId, audit = {}) {
@@ -375,6 +379,25 @@ function createOrganizationService(repository = createOrganizationRepository()) 
         }
         return firstOrNotFound(tx.listDivisions, id, 'Division', readOptions);
       }, 'That division name is already in use.');
+    },
+
+    updateDivisionStatus(id, { status, reason }, readOptions, actorUserId, audit = {}) {
+      return transaction(async tx => {
+        const current = await tx.findDivision(id);
+        if (!current) throw notFound('Division');
+        if (current.status !== status) {
+          if (status === 'active') {
+            if (current.buh_id != null) await requireActiveBuh(tx, current.buh_id);
+          } else if (await tx.divisionHasActiveDepartments(id)) {
+            throw conflict('DIVISION_HAS_ACTIVE_DEPARTMENTS', 'Move or deactivate the active departments in this division first.');
+          }
+          await tx.setDivisionStatus(id, status);
+          await centralAudit(tx, { actorUserId, module: 'organization',
+            action: status === 'active' ? 'division_activated' : 'division_deactivated', recordId: id,
+            previousValues: { status: current.status }, newValues: { status }, remarks: reason, ipAddress: audit.ipAddress });
+        }
+        return firstOrNotFound(tx.listDivisions, id, 'Division', readOptions);
+      });
     },
 
     createDepartment(data, readOptions, actorUserId, audit = {}) {

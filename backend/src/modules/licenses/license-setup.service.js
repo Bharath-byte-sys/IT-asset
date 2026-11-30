@@ -13,6 +13,7 @@ const { confirmedQuantity, readPoolFinancial, revisePoolCapacity, revisionDate, 
 const { reviewSubscription } = require('./license-setup-candidates.js');
 const { poolStatuses } = require('./license-pool-register.validation.js');
 const { calculateLicenseSeatMetrics, occupiedLicenseSeats, readOperationalLicenseMetrics } = require('./license-operational-metrics.js');
+const { preferBuhNameSql } = require('../organization/buh-name.js');
 
 const setupStatuses = ['draft', 'active'];
 const maxInteger = 4294967295;
@@ -549,8 +550,8 @@ function createLicenseSetupService(database = getDatabase) {
           .select('e.id', 'e.full_name as name', 'e.work_email as email',
             'v.division_name as divisionName', 'd.department_name as departmentName',
             db.raw("CASE WHEN e.is_active AND e.exit_date IS NULL THEN TRUE ELSE FALSE END AS eligible"),
-            db.raw("CASE WHEN EXISTS (SELECT 1 FROM employees WHERE employee_code = b.buh_code) " +
-              "THEN CONCAT('BUH ', b.id) ELSE b.buh_code END AS buhName"),
+            db.raw(preferBuhNameSql('b.id', "CASE WHEN EXISTS (SELECT 1 FROM employees WHERE employee_code = b.buh_code) " +
+              "THEN CONCAT('BUH ', b.id) ELSE b.buh_code END") + ' AS buhName'),
             hideEmployeeCodes ? db.raw('NULL AS employeeCode') : 'e.employee_code as employeeCode')
           .orderBy('eligible', 'desc').orderBy('e.full_name').orderBy('e.id').limit(25);
         return rows.map(({ eligible, ...row }) => ({

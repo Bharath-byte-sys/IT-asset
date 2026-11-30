@@ -128,4 +128,5 @@ export const organizationApi = {
     addDepartment: payload => save('post', '/org/departments', payload),
     updateDepartment: (id, payload) => save('put', '/org/departments/' + id, payload),
     updateDepartmentStatus: (id, payload) => save('patch', '/org/departments/' + id + '/status', payload),
+    updateDivisionStatus: (id, payload) => save('patch', '/org/divisions/' + id + '/status', payload),
 };

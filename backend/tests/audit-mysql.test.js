@@ -71,7 +71,8 @@ async function verifyOrganizationAudit(db, auditService, userId, employeeId) {
   });
   assert.equal(pagination.total, 9);
   assert.ok(filterOptions.modules.includes('organization'));
-  const buhValues = (headEmployeeId, status) => ({ buhCode: '[REDACTED]', headEmployeeId, status });
+  // The BUH code stays redacted; the public BUH Name is recorded (none was set in this flow).
+  const buhValues = (headEmployeeId, status) => ({ buhCode: '[REDACTED]', buhName: null, headEmployeeId, status });
   const departmentValues = (departmentName, divisionId) => ({ departmentName, divisionId, status: 'active' });
   assert.deepEqual(items.map(({ action, recordId, previousValues, newValues }) => [action, recordId, previousValues, newValues]), [
     ['buh_created', String(buh.id), null, buhValues(null, 'Active')],

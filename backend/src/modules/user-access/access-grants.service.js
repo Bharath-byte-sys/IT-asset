@@ -101,6 +101,7 @@ function roleView(role, ids) {
 
 function buhName(db) {
   return db.raw(`CASE WHEN b.id IS NULL THEN NULL ELSE COALESCE(
+    NULLIF(TRIM(b.buh_name), ''),
     CASE WHEN b.head_employee_id IS NOT NULL AND (code_owner.id IS NULL OR LOCATE(b.buh_code, head.full_name) = 0)
       THEN NULLIF(TRIM(head.full_name), '') END,
     CASE WHEN code_owner.id IS NULL THEN NULLIF(TRIM(b.buh_code), '') END,

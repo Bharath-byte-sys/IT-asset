@@ -75,7 +75,7 @@ function selectRows(page, data, filters, employeeCodesHidden) {
     if (page === 'buh') {
         const query = filters.q.toLowerCase();
         return data.buhs.filter(buh => matches(filters.buhStatus, buh.status)
-            && (!query || [employeeCodesHidden ? null : buh.buhCode, buh.headEmployee?.fullName]
+            && (!query || [buh.name, employeeCodesHidden ? null : buh.buhCode, buh.headEmployee?.fullName]
                 .some(value => value?.toLowerCase().includes(query))));
     }
     if (page === 'divisions') return data.divisions.filter(division => matches(filters.buhId, division.buh?.id));
@@ -84,7 +84,7 @@ function selectRows(page, data, filters, employeeCodesHidden) {
 }
 
 function OrganizationRow({ page, item, edit, view, updateStatus, home, disabled, developmentPreview, employeeCodesHidden }) {
-    const name = page === 'buh' ? (item.buhCode ?? 'BUH ' + item.id)
+    const name = page === 'buh' ? (item.name ?? item.buhCode ?? 'BUH ' + item.id)
         : item.divisionName ?? item.departmentName;
     const viewButton = view && <button className="admin-records-button" type="button" aria-haspopup="dialog"
         aria-label={'View ' + name} onClick={event => view(item.id, event.currentTarget)} disabled={disabled}>
@@ -99,8 +99,14 @@ function OrganizationRow({ page, item, edit, view, updateStatus, home, disabled,
         aria-label={'Assign BUH to ' + name} onClick={event => edit(item, event.currentTarget, 'assignOwner')} disabled={disabled}>
         Assign BUH
     </button>;
+    const statusAction = item.status === 'inactive' ? 'Activate' : 'Deactivate';
+    const statusBadge = <span className="organization-status-badge">{statusLabel(item.status) ?? 'Unknown'}</span>;
+    const statusButton = updateStatus && ['active', 'inactive'].includes(item.status) && <button type="button"
+        className="admin-records-button" aria-haspopup="dialog" aria-label={statusAction + ' ' + name} disabled={disabled}
+        onClick={event => updateStatus(item, event.currentTarget, 'status')}>{statusAction}</button>;
     if (page === 'buh') {
         return <tr>
+            <td>{item.name ?? 'Not set'}</td>
             <td>{employeeCodesHidden
                 ? organizationCodeLabel(null, developmentPreview, true)
                 : buhHeadEmployeeCodeLabel(item.headEmployee)}</td>
@@ -120,28 +126,27 @@ function OrganizationRow({ page, item, edit, view, updateStatus, home, disabled,
             <td>{item.divisionName}</td>
             <td>{buhLabel(item.buh)}</td>
             <td>{headEmployeeLabel(item.headEmployee)}</td>
+            <td>{statusBadge}</td>
             <td><div className="organization-cell-actions">
                 <Link className="organization-link" to={home + '/organization/departments?divisionId=' + item.id}
                     aria-label={'View departments in ' + item.divisionName}>Departments</Link>
                 {editButton}
                 {assignButton}
+                {statusButton}
             </div></td>
         </tr>;
     }
     if (page === 'departments') {
-        const statusAction = item.status === 'inactive' ? 'Activate' : 'Deactivate';
         return <tr>
             <td>{item.departmentName}</td>
             <td>{item.division?.divisionName ?? 'Unassigned'}</td>
             <td>{buhLabel(item.buh)}</td>
-            <td><span className="organization-status-badge">{statusLabel(item.status) ?? 'Unknown'}</span></td>
+            <td>{statusBadge}</td>
             <td><div className="organization-cell-actions">
                 <Link className="organization-link" to={home + '/organization/employees?departmentId=' + item.id}
                     aria-label={'View employees in ' + item.departmentName}>Employees</Link>
                 {editButton}
-                {updateStatus && ['active', 'inactive'].includes(item.status) && <button type="button" className="admin-records-button"
-                    aria-haspopup="dialog" aria-label={statusAction + ' ' + name} disabled={disabled}
-                    onClick={event => updateStatus(item, event.currentTarget, 'status')}>{statusAction}</button>}
+                {statusButton}
             </div></td>
         </tr>;
     }
@@ -243,7 +248,7 @@ function OrganizationDirectory({ page, home }) {
             </p>}
             <div className="admin-records-toolbar">
                 {page === 'buh' ? <>
-                    <DirectorySearch label={employeeCodesHidden ? 'Assigned BUH head' : 'BUH code or head'} query={filters.q} onSearch={value => changeFilter('q', value)}/>
+                    <DirectorySearch label={employeeCodesHidden ? 'BUH name or assigned head' : 'BUH name, code or head'} query={filters.q} onSearch={value => changeFilter('q', value)}/>
                     <FilterSelect label="Filter by status" value={filters.buhStatus} options={buhStatuses}
                         labelFor={status => status.id} onChange={value => changeFilter('status', value)}/>
                 </> : <>
@@ -269,7 +274,7 @@ function OrganizationDirectory({ page, home }) {
                 loading={status === 'loading'} paginationKey={JSON.stringify(filters)}>
                 {rows.map(item => <OrganizationRow key={item.id} item={item} page={page} edit={canEdit ? openEditor : undefined}
                     view={page === 'buh' ? viewRecord : undefined} home={home}
-                    updateStatus={canEdit && page === 'departments' ? openEditor : undefined} disabled={status !== 'ready'} developmentPreview={developmentPreview} employeeCodesHidden={employeeCodesHidden}/>)}
+                    updateStatus={canEdit && page !== 'buh' ? openEditor : undefined} disabled={status !== 'ready'} developmentPreview={developmentPreview} employeeCodesHidden={employeeCodesHidden}/>)}
             </AdminDataTable>}
             {status === 'loading' && !rows.length && (
                 <div className="admin-records-empty" role="status">
@@ -286,7 +291,7 @@ function OrganizationDirectory({ page, home }) {
 
             {page === 'buh' && viewingId !== null && <BuhDetails key={viewingId} id={viewingId} handleSessionError={handleSessionError}
                 onClose={() => setViewingId(null)} onAssigned={refresh} home={home} readOnly={!canEdit} developmentPreview={developmentPreview} employeeCodesHidden={employeeCodesHidden}/>}
-            {canEdit && editing?.mode === 'status' && <DepartmentStatusDialog record={editing.record}
+            {canEdit && editing?.mode === 'status' && <DepartmentStatusDialog page={page} record={editing.record}
                 onClose={() => setEditing(null)} onSaved={recordSaved} handleSessionError={handleSessionError}/>}
             {canEdit && editing && editing.mode !== 'status' && <OrganizationEditor employeeCodesHidden={employeeCodesHidden}
                 page={page} record={editing.record} mode={editing.mode} data={data} defaultDivisionId={filters.divisionId}

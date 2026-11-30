@@ -37,6 +37,7 @@ test("local migrations use runtime credentials and disable multiple statements",
     assert.equal(connection.user, "sample_runtime");
     assert.equal(connection.password, " sample-runtime-secret ");
     assert.equal(connection.multipleStatements, false);
+    assert.equal(connection.timezone, 'Z');
     assert.equal(settings.migrations.directory, path.join(backendDirectory, "database/migrations"));
     assert.equal(settings.migrations.extension, "cjs");
     assert.equal(settings.migrations.loadExtensions.join(","), ".cjs");

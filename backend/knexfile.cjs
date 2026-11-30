@@ -17,6 +17,8 @@ function migrationConnection() {
     user: process.env.DB_USER,
     password: process.env.DB_PASSWORD,
     multipleStatements: false,
+    // Match the application connection: read and write date-time values in UTC.
+    timezone: 'Z',
   };
 }
 

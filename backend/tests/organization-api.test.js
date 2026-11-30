@@ -111,7 +111,9 @@ test('Organization writes require an admin grant and a CSRF token and only Organ
     }), 403, 'FORBIDDEN');
   }
   await expectedError(await request('/org/buh', { ...post, token: admin, csrf: false }), 403, 'CSRF_REJECTED');
-  await expectedError(await request('/org/buh', { ...post, token: admin, body: { ...body, buhName: 'Not valid' } }), 400, 'INVALID_ORGANIZATION_INPUT');
+  await expectedError(await request('/org/buh', { ...post, token: admin, body: { ...body, buhLabel: 'Not valid' } }), 400, 'INVALID_ORGANIZATION_INPUT');
+  await expectedError(await request('/org/buh', { ...post, token: admin, body: { ...body, buhName: 'x'.repeat(151) } }), 400,
+    'INVALID_ORGANIZATION_INPUT');
   await expectedError(await request('/org/buh/10', { ...post, method: 'PUT', token: admin }), 400, 'INVALID_ORGANIZATION_INPUT');
   for (const invalidBody of [{ buhCode: ' ' }, { ...body, headEmployeeId: 0 }, { ...body, status: 'Invalid' }]) {
     await expectedError(await request('/org/buh', { ...post, token: admin, body: invalidBody }), 400, 'INVALID_ORGANIZATION_INPUT');
@@ -121,7 +123,7 @@ test('Organization writes require an admin grant and a CSRF token and only Organ
   const created = await request('/org/buh', { ...post, token: admin });
   assert.equal(created.status, 201);
   assert.deepEqual(await created.json(), {
-    item: { id: 10, buhCode: 'SAMPLE-UNIT', headEmployeeId: null, status: 'Active' },
+    item: { id: 10, buhCode: 'SAMPLE-UNIT', buhName: null, headEmployeeId: null, status: 'Active' },
   });
   const updated = await request('/org/buh/10', {
     ...post, method: 'PUT', token: admin, body: { buhCode: 'SAMPLE-UNIT', headEmployeeId: 42, status: 'Inactive' },
@@ -447,6 +449,10 @@ test('delegated Managers can read or manage organization masters without receivi
       writes.push(['department status', actor]);
       return { id, ...data };
     },
+    async updateDivisionStatus(id, data, _options, actor) {
+      writes.push(['division status', actor]);
+      return { id, ...data };
+    },
     async createCostCenter(data, _options, actor) { writes.push(['cost center', actor]); return { id: 9, ...data }; },
     async createEmployee(data, actor) { writes.push(['employee', actor]); return { id: 9, ...data }; },
   });
@@ -482,6 +488,7 @@ test('delegated Managers can read or manage organization masters without receivi
     ['POST', '/org/buh', { buhCode: 'DELEGATED' }, 201],
     ['POST', '/org/divisions', { divisionName: 'Delegated division', buhId: 9 }, 201],
     ['PUT', '/org/divisions/9', { divisionName: 'New division name' }, 200],
+    ['PATCH', '/org/divisions/9/status', { status: 'inactive', reason: 'Division merged.' }, 200],
     ['POST', '/org/departments', { departmentName: 'Delegated department', divisionId: 9 }, 201],
     ['PATCH', '/org/departments/9/status', { status: 'inactive', reason: 'Team moved.' }, 200],
     ['POST', '/org/cost-centers', { costCenterCode: 'DLG', costCenterName: 'Delegated Center', buhId: 9,
@@ -496,7 +503,8 @@ test('delegated Managers can read or manage organization masters without receivi
     await expectedError(await request(path, { ...input, csrf: false, token: editor }), 403, 'CSRF_REJECTED');
     assert.equal((await request(path, { ...input, token: editor })).status, passed);
   }
-  assert.deepEqual(writes, ['buh', 'division', 'division edit', 'department', 'department status', 'cost center', 'employee']
+  assert.deepEqual(writes, ['buh', 'division', 'division edit', 'division status', 'department', 'department status',
+    'cost center', 'employee']
     .map(action => [action, 3]));
   for (const path of ['/admin/users', '/admin/roles', '/admin/organization-scope-options', '/audit-logs', '/audit-logs/export',
     '/approvals/settings', '/notifications/settings']) {
@@ -642,7 +650,7 @@ test('Organization service canonicalizes Power suffixes, stops department moves,
   await assert.rejects(service.createBuh({ buhCode: 'SAMPLE', headEmployeeId: 1, status: 'Active' }), { status: 400, message: 'The selected head employee is inactive.' });
   await assert.rejects(service.createBuh({ buhCode: 'SAMPLE', headEmployeeId: 2, status: 'Active' }), { status: 400, message: 'The selected head employee does not exist.' });
   await assert.rejects(service.createBuh({ buhCode: 'SAMPLE', headEmployeeId: null, status: 'Active' }), {
-    status: 409, code: 'DUPLICATE_ORGANIZATION_RECORD', message: 'That BUH code is already in use.',
+    status: 409, code: 'DUPLICATE_ORGANIZATION_RECORD', message: 'That BUH code or BUH name is already in use.',
   });
 });
 

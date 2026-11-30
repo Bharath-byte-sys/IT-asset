@@ -17,14 +17,15 @@ export function employeeCodeLabel(code, developmentPreview, employeeCodesHidden)
     return employeeCodeText(code) ?? 'Not available';
 }
 
+// The configured BUH Name (`name`) is the preferred label wherever it has been entered.
 export function buhLabel(buh) {
     if (!buh) return 'Unassigned';
-    return buh.buhCode ?? buh.buhName ?? buh.displayLabel ?? 'Business unit';
+    return buh.name ?? buh.buhCode ?? buh.buhName ?? buh.displayLabel ?? 'Business unit';
 }
 
 export function buhNameLabel(buh) {
     if (!buh) return 'Unassigned';
-    return buh.buhName ?? buh.displayLabel ?? 'Name unavailable';
+    return buh.name ?? buh.buhName ?? buh.displayLabel ?? 'Name unavailable';
 }
 
 export const buhHeadEmployeeCodeHeading = 'BUH Head Employee Code';
@@ -38,7 +39,7 @@ export const organizationPages = {
         heading: 'BUH directory',
         description: 'View BUH heads and their employment divisions.',
         helper: 'Head’s Division shows the employee’s department-linked division.',
-        columns: [buhHeadEmployeeCodeHeading, 'Assigned BUH Head', 'Head’s Division', 'Status', 'Actions'],
+        columns: ['BUH Name', buhHeadEmployeeCodeHeading, 'Assigned BUH Head', 'Head’s Division', 'Status', 'Actions'],
         empty: 'No BUHs configured yet.',
         primaryAction: 'Add BUH',
     },
@@ -46,7 +47,7 @@ export const organizationPages = {
         heading: 'Division directory',
         description: 'Review divisions and their verified business unit assignments.',
         helper: 'Select a Parent BUH for unassigned Divisions. Their Departments and Employees will inherit the BUH relationship through the Division.',
-        columns: ['Division Name', 'Parent BUH', 'BUH Head', 'Actions'],
+        columns: ['Division Name', 'Parent BUH', 'BUH Head', 'Status', 'Actions'],
         empty: 'No divisions found.',
         primaryAction: 'Add Division',
     },

@@ -1,12 +1,20 @@
 import { useId, useLayoutEffect, useRef, useState } from 'react';
 import { organizationApi } from '../../../api/organization.api.js';
 
-export function DepartmentStatusDialog({ record, onClose, onSaved, handleSessionError }) {
+// Departments and Divisions share one activate/deactivate flow (PRD §5.9: deactivate instead of delete).
+const kinds = {
+    departments: { noun: 'department', nameKey: 'departmentName', save: organizationApi.updateDepartmentStatus },
+    divisions: { noun: 'division', nameKey: 'divisionName', save: organizationApi.updateDivisionStatus },
+};
+
+export function DepartmentStatusDialog({ page = 'departments', record, onClose, onSaved, handleSessionError }) {
     const titleId = useId();
     const dialog = useRef(null);
     const pending = useRef(false);
     const [saving, setSaving] = useState(false);
     const [error, setError] = useState('');
+    const { noun, nameKey, save } = kinds[page];
+    const Noun = noun[0].toUpperCase() + noun.slice(1);
     const deactivating = record.status === 'active';
     const action = deactivating ? 'Deactivate' : 'Activate';
 
@@ -25,19 +33,17 @@ export function DepartmentStatusDialog({ record, onClose, onSaved, handleSession
         if (pending.current) return;
         const reason = String(new FormData(event.currentTarget).get('reason') ?? '').trim();
         if (deactivating && !reason) {
-            setError('Enter a reason for deactivating this department.');
+            setError('Enter a reason for deactivating this ' + noun + '.');
             return;
         }
         pending.current = true;
         setSaving(true);
         setError('');
         try {
-            await organizationApi.updateDepartmentStatus(record.id, {
-                status: deactivating ? 'inactive' : 'active', ...(reason && { reason }),
-            });
-            onSaved(deactivating ? 'Department deactivated.' : 'Department activated.');
+            await save(record.id, { status: deactivating ? 'inactive' : 'active', ...(reason && { reason }) });
+            onSaved(Noun + (deactivating ? ' deactivated.' : ' activated.'));
         } catch (failure) {
-            if (!handleSessionError(failure)) setError(failure.message || 'Could not change department status.');
+            if (!handleSessionError(failure)) setError(failure.message || 'Could not change ' + noun + ' status.');
         } finally {
             pending.current = false;
             setSaving(false);
@@ -48,8 +54,8 @@ export function DepartmentStatusDialog({ record, onClose, onSaved, handleSession
         aria-busy={saving} onCancel={event => { event.preventDefault(); close(); }}>
         <div className="admin-records-dialog-content">
             <form className="organization-form" onSubmit={submit}>
-                <h2 id={titleId}>{action} department</h2>
-                <p>{record.departmentName}</p>
+                <h2 id={titleId}>{action} {noun}</h2>
+                <p>{record[nameKey]}</p>
                 <label className="organization-field">Reason {deactivating ? '' : '(optional)'}
                     <textarea name="reason" required={deactivating} maxLength={255} disabled={saving}/>
                 </label>

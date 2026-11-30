@@ -45,7 +45,7 @@ function createOrganizationAccessRepository(database = getDatabase) {
             db.raw(`CASE
               WHEN s.department_id IS NOT NULL THEN d.department_name
               WHEN s.division_id IS NOT NULL THEN v.division_name
-              ELSE COALESCE(CASE WHEN code_owner.id IS NULL THEN NULLIF(TRIM(b.buh_code), '') END,
+              ELSE COALESCE(NULLIF(TRIM(b.buh_name), ''), CASE WHEN code_owner.id IS NULL THEN NULLIF(TRIM(b.buh_code), '') END,
                 CONCAT('BUH ', b.id))
             END AS name`))
           .orderBy('s.id');

@@ -7,6 +7,7 @@ const { closeAllocation, currentLicenseDate, historyEvent, lockPool, openStatuse
 const { invalidAllocation, readAllocationChange, readAllocationText, readCalendarDate, readId } = require('./license-allocation.validation.js');
 const { eligibleRecipientIds, writeNotifications } = require('../notifications/notification.repository.js');
 const { writeAuditEvent } = require('../audit/audit.service.js');
+const { preferBuhNameSql } = require('../organization/buh-name.js');
 const { lockEmployeeAccount, suspendEmployeeAccount } = require('../user-access/access-write-guard.js');
 
 function listFilters(query) {
@@ -75,8 +76,8 @@ async function readExitQueue(db, filters, hideEmployeeCode) {
     totalOutstanding, 'e.id as employeeId', 'e.full_name as employeeName', 'e.work_email as emailAddress',
     'org_division.division_name as divisionName', 'org_department.department_name as departmentName',
     db.raw("DATE_FORMAT(e.exit_date, '%Y-%m-%d') AS exitDate"),
-    db.raw(`CASE WHEN code_owner.id IS NULL THEN org_buh.buh_code
-      ELSE CONCAT('BUH ', org_buh.id) END AS buhName`),
+    db.raw(preferBuhNameSql('org_buh.id', `CASE WHEN code_owner.id IS NULL THEN org_buh.buh_code
+      ELSE CONCAT('BUH ', org_buh.id) END`) + ' AS buhName'),
   ];
   if (!hideEmployeeCode) fields.push('e.employee_code as employeeCode');
   const rows = await employees

@@ -7,6 +7,7 @@ const { demoCondition } = require('../finance/financial-read.service.js');
 const { verifiedDashboardFixturePeriods } = require('../finance/dashboard-fixture-finance.js');
 const { decimalText, readMoney, roundDivide, sumMoney } = require('../finance/cost-calculation.service.js');
 const { restrictToOrganizationGrants } = require('../dashboard/business-dashboard-scope.js');
+const { preferBuhNameSql } = require('../organization/buh-name.js');
 
 const organizationReports = {
   'department-expenditure': { id: 'departmentId', name: 'departmentName', idColumn: 'l.department_id', nameColumn: 'l.department_name' },
@@ -86,8 +87,8 @@ function groupCatalog(query, fields) {
 
 function recordedName(db, { id, nameColumn }) {
   return id === 'buhId'
-    ? db.raw("CASE WHEN EXISTS (SELECT 1 FROM employees code_owner WHERE LOCATE(code_owner.employee_code, l.buh_name) > 0) " +
-      "THEN CONCAT('BUH ', l.buh_id) ELSE l.buh_name END")
+    ? db.raw(preferBuhNameSql('l.buh_id', "CASE WHEN EXISTS (SELECT 1 FROM employees code_owner WHERE LOCATE(code_owner.employee_code, l.buh_name) > 0) " +
+      "THEN CONCAT('BUH ', l.buh_id) ELSE l.buh_name END"))
     : nameColumn;
 }
 

@@ -8,7 +8,7 @@ const { organizationHistoryRepository } = require('./employee-organization-histo
 
 function selectBuhFields(query, db, hideEmployeeBuhCodes) {
   query.leftJoin('employees as buh_reference', 'buh_reference.employee_code', 'b.buh_code')
-    .select('b.id as buh_id', 'b.status as buh_status');
+    .select('b.id as buh_id', 'b.status as buh_status', db.raw("NULLIF(TRIM(b.buh_name), '') AS buh_name"));
   if (!hideEmployeeBuhCodes) {
     query.select('b.buh_code', db.raw("NULLIF(TRIM(buh_reference.full_name), '') AS buh_reference_name"));
     return;
@@ -26,9 +26,12 @@ const headFields = ['h.id as head_id', 'h.employee_code as head_code', 'h.full_n
 
 function parentBuh(row) {
   if (row.buh_id == null) return null;
+  // `name` is the configured BUH Name; `buhName` remains the code owner's name for existing callers.
+  const name = row.buh_name ?? null;
+  const fallback = row.buh_code === null && row.buh_reference_name ? row.buh_reference_name : null;
   return {
-    id: row.buh_id, buhCode: row.buh_code, buhName: row.buh_reference_name, status: row.buh_status,
-    ...(row.buh_code === null && row.buh_reference_name ? { displayLabel: row.buh_reference_name } : {}),
+    id: row.buh_id, name, buhCode: row.buh_code, buhName: row.buh_reference_name, status: row.buh_status,
+    ...(name ?? fallback ? { displayLabel: name ?? fallback } : {}),
   };
 }
 
@@ -39,6 +42,7 @@ function parentDivision(row) {
 function divisionSummary(row) {
   return {
     ...parentDivision(row),
+    status: row.division_status,
     departmentCount: Number(row.department_count),
     employeeCount: Number(row.employee_count),
   };
@@ -65,7 +69,7 @@ function costCenterView(row) {
   return {
     id: row.id, costCenterCode: row.cost_center_code, costCenterName: row.cost_center_name, status: row.status,
     department: parentDepartment(row), division: parentDivision(row),
-    buh: buh && { ...buh, displayLabel: buh.buhName ?? buh.buhCode ?? 'BUH ' + buh.id },
+    buh: buh && { ...buh, displayLabel: buh.name ?? buh.buhName ?? buh.buhCode ?? 'BUH ' + buh.id },
   };
 }
 
@@ -90,7 +94,7 @@ function createOrganizationRepository(database = getDatabase) {
       if (!rows.length) return [];
       const divisions = await db('divisions as v')
         .whereIn('v.buh_id', rows.map((row) => row.buh_id))
-        .select(...divisionFields, 'v.buh_id', ...divisionImpactFields(db))
+        .select(...divisionFields, 'v.status as division_status', 'v.buh_id', ...divisionImpactFields(db))
         .orderBy('v.division_name')
         .orderBy('v.id');
       const byBuh = new Map();
@@ -111,7 +115,7 @@ function createOrganizationRepository(database = getDatabase) {
         .leftJoin('buh_master as b', 'b.id', 'v.buh_id')
         .leftJoin('employees as h', 'h.id', 'b.head_employee_id')
         .modify(selectBuhFields, db, hideEmployeeBuhCodes)
-        .select(...divisionFields, ...headFields, ...divisionImpactFields(db))
+        .select(...divisionFields, 'v.status as division_status', ...headFields, ...divisionImpactFields(db))
         .orderBy('v.division_name')
         .orderBy('v.id');
       if (id !== undefined) divisions.where('v.id', id);
@@ -128,7 +132,7 @@ function createOrganizationRepository(database = getDatabase) {
         .leftJoin('divisions as v', 'v.id', 'd.division_id')
         .leftJoin('buh_master as b', 'b.id', 'v.buh_id')
         .modify(selectBuhFields, db, hideEmployeeBuhCodes)
-        .select(...departmentFields, ...divisionFields, 'd.status as department_status')
+        .select(...departmentFields, ...divisionFields, 'd.status as department_status', 'v.status as division_status')
         .orderBy('d.department_name')
         .orderBy('d.id');
       if (id !== undefined) departments.where('d.id', id);
@@ -138,7 +142,7 @@ function createOrganizationRepository(database = getDatabase) {
         ...parentDepartment(row),
         status: row.department_status,
         employeeEligible: row.department_status === 'active' && row.division_id != null &&
-          (row.buh_id == null || row.buh_status === 'Active'),
+          row.division_status === 'active' && (row.buh_id == null || row.buh_status === 'Active'),
         division: parentDivision(row),
         buh: parentBuh(row),
       }));
@@ -352,15 +356,24 @@ function createOrganizationRepository(database = getDatabase) {
     }
 
     function findBuh(id) {
-      return locked(db('buh_master').where({ id }).first('id', 'buh_code', 'head_employee_id', 'status'));
+      return locked(db('buh_master').where({ id }).first('id', 'buh_code', 'buh_name', 'head_employee_id', 'status'));
     }
 
     async function buhHasDivisions(id) {
-      return Boolean(await db('divisions').where('buh_id', id).first('id'));
+      // Inactive divisions keep their BUH link for history and do not block BUH deactivation.
+      return Boolean(await db('divisions').where({ buh_id: id, status: 'active' }).first('id'));
     }
 
     function findDivision(id) {
-      return locked(db('divisions').where({ id }).first('id', 'division_name', 'buh_id'));
+      return locked(db('divisions').where({ id }).first('id', 'division_name', 'buh_id', 'status'));
+    }
+
+    async function divisionHasActiveDepartments(id) {
+      return Boolean(await db('departments').where({ division_id: id, status: 'active' }).first('id'));
+    }
+
+    function setDivisionStatus(id, status) {
+      return db('divisions').where({ id }).update({ status });
     }
 
     function findDepartment(id) {
@@ -430,13 +443,15 @@ function createOrganizationRepository(database = getDatabase) {
       return db('employees').where({ id }).first('id', 'department_id', 'is_active', 'exit_date').forUpdate();
     }
 
-    async function insertBuh({ buhCode, headEmployeeId, status }) {
-      const [id] = await db('buh_master').insert({ buh_code: buhCode, head_employee_id: headEmployeeId, status });
+    async function insertBuh({ buhCode, buhName = null, headEmployeeId, status }) {
+      const [id] = await db('buh_master').insert({ buh_code: buhCode, buh_name: buhName, head_employee_id: headEmployeeId, status });
       return id;
     }
 
-    function updateBuh(id, { buhCode, headEmployeeId, status }) {
-      return db('buh_master').where({ id }).update({ buh_code: buhCode, head_employee_id: headEmployeeId, status });
+    function updateBuh(id, { buhCode, buhName, headEmployeeId, status }) {
+      return db('buh_master').where({ id }).update({
+        buh_code: buhCode, ...(buhName !== undefined && { buh_name: buhName }), head_employee_id: headEmployeeId, status,
+      });
     }
 
     async function insertDivision({ divisionName, buhId }) {
@@ -487,7 +502,8 @@ function createOrganizationRepository(database = getDatabase) {
       lockEmployeeAccount: (id, actorUserId) => lockEmployeeAccount(db, id, actorUserId),
       clearLinkedAccountRecovery: id => invalidateAccountAccess(db, id),
       suspendEmployeeAccount: (account, audit) => suspendEmployeeAccount(db, account, audit),
-      insertBuh, updateBuh, insertDivision, setDivisionBuh, renameDivision, insertDepartment, updateDepartment,
+      insertBuh, updateBuh, insertDivision, setDivisionBuh, renameDivision, divisionHasActiveDepartments, setDivisionStatus,
+      insertDepartment, updateDepartment,
       setDepartmentStatus, departmentHasActiveDependents, assignEmployeeDepartment,
       listCostCenters, getCostCenter, findCostCenter, isCostCenterLinked, insertCostCenter, updateCostCenter, updateCostCenterStatus,
     };

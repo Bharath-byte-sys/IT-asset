@@ -354,7 +354,7 @@ describe('API authentication routes', () => {
         expect(await screen.findByRole('button', { name: 'View BUH 7' }, lazyRouteWait)).toBeVisible();
         expect(screen.getByRole('button', { name: 'View UNIT-REFERENCE' })).toBeVisible();
         expect(screen.queryByRole('cell', { name: 'UNIT-REFERENCE', exact: true })).not.toBeInTheDocument();
-        const search = screen.getByRole('searchbox', { name: 'Assigned BUH head' });
+        const search = screen.getByRole('searchbox', { name: 'BUH name or assigned head' });
         await browser.type(search, 'example reference');
         await browser.click(screen.getByRole('button', { name: 'Search' }));
         expect(screen.queryByRole('button', { name: 'View BUH 7' })).not.toBeInTheDocument();
@@ -372,10 +372,10 @@ describe('API authentication routes', () => {
         const view = screen.getByRole('button', { name: 'View BUH 7' });
         const row = within(view.closest('tr'));
         expect(row.getAllByRole('cell').map(cell => cell.textContent)).toEqual([
-            'Hidden in preview', 'Unassigned', 'Unassigned', 'Active', 'View',
+            'Not set', 'Hidden in preview', 'Unassigned', 'Unassigned', 'Active', 'View',
         ]);
         expect(screen.getAllByRole('columnheader').map(heading => heading.textContent)).toEqual([
-            'BUH Head Employee Code', 'Assigned BUH Head', 'Head’s Division', 'Status', 'Actions',
+            'BUH Name', 'BUH Head Employee Code', 'Assigned BUH Head', 'Head’s Division', 'Status', 'Actions',
         ]);
         const assignedRow = within(screen.getByRole('button', { name: 'View BUH 8' }).closest('tr'));
         expect(assignedRow.getByRole('cell', { name: 'Preview Division', exact: true })).toBeVisible();
@@ -427,8 +427,8 @@ describe('API authentication routes', () => {
         const browser = userEvent.setup();
         openApp('/dashboard/admin/organization/buh');
         const view = await screen.findByRole('button', { name: 'View BUH 7' }, lazyRouteWait);
-        expect(within(view.closest('tr')).getAllByRole('cell')[0]).toHaveTextContent(/^Unassigned$/);
-        expect(screen.getByRole('searchbox', { name: 'BUH code or head' })).toBeVisible();
+        expect(within(view.closest('tr')).getAllByRole('cell')[1]).toHaveTextContent(/^Unassigned$/);
+        expect(screen.getByRole('searchbox', { name: 'BUH name, code or head' })).toBeVisible();
         await browser.click(screen.getByRole('button', { name: 'View BUH 7' }));
         const detail = within(await screen.findByRole('dialog', { name: 'BUH details' }));
         expect(await detail.findByText('Code unavailable')).toBeVisible();
@@ -591,7 +591,7 @@ it('explains protected codes for a permanent Admin while development passwords r
     openApp('/dashboard/admin/organization/buh');
     expect(await screen.findByRole('cell', { name: 'Hidden while development passwords are enabled' })).toBeVisible();
     expect(screen.getByText(/Confirm your permanent Admin login/)).toBeVisible();
-    expect(screen.getByRole('searchbox', { name: 'Assigned BUH head' })).toBeVisible();
+    expect(screen.getByRole('searchbox', { name: 'BUH name or assigned head' })).toBeVisible();
     await browser.click(screen.getByRole('button', { name: 'View BUH 1' }));
     const dialog = within(await screen.findByRole('dialog', { name: 'BUH details' }));
     expect(await dialog.findByText('Hidden while development passwords are enabled')).toBeVisible();

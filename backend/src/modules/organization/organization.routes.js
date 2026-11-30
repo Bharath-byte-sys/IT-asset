@@ -33,7 +33,7 @@ function createOrganizationRoutes(auth, loadPermissions = listRolePermissions,
   };
 
   const organization = Router();
-  organization.options(['/cost-centers/:id/status', '/departments/:id/status'], statusOrigin);
+  organization.options(['/cost-centers/:id/status', '/departments/:id/status', '/divisions/:id/status'], statusOrigin);
   organization.use(origin);
   organization.get('/buh', ...read, organizationActions, controller.listBuh);
   organization.get('/buh/:id', ...read, organizationActions, controller.getBuh);
@@ -43,6 +43,7 @@ function createOrganizationRoutes(auth, loadPermissions = listRolePermissions,
   organization.get('/divisions/:id', ...read, organizationActions, controller.getDivision);
   organization.post('/divisions', ...write, controller.createDivision);
   organization.put('/divisions/:id', ...write, controller.updateDivision);
+  organization.patch('/divisions/:id/status', statusOrigin, ...write, controller.updateDivisionStatus);
   organization.get('/departments', ...read, organizationActions, controller.listDepartments);
   organization.get('/departments/:id', ...read, organizationActions, controller.getDepartment);
   organization.post('/departments', ...write, controller.createDepartment);

@@ -7,6 +7,7 @@ const { calendarMonth, dayIndex } = require('./cost-calculation.service.js');
 const { calculateCostAllocationPreview } = require('./cost-allocation-preview.service.js');
 const { buildDailySeatUsage, buildDatedPoolStates } = require('./cost-allocation-seat-history.js');
 const { dateColumn, demoCondition, periodRows, subscriptionScope } = require('./financial-read.service.js');
+const { preferBuhNameSql } = require('../organization/buh-name.js');
 
 const revisionActions = ['seat_capacity_revised', 'price_and_capacity_revised', 'price_revised', 'financial_terms_revised'];
 
@@ -30,8 +31,8 @@ async function readDepartments(db, departmentIds) {
     .leftJoin('buh_master as b', 'b.id', 'v.buh_id')
     .select('d.id as departmentId', 'd.department_name as departmentName', 'v.id as divisionId', 'v.division_name as divisionName',
       'b.id as buhId',
-      db.raw("CASE WHEN EXISTS (SELECT 1 FROM employees AS code_owner WHERE LOCATE(code_owner.employee_code, b.buh_code) > 0) " +
-        "THEN CONCAT('BUH ', b.id) ELSE b.buh_code END AS buhName"));
+      db.raw(preferBuhNameSql('b.id', "CASE WHEN EXISTS (SELECT 1 FROM employees AS code_owner WHERE LOCATE(code_owner.employee_code, b.buh_code) > 0) " +
+        "THEN CONCAT('BUH ', b.id) ELSE b.buh_code END") + ' AS buhName'));
   return new Map(rows.map(row => [row.departmentId, row]));
 }
 
@@ -62,8 +63,8 @@ function loadMemberships(db, ids, firstDate, lastDate) {
     .where(group => group.whereNull('h.effective_to').orWhere('h.effective_to', '>', firstDate))
     .select('h.employee_id as employeeId', 'h.department_id as departmentId', 'h.department_name as departmentName',
       'h.division_id as divisionId', 'h.division_name as divisionName', 'h.buh_id as buhId',
-      db.raw("CASE WHEN EXISTS (SELECT 1 FROM employees AS code_owner WHERE LOCATE(code_owner.employee_code, h.buh_label) > 0) " +
-        "THEN CONCAT('BUH ', h.buh_id) ELSE h.buh_label END AS buhName"),
+      db.raw(preferBuhNameSql('h.buh_id', "CASE WHEN EXISTS (SELECT 1 FROM employees AS code_owner WHERE LOCATE(code_owner.employee_code, h.buh_label) > 0) " +
+        "THEN CONCAT('BUH ', h.buh_id) ELSE h.buh_label END") + ' AS buhName'),
       dateColumn(db, 'h.effective_from', 'effectiveFrom'), dateColumn(db, 'h.effective_to', 'effectiveTo'));
 }
 

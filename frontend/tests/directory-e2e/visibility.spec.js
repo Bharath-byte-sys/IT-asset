@@ -195,13 +195,13 @@ for (const width of [1440, 768, 375]) {
     await expect(page.locator('tbody tr')).toHaveCount(1);
     await page.getByRole('combobox', { name: 'Filter by status' }).selectOption('');
     await expect(page).toHaveURL(url => !url.searchParams.has('status'));
-    await page.getByRole('searchbox', { name: 'BUH code or head' }).fill('syn-buh-1');
+    await page.getByRole('searchbox', { name: 'BUH name, code or head' }).fill('syn-buh-1');
     await page.getByRole('button', { name: 'Search', exact: true }).click();
     await expect(page).toHaveURL(url => url.searchParams.get('q') === 'syn-buh-1' && !url.searchParams.has('status'));
     await expect(page.getByRole('button', { name: 'View SYN-BUH-1', exact: true })).toBeVisible();
     await page.reload();
     await expect(page.locator('tbody tr')).toHaveCount(1);
-    await expect(page.getByRole('searchbox', { name: 'BUH code or head' })).toHaveValue('syn-buh-1');
+    await expect(page.getByRole('searchbox', { name: 'BUH name, code or head' })).toHaveValue('syn-buh-1');
     await expectBuhColumns(page);
     const viewBuh = page.getByRole('button', { name: 'View SYN-BUH-1', exact: true });
     await viewBuh.focus();

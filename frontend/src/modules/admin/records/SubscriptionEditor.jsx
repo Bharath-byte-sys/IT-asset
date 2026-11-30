@@ -321,7 +321,7 @@ function DraftFields({ item, domain, saving, setSaving, onClose, onSaved, handle
                 </label>
                 {depth >= 1 && <ScopeSelect label="BUH" value={buhId} onChange={value => update('buhId', value)}
                     choice={buhs} options={eligibleBuhs} required={!savedUnownedScope}
-                    name={item => item.headEmployee?.fullName || item.buhName || item.buhCode || 'BUH ' + item.id}
+                    name={item => item.name || item.headEmployee?.fullName || item.buhName || item.buhCode || 'BUH ' + item.id}
                     placeholder={savedUnownedScope ? 'No parent BUH' : 'Select a BUH'}/>}
             </div>
             {depth >= 2 && <div className="subscription-form-row">

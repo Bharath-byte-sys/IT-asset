@@ -2,7 +2,7 @@
 
 const {
   readId, readBuh, readDivisionCreate, readDivisionBuh, readDepartment, readEmployeeDepartment, readEmployeeTransfer, readFilters,
-  readCostCenter, readCostCenterFilters, readCostCenterStatusChange, readDepartmentStatusChange,
+  readCostCenter, readCostCenterFilters, readCostCenterStatusChange, readDepartmentStatusChange, readDivisionStatusChange,
   readEmployeeDirectoryFilters, readEmployeeManagerFilters, readEmployeeCreate, readEmployeeEdit,
   readEmployeeActivation, readEmployeeDeactivation,
 } = require('./organization.validation.js');
@@ -79,6 +79,11 @@ function createOrganizationController(service) {
       const { buhId, expectedImpact, divisionName } = readDivisionBuh(request.body);
       const item = await service.updateDivision(itemId(request), buhId, expectedImpact, protectedReadOptions(response),
         actorId(response), { ipAddress: request.ip, ...(divisionName && { divisionName }) });
+      response.json({ item: hideProtectedHeadCode(response, item) });
+    },
+    async updateDivisionStatus(request, response) {
+      const item = await service.updateDivisionStatus(itemId(request), readDivisionStatusChange(request.body),
+        protectedReadOptions(response), actorId(response), { ipAddress: request.ip });
       response.json({ item: hideProtectedHeadCode(response, item) });
     },
     async listDepartments(request, response) {

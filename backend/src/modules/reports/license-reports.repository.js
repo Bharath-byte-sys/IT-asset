@@ -10,6 +10,7 @@ const { assignedOrganizations, assignmentScope } = require('../licenses/license-
 const { operationalSubscriptions } = require('../subscriptions/subscription-demo.repository.js');
 const { currentFinancialRecord } = require('../subscriptions/subscription-financial.repository.js');
 const { sortReportRows } = require('./report-sort.js');
+const { labelCollation } = require('../organization/buh-name.js');
 
 const commonFields = [
   's.id as subscriptionId', 's.subscription_name as subscriptionName', 's.status as subscriptionStatus',
@@ -39,10 +40,15 @@ function savedBuhLabels(db) {
 async function readBuhPrivacy(db, source) {
   const keys = (await protectedBuhLabels(db, source)).map(row => row.labelKey);
   return (id, label) => {
-    if (!keys.length) return label;
     // Only matched labels need exact-byte comparison. Keep the membership scan free of a privacy join.
-    return db.raw('CASE WHEN CAST(?? AS BINARY) IN (' + keys.map(() => '?').join(', ') + ") THEN CONCAT('BUH ', ??) ELSE ?? END",
-      [label, ...keys, id, label]);
+    const fallback = keys.length
+      ? db.raw('CASE WHEN CAST(?? AS BINARY) IN (' + keys.map(() => '?').join(', ') + ") THEN CONCAT('BUH ', ??) ELSE ?? END",
+        [label, ...keys, id, label])
+      : label;
+    // A configured BUH Name, read from the current master by the recorded BUH id, is the preferred label.
+    return db.raw("COALESCE((SELECT NULLIF(TRIM(configured_buh.buh_name), '') FROM buh_master AS configured_buh " +
+      'WHERE configured_buh.id = ??) COLLATE ' + labelCollation + ', CONVERT(?? USING utf8mb4) COLLATE ' + labelCollation + ')',
+    [id, fallback]);
   };
 }
 

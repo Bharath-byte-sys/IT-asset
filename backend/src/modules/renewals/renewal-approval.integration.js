@@ -1,6 +1,7 @@
 'use strict';
 
 const { renewableSubscription } = require('./renewal.repository.js');
+const { configuredBuhNameSql, preferBuhNameSql } = require('../organization/buh-name.js');
 
 async function findRenewalApproval(db, row) {
   if (row.renewalId == null) return null;
@@ -59,8 +60,8 @@ async function buildRenewalApprovalSnapshot(db, row) {
       'manager_employee.full_name as responsibleManagerName', 's.responsible_it_manager_user_id as responsibleManagerId',
       db.raw("DATE_FORMAT(term.billing_start_date, '%Y-%m-%d') AS billingStartDate"),
       'd.department_name as departmentName', 'v.division_name as divisionName',
-      db.raw("CASE WHEN code_owner.id IS NULL THEN b.buh_code " +
-        "WHEN LOCATE(b.buh_code, head.full_name) = 0 THEN head.full_name ELSE CONCAT('BUH ', b.id) END AS buhName"),
+      db.raw(preferBuhNameSql('b.id', "CASE WHEN code_owner.id IS NULL THEN b.buh_code " +
+        "WHEN LOCATE(b.buh_code, head.full_name) = 0 THEN head.full_name ELSE CONCAT('BUH ', b.id) END") + ' AS buhName'),
       'financial.unit_price as unitPrice', 'financial.discount_amount as discountAmount',
       'financial.pricing_model as pricingModel', 'financial.tax_percentage as taxPercentage',
       'financial.tax_amount as taxAmount', 'financial.monthly_equivalent as monthlyEquivalent');

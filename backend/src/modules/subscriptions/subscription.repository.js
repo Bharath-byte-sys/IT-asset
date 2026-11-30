@@ -187,7 +187,8 @@ async function readCatalog(db, options) {
     options?.includeContactChoices ? managerAccounts(db).select('u.id', 'e.full_name as fullName')
       .orderBy(['e.full_name', 'u.id']) : [],
     db('buh_master as b').leftJoin('employees as head', 'head.id', 'b.head_employee_id')
-      .select('b.id', db.raw("COALESCE(head.full_name, CONCAT('BUH ', b.id)) as buhName")).orderBy(['buhName', 'b.id']),
+      .select('b.id', db.raw("COALESCE(NULLIF(TRIM(b.buh_name), ''), head.full_name, CONCAT('BUH ', b.id)) as buhName"))
+      .orderBy(['buhName', 'b.id']),
     db('divisions').select('id', 'division_name as divisionName', 'buh_id as buhId').orderBy(['division_name', 'id']),
     db('departments as d').leftJoin('divisions as v', 'v.id', 'd.division_id')
       .select('d.id', 'd.department_name as departmentName', 'd.division_id as divisionId', 'v.buh_id as buhId')

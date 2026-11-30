@@ -4,6 +4,7 @@ const { createHash } = require('node:crypto');
 const { AuthError } = require('../auth/auth.service.js');
 const { readDraftNotes, readSubscriptionId } = require('../subscriptions/subscription-draft.validation.js');
 const { prepareOpeningPurchase, postOpeningPurchase, readPurchase } = require('../subscriptions/subscription-purchase.service.js');
+const { preferBuhNameSql } = require('../organization/buh-name.js');
 
 function workflowConflict(message) {
   return new AuthError(409, 'SUBSCRIPTION_APPROVAL_CONFLICT', message);
@@ -28,8 +29,8 @@ async function approvalOrganization(trx, subscription) {
   const buh = buhId == null ? null : await trx('buh_master as b').where({ 'b.id': buhId, 'b.status': 'Active' })
     .leftJoin('employees as code_owner', 'code_owner.employee_code', 'b.buh_code')
     .leftJoin('employees as head', 'head.id', 'b.head_employee_id')
-    .first('b.id', trx.raw("CASE WHEN code_owner.id IS NULL THEN b.buh_code " +
-      "WHEN LOCATE(b.buh_code, head.full_name) = 0 THEN head.full_name ELSE CONCAT('BUH ', b.id) END AS buhName"))
+    .first('b.id', trx.raw(preferBuhNameSql('b.id', "CASE WHEN code_owner.id IS NULL THEN b.buh_code " +
+      "WHEN LOCATE(b.buh_code, head.full_name) = 0 THEN head.full_name ELSE CONCAT('BUH ', b.id) END") + ' AS buhName'))
     .forShare();
   if (buhId != null && !buh) throw invalid();
   if (costCenterId != null && (!department || !await trx('cost_centers')
