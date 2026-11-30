@@ -15,7 +15,7 @@ const shorthand = { pools: 1, purchasedSeats: 10, assignedSeats: 4, pendingSeats
   occupiedSeats: 5, unusedSeats: 5, utilizationPercentage: 40, assignedUtilizationPercentage: 40,
   occupancyPercentage: 50, unusedPercentage: 50 };
 
-function fixture(t, rows, organizations = []) {
+function fixture(t, rows, organizations = [], missingEvidence = 0) {
   const db = knex({ client: 'mysql2' });
   const queries = [];
   t.after(() => db.destroy());
@@ -25,6 +25,7 @@ function fixture(t, rows, organizations = []) {
     if (compiled.sql.startsWith('select DATE_FORMAT(UTC_DATE()')) return { asOf };
     if (compiled.sql.startsWith('select distinct `labels`.`labelKey`')) return [];
     if (compiled.sql.includes('count(*) as `assignedSeats`')) return organizations;
+    if (compiled.sql.includes('count(distinct `pool`.`id`) as `total`')) return { total: missingEvidence };
     return rows;
   } });
   return { db, queries };
@@ -40,8 +41,9 @@ test('license utilization counts a shared pool once and separates ownership from
   const result = await readLicenseReport(db, 'license-utilization', { buhId: 4, divisionId: 9, departmentId: 22,
     vendorId: 18, productId: 16, q: '50%_!', status: 'active' });
   assert.equal(result.asOf, asOf);
-  const { organizationNote, ...metrics } = result.summary;
+  const { organizationNote, snapshotDate, snapshotBasis, ...metrics } = result.summary;
   assert.deepEqual(metrics, shorthand);
+  assert.deepEqual([snapshotDate, snapshotBasis], [asOf, 'current']);
   assert.match(organizationNote, /full license pool/u);
   assert.equal(result.rows[0].monthlyUnusedCost, undefined);
   assert.deepEqual(result.rows[0].allocationOrganizations.map(scope => [scope.departmentId, scope.assignedSeats]),
@@ -58,8 +60,8 @@ test('license utilization counts a shared pool once and separates ownership from
   assert.match(queries[4].sql, /\x60assigned\x60\.\x60status\x60 = \?.*\x60assigned\x60\.\x60active_seat_number\x60 is not null/u);
   assert.doesNotMatch(queries[4].sql, /LOCATE\(|hidden_buh/u);
   assert.ok(queries[4].bindings.includes('allocated'));
-  await assert.rejects(readLicenseReport(db, 'license-utilization', { from: '2026-11-26' }),
-    { code: 'HISTORICAL_LICENSE_SNAPSHOT_UNAVAILABLE' });
+  await assert.rejects(readLicenseReport(db, 'license-utilization', { from: '2026-11-28' }),
+    { code: 'LICENSE_SNAPSHOT_IN_FUTURE' });
   assert.equal(queries.length, 6);
 });
 
@@ -112,11 +114,27 @@ test('unused monthly cost uses compatible genuine quoted seats and excludes demo
   assert.match(queries[2].sql, /sum\(\x60priced_pool\x60\.\x60purchased_quantity\x60\)/u);
 });
 
-test('unused-license reports require current dates while historical pricing and capacity semantics await approval', async t => {
-  const { db, queries } = fixture(t, [basePool]);
-  await assert.rejects(readLicenseReport(db, 'unused-licenses', { to: '2026-11-26' }),
-    { code: 'HISTORICAL_LICENSE_SNAPSHOT_UNAVAILABLE' });
-  assert.equal(queries.length, 1);
+test('past-date license reports read recorded capacity, event-timeline seats and the period price at end of day UTC', async t => {
+  const { db, queries } = fixture(t, [basePool], [], 2);
+  const result = await readLicenseReport(db, 'unused-licenses', { from: '2026-11-01', to: '2026-11-26' });
+  assert.equal(result.asOf, '2026-11-26');
+  assert.deepEqual(result.rows.map(row => [row.poolId, row.currency, row.monthlyUnusedCost]), [[1, 'USD', '62.50']]);
+  assert.equal(result.summary.snapshotBasis, 'end of day UTC');
+  assert.equal(result.summary.poolsWithoutCapacityEvidence, 2);
+  assert.match(result.summary.snapshotNote, /^2 pools have no recorded capacity for this date and are excluded\./u);
+  const at = '2026-11-26 23:59:59.999';
+  const pools = queries.find(query => query.sql.includes('as `purchasedSeats`'));
+  assert.match(pools.sql, /\x60cap\x60\.\x60purchased_quantity\x60 as \x60purchasedSeats\x60/u);
+  assert.match(pools.sql, /join \x60license_pool_capacity_history\x60 as \x60cap\x60/u);
+  assert.match(pools.sql, /license_allocation_history AS h WHERE h\.license_allocation_id = \x60seat\x60\.\x60id\x60 AND h\.occurred_at <= \?/u);
+  assert.match(pools.sql, /sum\(\x60priced_cap\x60\.\x60purchased_quantity\x60\)/u);
+  assert.doesNotMatch(pools.sql, /\x60pool\x60\.\x60status\x60 = \?/u);
+  assert.ok(pools.bindings.includes(at));
+  assert.ok(pools.bindings.includes('2026-11-26'));
+  const missing = queries.find(query => query.sql.includes('count(distinct `pool`.`id`)'));
+  assert.match(missing.sql, /\x60cap\x60\.\x60id\x60 is null/u);
+
+  await assert.rejects(readLicenseReport(db, 'unused-licenses', { to: '2026-11-28' }), { code: 'LICENSE_SNAPSHOT_IN_FUTURE' });
 });
 
 test('employee report intersects recorded UTC allocation occupancy and filters using assignment snapshots', async t => {

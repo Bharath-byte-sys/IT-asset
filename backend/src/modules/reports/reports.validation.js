@@ -30,8 +30,12 @@ function isoDate(value, label) {
 }
 
 function readDates(query, definition) {
-  if (definition.dateMode === 'snapshot' && dateKeys.some(key => Object.hasOwn(query, key))) {
-    throw invalid('This report uses the current UTC capacity snapshot.');
+  // Capacity reports are point-in-time snapshots: an optional single "as of" date sent as `to`.
+  if (definition.dateMode === 'snapshot') {
+    if (dateKeys.some(key => key !== 'to' && Object.hasOwn(query, key))) {
+      throw invalid('Choose a single "as of" date for this report.');
+    }
+    return query.to === undefined ? {} : { to: isoDate(query.to, 'as of date') };
   }
   if (query.financialYear !== undefined) {
     if (query.from !== undefined || query.to !== undefined) {

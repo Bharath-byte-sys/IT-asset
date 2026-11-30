@@ -487,6 +487,32 @@ async function verifyWorkflow(db, fixture) {
   ]);
   assert.deepEqual((await report('department-expenditure', reportFilters)).rows, postedDepartmentRows);
 
+  // PRD §5.12: past-date utilization and unused-license snapshots keep the capacity, seats and price of that day,
+  // even after the later capacity revision and renewal.
+  const mainPoolOn = async (type, to) => {
+    const result = await report(type, { to, pageSize: '100' });
+    return { row: result.rows.find(row => row.poolId === main.pool.id), summary: result.summary };
+  };
+  const seats = row => row && [row.purchasedSeats, row.assignedSeats, row.unusedSeats];
+  const beforePurchase = await mainPoolOn('license-utilization', '2026-11-30');
+  assert.equal(beforePurchase.row, undefined);
+  assert.equal(beforePurchase.summary.poolsWithoutCapacityEvidence, 0);
+  const december31 = await mainPoolOn('license-utilization', '2026-12-31');
+  assert.deepEqual(seats(december31.row), [20, 2, 18]);
+  assert.equal(december31.summary.snapshotBasis, 'end of day UTC');
+  assert.deepEqual(seats((await mainPoolOn('license-utilization', '2027-01-10')).row), [25, 2, 23]);
+  assert.deepEqual(seats((await mainPoolOn('license-utilization', renewalDay)).row), [30, 2, 28]);
+  const unusedDecember = (await mainPoolOn('unused-licenses', '2026-12-31')).row;
+  assert.deepEqual([unusedDecember.currency, unusedDecember.monthlyUnusedCost], ['USD', '9000.00']);
+  const unusedAfterRevision = (await mainPoolOn('unused-licenses', '2027-01-10')).row;
+  assert.deepEqual([unusedAfterRevision.currency, unusedAfterRevision.monthlyUnusedCost], ['USD', '12650.00']);
+  assert.deepEqual(await db('license_pool_capacity_history').where('license_pool_id', main.pool.id)
+    .orderBy('id').select('purchased_quantity', 'source'),
+  [{ purchased_quantity: 20, source: 'created' }, { purchased_quantity: 25, source: 'changed' },
+    { purchased_quantity: 30, source: 'changed' }]);
+  await assert.rejects(db('license_pool_capacity_history').where('license_pool_id', main.pool.id).delete(),
+    { code: 'ER_SIGNAL_EXCEPTION' });
+
   const secondAssignment = await allocations.allocate({ poolId: secondary.pool.id, employeeId: workers.Replacement,
     effectiveDate: renewalDay, reason: 'Fixture second assignment before exit' }, manager.id);
   const thirdAssignment = await allocations.allocate({ poolId: additionalPool.id, employeeId: workers.Replacement,

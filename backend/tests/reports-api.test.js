@@ -111,7 +111,9 @@ test('reports and both exports use the same authorized filters and rows', async 
     finance + '?financialYear=2026', finance + '?financialYear=2026&financialYearStartMonth=4&from=2026-04-01',
     finance + '?buhId=0', finance + '?sort=inside_sql', finance + '?direction=up', finance + '?renewalStatus=expired',
     finance + '?vendorId=1&vendorId=2', finance + '?pageSize=101', finance + '/export?format=csv',
-    'license-utilization?to=2026-12-05',
+    // Capacity snapshots accept one "as of" date (`to`), never a range or financial year.
+    'license-utilization?from=2026-12-01', 'license-utilization?from=2026-12-01&to=2026-12-05',
+    'unused-licenses?financialYear=2026', 'license-utilization?to=2026-02-31',
   ]) assert.equal((await request(path, 1)).status, 400, path);
   assert.equal((await request('unknown', 1)).status, 404);
   assert.deepEqual(calls, []);

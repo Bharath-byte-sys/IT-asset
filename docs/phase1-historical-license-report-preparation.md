@@ -1,5 +1,20 @@
 # Historical license report preparation
 
+## Implemented on 30 November 2026: the "as of date" option
+
+The License Utilization and Unused License reports now accept one optional **As of date** (API filter `to`). With no date, they show the current inventory, exactly as before.
+
+- **Basis.** The report is an end-of-day UTC snapshot, taken at 23:59:59.999 on the selected date. A date range and a financial year are rejected for these two reports, and so is a future date.
+- **Capacity.** Pool capacity and status come from the new append-only `license_pool_capacity_history` table (migration `20261130000003`). Triggers write a row whenever a pool is created or its capacity or status changes, inside the same transaction. This covers setup, capacity revision and renewal.
+- **Seats.** Seat status comes from each allocation's latest `license_allocation_history` event at or before the snapshot instant, with ties broken by id. Pending and Allocated seats count as occupied; only Allocated seats count as assigned. Organization attribution uses the employee membership effective on the selected date.
+- **Price.** The unused-cost estimate uses the unique financial period effective on the selected date, checked against the subscription's recorded capacity at the snapshot instant. Demo, fixed-price and mismatched quotes are excluded as before.
+- **Baseline.** A pool never updated since creation is recorded from its creation time. Any other pool is recorded from the migration time. Pools without capacity evidence for a date are excluded, and the report shows how many were excluded (`poolsWithoutCapacityEvidence`). An unknown capacity is never shown as a number. On the live database, the six active pools have evidence from 26 November 2026.
+- **Evidence.** The acceptance cases are covered by `backend/tests/phase1-workflow-mysql.test.js`: capacity 20, then 25 after the revision, then 30 after the renewal; unused cost USD 9,000.00, then USD 12,650.00; and earlier dates stay unchanged after later changes. `backend/tests/license-reports.test.js`, `backend/tests/reports-api.test.js` and `frontend/tests/reports-snapshot.test.jsx` cover the query, validation and screen.
+
+The analysis below records the evidence review that led to this option.
+
+## Original preparation
+
 RP04 and RP08 retain the current snapshot behavior. The following inventory and fixture cases prepare a decision about historical License Utilization and Unused License reports. Existing Employee Allocations and License Movement date filters continue to show recorded rows and events.
 
 ## Read-only coverage

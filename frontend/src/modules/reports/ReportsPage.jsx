@@ -25,7 +25,10 @@ const isSame = (left, right) => String(left) === String(right);
 function queryFilters(draft, definition, yearStart) {
     const filters = Object.fromEntries(organizationKeys.map(key => [key, draft[key].trim()]));
     if (definition.type === 'renewal-report') filters.renewalStatus = draft.renewalStatus;
-    if (definition.dateMode !== 'snapshot') {
+    if (definition.dateMode === 'snapshot') {
+        // Capacity reports take one optional "as of" date; empty means the current inventory.
+        filters.to = draft.to;
+    } else {
         if (draft.period === 'financial-year') {
             filters.financialYear = draft.financialYear;
             filters.financialYearStartMonth = yearStart ? String(yearStart) : draft.financialYearStartMonth;
@@ -73,7 +76,16 @@ function ReportSelect({ label, value, options, onChange, placeholder, disabled =
 
 function PeriodFields({ definition, filters, update, yearStart, asOf, dateError, errorId }) {
     if (definition.dateMode === 'snapshot') {
-        return <p className="report-period-note">Current inventory as of {asOf || 'the latest available snapshot'}{asOf ? ' UTC' : ''}.</p>;
+        return <div className="admin-tools__filter-grid report-subgrid">
+            <label className="admin-tools__field">
+                <span>As of date</span>
+                <input type="date" value={filters.to} max={asOf || undefined}
+                    onChange={event => update('to', event.target.value)}/>
+            </label>
+            <p className="report-period-note">{filters.to
+                ? 'Seats and capacity at the end of ' + filters.to + ' UTC.'
+                : 'Current inventory as of ' + (asOf ? asOf + ' UTC' : 'the latest available snapshot') + '. Choose a date to see an earlier day.'}</p>
+        </div>;
     }
 
     return <div className="admin-tools__filter-grid report-subgrid">
@@ -357,6 +369,7 @@ function ReportsWorkspace({ catalog, handleSessionError, initialReport, initialF
                     </button>
                 </div>}
             </div>
+            {data?.summary?.snapshotNote && <p className="report-context-note" role="note">{data.summary.snapshotNote}</p>}
             {data?.summary?.organizationNote && <p className="report-context-note">{data.summary.organizationNote}</p>}
             {data?.summary && <ReportSummary summary={data.summary}/>}
             {exportError && <p className="admin-tools__inline-notice" role="alert">{exportError}</p>}

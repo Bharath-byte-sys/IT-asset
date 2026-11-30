@@ -11,6 +11,7 @@ const { operationalSubscriptions } = require('../subscriptions/subscription-demo
 const { currentFinancialRecord } = require('../subscriptions/subscription-financial.repository.js');
 const { sortReportRows } = require('./report-sort.js');
 const { labelCollation } = require('../organization/buh-name.js');
+const { endOfDay, historicalPoolQuery, withPricingOn } = require('./license-report-history.js');
 
 const commonFields = [
   's.id as subscriptionId', 's.subscription_name as subscriptionName', 's.status as subscriptionStatus',
@@ -83,8 +84,8 @@ function applyFilters(query, filters, scopeAlias, extraSearchFields, assignedOrg
   return query;
 }
 
-function organizationInCurrentPool(db, asOf, filters, search, safeBuh) {
-  const query = assignedOrganizations(db, asOf).whereColumn('assigned.license_pool_id', 'pool.id').select(db.raw('1'));
+function organizationInCurrentPool(db, asOf, filters, search, safeBuh, at) {
+  const query = assignedOrganizations(db, asOf, at).whereColumn('assigned.license_pool_id', 'pool.id').select(db.raw('1'));
   applyOrganizationFilters(query, filters, column => assignmentScope(db, column));
   if (search) {
     const buh = safeBuh(assignmentScope(db, 'buh_id'), assignmentScope(db, 'buh_label', 'buh_name'));
@@ -97,11 +98,11 @@ function organizationInCurrentPool(db, asOf, filters, search, safeBuh) {
   return query;
 }
 
-async function readPoolOrganizations(db, poolIds, asOf, safeBuh) {
+async function readPoolOrganizations(db, poolIds, asOf, safeBuh, at) {
   if (!poolIds.length) return new Map();
   const buhId = assignmentScope(db, 'buh_id');
   const buhLabel = assignmentScope(db, 'buh_label', 'buh_name');
-  const rows = await assignedOrganizations(db, asOf).whereIn('assigned.license_pool_id', poolIds)
+  const rows = await assignedOrganizations(db, asOf, at).whereIn('assigned.license_pool_id', poolIds)
     .select('assigned.license_pool_id as poolId',
       db.raw('?? AS buhId', [buhId]),
       db.raw('MAX(??) AS buhName', [safeBuh(buhId, buhLabel)]),
@@ -136,8 +137,8 @@ function showPoolOrganizations(row, organizations) {
   return { ...row, allocationOrganizations: organizations, allocationOrganizationSummary: distribution.join('\n') || null };
 }
 
-function poolRows(db, filters, assignedOrganizationInPool, safeBuh) {
-  const query = db('subscription_license_pools as pool')
+function currentPoolQuery(db) {
+  return db('subscription_license_pools as pool')
     .join('subscriptions as s', 's.id', 'pool.subscription_id')
     .join('vendors as v', 'v.id', 's.vendor_id')
     .join('products as p', join => join.on('p.id', 's.product_id').andOn('p.vendor_id', 's.vendor_id'))
@@ -147,8 +148,14 @@ function poolRows(db, filters, assignedOrganizationInPool, safeBuh) {
     .leftJoin('divisions as dv', 'dv.id', 's.division_id')
     .leftJoin('buh_master as b', 'b.id', 's.buh_id')
     .where({ 'pool.status': 'active', 's.status': 'active', 'lt.status': 'active' });
+}
+
+// `at` selects a historical end-of-day snapshot; without it the report reads the current pools.
+function poolRows(db, filters, assignedOrganizationInPool, safeBuh, at) {
+  const query = at ? historicalPoolQuery(db, at) : currentPoolQuery(db);
+  const capacity = at ? 'cap.purchased_quantity' : 'pool.purchased_quantity';
   const safeLabel = safeBuh('b.id', 'b.buh_code');
-  query.select(...commonFields, 'pool.id as poolId', 'pool.purchased_quantity as purchasedSeats', 'occupied.seats as occupiedSeats',
+  query.select(...commonFields, 'pool.id as poolId', capacity + ' as purchasedSeats', 'occupied.seats as occupiedSeats',
       'occupied.assigned as assignedSeats', 's.buh_id as buhId', 's.division_id as divisionId', 's.department_id as departmentId',
       'dv.division_name as divisionName', 'd.department_name as departmentName', db.raw('?? AS buhName', [safeLabel]),
       db.raw('?? AS isDemo', [demoCondition(db, { indexBySubscription: true })]));
@@ -370,10 +377,12 @@ async function readLicenseReport(db, type, filters = {}, selectUtilizationRows) 
     return { rows: await readAllocationRows(db, filters, type === 'license-movements'), asOf };
   }
   if (type !== 'license-utilization' && type !== 'unused-licenses') throw new TypeError('Unsupported license report.');
-  if ((filters.from && filters.from !== asOf) || (filters.to && filters.to !== asOf)) {
-    throw new AuthError(400, 'HISTORICAL_LICENSE_SNAPSHOT_UNAVAILABLE',
-      'Choose today for pool utilization and unused license reports. Historical pool capacity is unavailable.');
+  // These reports are point-in-time snapshots. A date range reports its closing date.
+  const snapshotDate = filters.to ?? filters.from ?? asOf;
+  if (snapshotDate > asOf) {
+    throw new AuthError(400, 'LICENSE_SNAPSHOT_IN_FUTURE', 'Choose today or an earlier date for this report.');
   }
+  const at = snapshotDate === asOf ? null : endOfDay(snapshotDate);
 
   const unused = type === 'unused-licenses';
   // Master labels and assignment snapshots can use different collations in older schemas.
@@ -381,21 +390,38 @@ async function readLicenseReport(db, type, filters = {}, selectUtilizationRows) 
   const safeAssignment = unused ? null : await readBuhPrivacy(db,
     savedBuhLabels(db).unionAll([db('employee_organization_history').select('buh_label as label')]));
   const assignedOrganizationInPool = unused ? null
-    : (scope, search) => organizationInCurrentPool(db, asOf, scope, search, safeAssignment);
-  const query = poolRows(db, filters, assignedOrganizationInPool, safeOwner);
-  if (unused) withCurrentPricing(db, query);
+    : (scope, search) => organizationInCurrentPool(db, snapshotDate, scope, search, safeAssignment, at);
+  const query = poolRows(db, filters, assignedOrganizationInPool, safeOwner, at);
+  if (unused) (at ? withPricingOn(db, query, snapshotDate, at) : withCurrentPricing(db, query));
   const records = await query.orderBy('s.subscription_name').orderBy('pool.id');
   const rows = records.map(row => normalizePool(row, unused)).filter(row => !unused || row.unusedSeats > 0);
-  const summary = poolSummary(rows, unused);
-  if (unused) return { rows, summary, asOf };
+  const snapshot = await snapshotContext(db, filters, snapshotDate, at);
+  const summary = { ...poolSummary(rows, unused), ...snapshot };
+  if (unused) return { rows, summary, asOf: snapshotDate };
 
   const selected = selectUtilizationRows ? selectUtilizationRows(rows) : rows;
-  const organizations = await readPoolOrganizations(db, selected.map(row => row.poolId), asOf, safeAssignment);
+  const organizations = await readPoolOrganizations(db, selected.map(row => row.poolId), snapshotDate, safeAssignment, at);
   return {
     rows: selected.map(row => showPoolOrganizations(row, organizations.get(row.poolId) ?? [])),
     summary: { ...summary, organizationNote: utilizationOrganizationNote },
     ...(selectUtilizationRows && { total: rows.length }),
-    asOf,
+    asOf: snapshotDate,
+  };
+}
+
+// Describes the snapshot basis and how many matching pools lack capacity evidence for a past date.
+async function snapshotContext(db, filters, snapshotDate, at) {
+  if (!at) return { snapshotDate, snapshotBasis: 'current' };
+  const missing = applyFilters(historicalPoolQuery(db, at, { missingEvidence: true }), filters, 's',
+    ['d.department_name', 'dv.division_name']);
+  const { total } = await missing.countDistinct('pool.id as total').first();
+  const poolsWithoutCapacityEvidence = Number(total);
+  return {
+    snapshotDate, snapshotBasis: 'end of day UTC', poolsWithoutCapacityEvidence,
+    ...(poolsWithoutCapacityEvidence > 0 && { snapshotNote: poolsWithoutCapacityEvidence +
+      (poolsWithoutCapacityEvidence === 1 ? ' pool has' : ' pools have') +
+      ' no recorded capacity for this date and ' + (poolsWithoutCapacityEvidence === 1 ? 'is' : 'are') +
+      ' excluded. Capacity history starts when it was first recorded.' }),
   };
 }
 
