@@ -4,6 +4,7 @@ const { getDatabase } = require('../../config/database.js');
 const { loadEnvironment } = require('../../config/env.js');
 const { AuthError } = require('../auth/auth.service.js');
 const { writeAuditEvent } = require('../audit/audit.service.js');
+const { readPolicy } = require('../approvals/approvals.repository.js');
 const { calculatePurchaseAmounts, periodInputs, readPurchaseDate, validateRenewalDate } = require('../finance/cost-calculation.service.js');
 const { revisionDate } = require('../licenses/license-capacity-revision.js');
 const { draftRevision, isBillingCycle, isDemoLicenseReference, readDraftNotes, readSubscriptionId } = require('./subscription-draft.validation.js');
@@ -47,8 +48,9 @@ function readPurchase(body, demo) {
     throw invalid('Use the supported license purchase fields.');
   }
   const planName = requiredText(body.planName, 'plan name');
-  const licenseTypeId = positiveInteger(body.licenseTypeId, maxId, 'license type');
-  const purchasedQuantity = positiveInteger(body.purchasedQuantity, maxFinancialQuantity, 'purchased quantity');
+  const isFixedWithoutSeats = !demo && body.licenseTypeId === null && body.purchasedQuantity === 0 && body.pricingModel === 'fixed';
+  const licenseTypeId = isFixedWithoutSeats ? null : positiveInteger(body.licenseTypeId, maxId, 'license type');
+  const purchasedQuantity = isFixedWithoutSeats ? 0 : positiveInteger(body.purchasedQuantity, maxFinancialQuantity, 'purchased quantity');
   const currency = typeof body.currency === 'string' ? body.currency.trim().toUpperCase() : '';
   if (!/^[A-Z]{3}$/u.test(currency)) throw invalid('Enter a three-letter currency code.');
   const { billingCycle } = body;
@@ -60,7 +62,7 @@ function readPurchase(body, demo) {
     if (typeof body.revision !== 'string' || !/^[a-f0-9]{64}$/u.test(body.revision)) {
       throw invalid('Reload the Draft and use its current revision.');
     }
-    if (body.verified !== true) throw invalid('Confirm the purchased seats and entitlement against the purchase records.');
+    if (body.verified !== true) throw invalid('Confirm the contract details against the purchase records.');
   }
   const reason = demo ? 'DEMO / NOT REAL PROCUREMENT - license entitlement activation (zero cost)' : requiredText(body.reason, 'purchase reason');
   const inputs = demo ? {} : periodInputs({ ...body, currency, billingCycle });
@@ -127,8 +129,11 @@ async function prepareOpeningPurchase(db, id, purchase, { demo = false, original
     .join('vendors as v', 'v.id', 'p.vendor_id')
     .where({ 'p.id': subscription.productId, 'v.id': subscription.vendorId, 'p.status': 'active', 'v.status': 'active' })
     .first('category.category_name as name', ...(forApproval ? ['v.vendor_name as vendorName', 'p.product_name as productName'] : [])).forShare();
-  if (!catalog || catalog.name === 'Domain Registration') {
-    throw conflict('Choose a subscription with an active vendor, active product, and purchased seat entitlement.');
+  if (!catalog) throw conflict('Choose a subscription with an active vendor and active product.');
+  const isDomain = catalog.name === 'Domain Registration';
+  if (isDomain !== (purchase.licenseTypeId === null)) {
+    throw conflict(isDomain ? 'Use a fixed-price purchase without seats for domain registration.'
+      : 'Confirm the purchased seat entitlement for this subscription.');
   }
   const term = await currentSubscriptionTerm(db, id).first('id', 'billing_cycle', 'plan_name',
     db.raw("DATE_FORMAT(start_date, '%Y-%m-%d') as startDate"),
@@ -159,27 +164,32 @@ async function prepareOpeningPurchase(db, id, purchase, { demo = false, original
     throw conflict('This subscription already has financial or renewal records. Review its opening purchase separately.');
   }
 
-  const type = await db('license_types').where({ id: purchase.licenseTypeId, status: 'active' }).first('code', ...(forApproval ? ['name'] : [])).forShare();
-  if (!type) throw conflict('Select an active license type.');
-  const typeCode = type.code.toUpperCase();
-  if (demo ? typeCode !== 'DEMO-NAMED-SEAT' : typeCode.startsWith('DEMO-')) {
-    throw conflict('Select a license type for this purchase workflow.');
+  let type = null;
+  if (!isDomain) {
+    type = await db('license_types').where({ id: purchase.licenseTypeId, status: 'active' })
+      .first('code', ...(forApproval ? ['name'] : [])).forShare();
+    if (!type) throw conflict('Select an active license type.');
+    const typeCode = type.code.toUpperCase();
+    if (demo ? typeCode !== 'DEMO-NAMED-SEAT' : typeCode.startsWith('DEMO-')) {
+      throw conflict('Select a license type for this purchase workflow.');
+    }
   }
   // Pool creation locks the subscription first. While it remains Draft, neither
   // capacity revisions nor allocation can proceed, so an existing matching pool is read-only here.
   const pools = await db('subscription_license_pools').where({ subscription_id: id })
     .select('id', 'license_type_id', 'purchased_quantity', 'status');
   const existingPool = pools[0];
+  if (isDomain && existingPool) throw conflict('Review the existing license pools before activating this domain registration.');
   if (pools.length > 1 || (existingPool && (Number(existingPool.license_type_id) !== purchase.licenseTypeId
       || Number(existingPool.purchased_quantity) !== purchase.purchasedQuantity || existingPool.status !== 'active'))) {
     throw conflict('The opening purchase must match the existing single active pool and its purchased quantity.');
   }
 
-  return { subscription, catalog, term, type, purchase, existingPool };
+  return { subscription, catalog, term, type, purchase, existingPool, isDomain };
 }
 
 async function postOpeningPurchase(db, id, opening, actorUserId, { originalDemo = false } = {}) {
-  const { subscription, term, purchase, existingPool } = opening;
+  const { subscription, term, purchase, existingPool, isDomain } = opening;
   const termValues = {
     plan_name: purchase.planName, billing_cycle: purchase.billingCycle,
     start_date: term?.startDate ?? purchase.effectiveFrom, billing_start_date: term?.billingStartDate ?? purchase.effectiveFrom,
@@ -204,8 +214,8 @@ async function postOpeningPurchase(db, id, opening, actorUserId, { originalDemo 
     quantity: purchase.purchasedQuantity, effective_from: purchase.effectiveFrom,
     change_reason: purchase.reason, changed_by: actorUserId,
   });
-  let poolId = existingPool?.id;
-  if (poolId == null) {
+  let poolId = existingPool?.id ?? null;
+  if (!isDomain && poolId == null) {
     [poolId] = await db('subscription_license_pools').insert({
       subscription_id: id, license_type_id: purchase.licenseTypeId, purchased_quantity: purchase.purchasedQuantity,
     });
@@ -229,6 +239,13 @@ async function postOpeningPurchase(db, id, opening, actorUserId, { originalDemo 
 
 async function activatePurchase(db, id, purchase, actorUserId, demo, originalDemo = false, audit = null) {
   const opening = await prepareOpeningPurchase(db, id, purchase, { demo, originalDemo });
+  if (!demo) {
+    const { requiresApproval } = require('../approvals/approvals.service.js');
+    const policy = await readPolicy(db, true);
+    if (policy && requiresApproval(policy, opening.purchase.amounts.total_amount, opening.purchase.currency)) {
+      throw new AuthError(409, 'PURCHASE_APPROVAL_REQUIRED', 'Submit this purchase for approval before activating it.');
+    }
+  }
   const result = await postOpeningPurchase(db, id, opening, actorUserId, { originalDemo });
   if (audit) await writeAuditEvent(db, {
     actorUserId, module: 'subscriptions', action: 'opening_purchase_activated', recordId: id,

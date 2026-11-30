@@ -1,6 +1,8 @@
 'use strict';
 
 const { createHash } = require('node:crypto');
+const { assertDashboardFinanceFixtureDatabase, fixtureFinancialReason, fixtureMonth, fixturePresets } =
+  require('../../config/dashboard-finance-fixture.js');
 const { AuthError } = require('../auth/auth.service.js');
 const { writeAuditEvent } = require('../audit/audit.service.js');
 const { isBillingCycle, isDemoLicenseReference, readSubscriptionId } = require('../subscriptions/subscription-draft.validation.js');
@@ -214,6 +216,7 @@ async function successorTerm(db, period, revision, date) {
 async function revisePoolCapacity(db, id, body, actorUserId, audit = {}) {
   const poolId = readSubscriptionId(id);
   const input = readRevision(body);
+  if (audit.dashboardFinanceFixture === true) await assertDashboardFinanceFixtureDatabase(db);
   // Like license allocation, take the parent pool lock before the subscription lock.
   const pool = await db('subscription_license_pools').where({ id: poolId })
     .first('id', 'subscription_id as subscriptionId', 'purchased_quantity as purchasedQuantity').forUpdate();
@@ -235,7 +238,25 @@ async function revisePoolCapacity(db, id, body, actorUserId, audit = {}) {
   if (state.period.maximumAllowedUsers != null && input.purchasedQuantity > state.period.maximumAllowedUsers) {
     throw invalid('Purchased quantity must not exceed the saved maximum allowed users.');
   }
-  const financial = revisedTermsAndAmounts(input, state.period, demo);
+  let fixturePreset;
+  if (audit.dashboardFinanceFixture === true) {
+    fixturePreset = fixturePresets.find(item => item.id === Number(pool.subscriptionId));
+    if (!fixturePreset || !demo
+        || subscription.subscription_reference_id !== 'DEMO-LICENSE-ORIGINAL-' + fixturePreset.id
+        || !state.period.changeReason?.startsWith('DEMO / NOT REAL PROCUREMENT')
+        || state.period.currency !== 'INR' || state.period.unitPrice !== '0.00' || state.period.totalAmount !== '0.00'
+        || input.reason !== fixtureFinancialReason || input.effectiveFrom !== fixtureMonth + '-01'
+        || input.purchasedQuantity !== fixturePreset.purchasedQuantity
+        || input.purchasedQuantity !== previousPurchasedQuantity) {
+      throw blocked('The dashboard finance fixture revision does not match its original demo purchase.');
+    }
+  }
+  const financial = revisedTermsAndAmounts(input, state.period, demo && !fixturePreset);
+  if (fixturePreset && (financial.termChanged || financial.metadata.pricing_model !== 'per_seat'
+      || financial.metadata.exchange_rate !== null || financial.amounts.discount_amount !== '0.00'
+      || financial.amounts.tax_amount !== '0.00' || financial.amounts.monthly_equivalent !== fixturePreset.defaultMonthlyCost)) {
+    throw blocked('The dashboard finance fixture revision must preserve terms and match its preset price.');
+  }
   const { highestSeat } = await db('license_allocations').where({ license_pool_id: poolId })
     .max('active_seat_number as highestSeat').first();
   if (Number(highestSeat) > input.purchasedQuantity) {
@@ -250,7 +271,8 @@ async function revisePoolCapacity(db, id, body, actorUserId, audit = {}) {
     .update({ effective_to: db.raw('DATE_SUB(?, INTERVAL 1 DAY)', [date]) });
   if (closed !== 1) throw blocked('The financial period changed. Reload and try again.');
   const termId = await successorTerm(db, state.period, financial, date);
-  const changeReason = demo ? 'DEMO / NOT REAL PROCUREMENT - ' + [...input.reason].slice(0, 223).join('') : input.reason;
+  const changeReason = demo && !fixturePreset
+    ? 'DEMO / NOT REAL PROCUREMENT - ' + [...input.reason].slice(0, 223).join('') : input.reason;
   const [financialPeriodId] = await db('subscription_financial_history').insert({
     ...financial.amounts, ...financial.metadata, subscription_term_id: termId, currency: state.period.currency,
     quantity: input.purchasedQuantity, effective_from: date,

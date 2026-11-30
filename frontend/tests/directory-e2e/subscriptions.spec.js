@@ -239,7 +239,7 @@ test('register displays saved subscriptions and their available fields after rel
     await expect(editDetails.getByRole('combobox', { name: 'BUH', exact: true })).toHaveValue('');
     await expect(editDetails.getByRole('combobox', { name: 'Division', exact: true })).toHaveValue('41');
     await expect(editDetails.getByRole('button', { name: 'Save Draft' })).toBeEnabled();
-    await expect(organization.getByRole('button', { name: 'Edit ' + subscriptions[1].subscriptionName })).toBeDisabled();
+    await expect(organization.getByRole('button', { name: 'Edit ' + subscriptions[1].subscriptionName })).toHaveCount(0);
     await page.keyboard.press('Escape');
     await expect(edit).toBeFocused();
 
@@ -580,8 +580,8 @@ test('authorized Add and Edit save drafts, keep failed inputs, and reload update
     expect(Object.fromEntries(params)).toMatchObject({ departmentId: '63', minCost: '10.00', costCurrency: 'USD', page: '1' });
     state.canEdit = false;
     await page.reload();
-    await expect(page.getByRole('button', { name: 'Add Subscription' })).toBeDisabled();
-    await expect(page.getByRole('button', { name: 'Edit Test Renamed Draft' })).toBeDisabled();
+    await expect(page.getByRole('button', { name: 'Add Subscription' })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Edit Test Renamed Draft' })).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'View Test Renamed Draft' })).toBeEnabled();
 });
 

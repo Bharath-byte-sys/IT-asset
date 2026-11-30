@@ -2,7 +2,7 @@
 
 const {
   readId, readBuh, readDivisionCreate, readDivisionBuh, readDepartment, readEmployeeDepartment, readEmployeeTransfer, readFilters,
-  readCostCenter, readCostCenterFilters, readCostCenterStatusChange,
+  readCostCenter, readCostCenterFilters, readCostCenterStatusChange, readDepartmentStatusChange,
   readEmployeeDirectoryFilters, readEmployeeManagerFilters, readEmployeeCreate, readEmployeeEdit,
   readEmployeeActivation, readEmployeeDeactivation,
 } = require('./organization.validation.js');
@@ -20,6 +20,19 @@ function codesAreProtected(response) {
 
 function protectedReadOptions(response) {
   return codesAreProtected(response) ? { hideEmployeeBuhCodes: true, hideEmployeeCode: true } : undefined;
+}
+
+function includeManagedAccountStatus(response) {
+  return response.locals.auth.user.role === 'it_manager' && response.locals.employeeActions.edit
+    ? { includeManagedAccountStatus: true } : {};
+}
+
+function splitEmployeeAccountActions(item, actions) {
+  const { hasLinkedAccount, ...profile } = item;
+  if (hasLinkedAccount === undefined) return { item: profile, actions };
+  const canManageAccount = actions.edit && !hasLinkedAccount;
+  return { item: profile, actions: { ...actions, editWorkEmail: canManageAccount,
+    activate: canManageAccount, deactivate: canManageAccount, markExited: canManageAccount } };
 }
 
 function createOrganizationController(service) {
@@ -51,11 +64,11 @@ function createOrganizationController(service) {
     },
     async listDivisions(request, response) {
       const items = await service.listDivisions({ ...readFilters(request.query, ['buhId']), ...protectedReadOptions(response) });
-      response.json({ items: items.map(item => hideProtectedHeadCode(response, item)) });
+      response.json({ items: items.map(item => hideProtectedHeadCode(response, item)), actions: response.locals.organizationActions });
     },
     async getDivision(request, response) {
       const item = await service.getDivision(itemId(request), protectedReadOptions(response));
-      response.json({ item: hideProtectedHeadCode(response, item) });
+      response.json({ item: hideProtectedHeadCode(response, item), actions: response.locals.organizationActions });
     },
     async createDivision(request, response) {
       const item = await service.createDivision(readDivisionCreate(request.body), protectedReadOptions(response),
@@ -63,18 +76,19 @@ function createOrganizationController(service) {
       response.status(201).json({ item: hideProtectedHeadCode(response, item) });
     },
     async updateDivision(request, response) {
-      const { buhId, expectedImpact } = readDivisionBuh(request.body);
+      const { buhId, expectedImpact, divisionName } = readDivisionBuh(request.body);
       const item = await service.updateDivision(itemId(request), buhId, expectedImpact, protectedReadOptions(response),
-        actorId(response), { ipAddress: request.ip });
+        actorId(response), { ipAddress: request.ip, ...(divisionName && { divisionName }) });
       response.json({ item: hideProtectedHeadCode(response, item) });
     },
     async listDepartments(request, response) {
       response.json({ items: await service.listDepartments({
         ...readFilters(request.query, ['buhId', 'divisionId']), ...protectedReadOptions(response),
-      }) });
+      }), actions: response.locals.organizationActions });
     },
     async getDepartment(request, response) {
-      response.json({ item: await service.getDepartment(itemId(request), protectedReadOptions(response)) });
+      response.json({ item: await service.getDepartment(itemId(request), protectedReadOptions(response)),
+        actions: response.locals.organizationActions });
     },
     async createDepartment(request, response) {
       const item = await service.createDepartment(readDepartment(request.body), protectedReadOptions(response),
@@ -83,6 +97,12 @@ function createOrganizationController(service) {
     },
     async updateDepartment(request, response) {
       const item = await service.updateDepartment(itemId(request), readDepartment(request.body, true), protectedReadOptions(response),
+        actorId(response), { ipAddress: request.ip });
+      response.json({ item });
+    },
+    async updateDepartmentStatus(request, response) {
+      const change = readDepartmentStatusChange(request.body);
+      const item = await service.updateDepartmentStatus(itemId(request), change, protectedReadOptions(response),
         actorId(response), { ipAddress: request.ip });
       response.json({ item });
     },
@@ -111,9 +131,15 @@ function createOrganizationController(service) {
     },
     async listEmployees(request, response) {
       const result = await service.listEmployees({
-        ...readEmployeeDirectoryFilters(request.query), ...protectedReadOptions(response),
+        ...readEmployeeDirectoryFilters(request.query), ...protectedReadOptions(response), ...includeManagedAccountStatus(response),
       });
-      response.json({ ...result, actions: response.locals.employeeActions });
+      const actions = response.locals.employeeActions;
+      const items = result.items.map(employee => {
+        if (employee.hasLinkedAccount === undefined) return employee;
+        const { item, actions: employeeActions } = splitEmployeeAccountActions(employee, actions);
+        return { ...item, actions: employeeActions };
+      });
+      response.json({ ...result, items, actions });
     },
     async listEmployeeManagers(request, response) {
       const filters = readEmployeeManagerFilters(request.query);
@@ -122,9 +148,10 @@ function createOrganizationController(service) {
     },
     async getEmployee(request, response) {
       const item = await service.getEmployee(itemId(request), {
-        ...protectedReadOptions(response), includeAllocations: response.locals.readEmployeeAllocations,
+        ...protectedReadOptions(response), ...includeManagedAccountStatus(response),
+        includeAllocations: response.locals.readEmployeeAllocations,
       });
-      response.json({ item, actions: response.locals.employeeActions });
+      response.json(splitEmployeeAccountActions(item, response.locals.employeeActions));
     },
     async createEmployee(request, response) {
       const item = await service.createEmployee(readEmployeeCreate(request.body), actorId(response), protectedReadOptions(response),
@@ -137,7 +164,9 @@ function createOrganizationController(service) {
         return assignEmployeeDepartment(request, response);
       }
       const item = await service.editEmployee(itemId(request), readEmployeeEdit(request.body),
-        actorId(response), protectedReadOptions(response), { ipAddress: request.ip });
+        actorId(response), protectedReadOptions(response), {
+          ipAddress: request.ip, allowLinkedAccountEmail: response.locals.auth.user.role === 'admin',
+        });
       response.json({ item });
     },
     assignEmployeeDepartment,

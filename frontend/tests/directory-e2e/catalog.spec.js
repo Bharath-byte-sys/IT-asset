@@ -99,7 +99,7 @@ async function useCatalogResponses(page, productFailure, canEdit = true) {
             if (contact) {
                 const existing = item.contacts.find(entry => entry.id === contact.id);
                 if (existing) Object.assign(existing, contact);
-                else item.contacts.push({ ...contact, id: 200, isPrimary: true, status: 'active' });
+                else item.contacts.push({ ...contact, id: 200 + item.contacts.length, isPrimary: !item.contacts.length, status: 'active' });
             }
             if (!vendor) state.items.push(item);
             return route.fulfill({ status: vendor ? 200 : 201, json: { item } });
@@ -385,6 +385,37 @@ test('vendor forms save, retain values on a conflict, and reload the saved statu
     await activate.getByRole('button', { name: 'Activate Vendor' }).click();
     await expect(row.getByRole('cell', { name: 'Active', exact: true })).toBeVisible();
     expect(state.writes.at(-1)).toEqual({ path: '/vendors/17/status', method: 'PATCH', payload: { status: 'active', reason: 'Fixture approved' } });
+});
+
+test('Admin can add and edit a secondary vendor contact without changing the original contact', async ({ page }) => {
+    const state = await useCatalogResponses(page);
+    const vendor = state.items[0];
+    const original = { ...vendor.contacts[0] };
+    await page.goto(home + 'vendors');
+    const editButton = page.getByRole('button', { name: 'Edit ' + vendor.vendorName, exact: true });
+    const edit = page.getByRole('dialog', { name: 'Edit Vendor' });
+    await editButton.click();
+    await edit.getByRole('combobox', { name: 'Vendor contact' }).selectOption('');
+    await edit.getByLabel('Contact Person').fill('Alternate billing contact');
+    await edit.getByLabel('Contact Email').fill('alternate@example.test');
+    await edit.getByRole('button', { name: 'Save Vendor' }).click();
+    await expect(edit).toBeHidden();
+    expect(state.writes.at(-1).payload.contact).toEqual({
+        contactName: 'Alternate billing contact', contactEmail: 'alternate@example.test', contactPhone: null,
+    });
+    const alternate = vendor.contacts.find(contact => contact.contactEmail === 'alternate@example.test');
+    expect(vendor.contacts[0]).toEqual(original);
+    expect(alternate).toBeDefined();
+
+    await editButton.click();
+    await edit.getByRole('combobox', { name: 'Vendor contact' }).selectOption(String(alternate.id));
+    await edit.getByLabel('Contact Number').fill('+00 555 0120');
+    await edit.getByRole('button', { name: 'Save Vendor' }).click();
+    await expect(edit).toBeHidden();
+    expect(state.writes.at(-1).payload.contact).toEqual({
+        id: alternate.id, contactName: 'Alternate billing contact', contactEmail: 'alternate@example.test', contactPhone: '+00 555 0120',
+    });
+    expect(vendor.contacts[0]).toEqual(original);
 });
 
 test('vendor controls respect the returned mutation capability', async ({ page }) => {

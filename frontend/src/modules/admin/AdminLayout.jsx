@@ -3,12 +3,13 @@ import { X } from 'lucide-react';
 import { Outlet, useLocation } from 'react-router-dom';
 import { PageStatus } from '../../components/PageStatus.jsx';
 import { DevelopmentPreviewNotice } from "../auth/DevelopmentPreviewNotice.jsx";
-import { adminHome, adminNavigation, adminPages } from "./admin-navigation.js";
+import { adminHome, adminNavigation, adminPages, organizationNavigation } from "./admin-navigation.js";
 import { AdminHeader } from "./AdminHeader.jsx";
 import { AdminSidebar } from "./AdminSidebar.jsx";
 import './admin-layout.css';
-const adminLayout = {
+export const adminLayout = {
     home: adminHome, navigation: adminNavigation, pages: adminPages,
+    defaultOpenGroups: [organizationNavigation.label, 'Administration'],
     roleLabel: 'IT Admin', workspaceLabel: 'Admin workspace',
     navigationLabel: 'Admin navigation', drawerLabel: 'Admin sidebar',
 };

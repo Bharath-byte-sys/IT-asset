@@ -7,9 +7,9 @@ import { AuthProvider } from '../src/modules/auth/AuthContext.jsx';
 import { StaffDashboardOverview } from '../src/modules/dashboard/StaffDashboardOverview.jsx';
 import { staffDashboardFixture } from './staff-dashboard-fixture.js';
 
-function renderOverview() {
-    render(<MemoryRouter><AuthProvider>
-        <StaffDashboardOverview role="it_manager" capabilities={['subscriptions.view', 'licenses.view', 'reports.view']}/>
+function renderOverview(role = 'it_manager', path = '/') {
+    render(<MemoryRouter initialEntries={[path]}><AuthProvider>
+        <StaffDashboardOverview role={role} capabilities={['subscriptions.view', 'licenses.view', 'reports.view']}/>
     </AuthProvider></MemoryRouter>);
 }
 
@@ -26,7 +26,9 @@ it('shows zero capacity and keeps each recorded currency separate', async () => 
     const utilization = within(await screen.findByRole('region', { name: 'License utilization percentage' }));
     expect(utilization.getByText('No eligible purchased capacity matches this selection.')).toBeVisible();
     expect(utilization.getByText('Assigned utilization').nextElementSibling).toHaveTextContent('N/A');
-    expect(utilization.getByText('Unallocated capacity').nextElementSibling).toHaveTextContent('N/A');
+    expect(utilization.queryByText('Pending reservations')).not.toBeInTheDocument();
+    expect(utilization.queryByText('Unallocated capacity')).not.toBeInTheDocument();
+    expect(screen.getByText('Unallocated License Percentage').closest('dt').nextElementSibling).toHaveTextContent('N/A');
     const monthly = screen.getByText('Total Monthly Recurring Cost').closest('dt').nextElementSibling;
     expect(within(monthly).getByText('INR 450.00')).toBeVisible();
     expect(within(monthly).getByText('USD 20.00')).toBeVisible();
@@ -47,3 +49,135 @@ it('hides previous figures when an overview request is denied after Apply', asyn
         '/dashboards/it-manager/overview', '/dashboards/it-manager/overview?month=11',
     ]);
 });
+
+it.each(['admin', 'it_manager'])('explains the unpriced draft and excluded demo cohort for %s', async role => {
+    vi.spyOn(apiClient, 'get').mockResolvedValue({ data: staffDashboardFixture({
+        financial: { status: 'empty', recurringByCurrency: [], eligibleActiveCount: 0, oneTimeCount: 0,
+            draftCount: 11, excludedDemoCount: 6 },
+    }) });
+    renderOverview(role);
+    expect(await screen.findAllByText('No genuine pricing recorded')).toHaveLength(2);
+    const notes = within(screen.getByRole('list', { name: 'Recurring cost data notes' }));
+    expect(notes.getByText('6 demo purchases excluded from cost totals')).toBeVisible();
+    if (role === 'admin') {
+        expect(notes.getByRole('link', { name: 'All Subscriptions' })).toHaveAttribute('href', '/dashboard/admin/subscriptions?status=draft');
+        expect(notes.getByText(/review verified pricing in Opening Purchase and confirm the required approval before activation/)).toBeVisible();
+    } else {
+        expect(notes.getByText(/Coordinate verified pricing with an IT Admin before submitting an Opening Purchase for approval/)).toBeVisible();
+        expect(notes.queryByRole('link')).not.toBeInTheDocument();
+    }
+});
+
+it('shows a genuine recorded zero in both recurring cost cards', async () => {
+    vi.spyOn(apiClient, 'get').mockResolvedValue({ data: staffDashboardFixture({
+        financial: { eligibleActiveCount: 1, oneTimeCount: 0, draftCount: 0, excludedDemoCount: 6,
+            recurringByCurrency: [{ currency: 'INR', monthlyEquivalentCost: '0.00', annualizedRecurringCost: '0.00' }] },
+    }) });
+    renderOverview();
+    expect(await screen.findAllByText('INR 0.00')).toHaveLength(2);
+    expect(screen.queryByText('No genuine pricing recorded')).not.toBeInTheDocument();
+    expect(screen.getByText('6 demo purchases excluded from cost totals')).toBeVisible();
+});
+
+it('explains a one-time-only cohort separately from missing recurring pricing', async () => {
+    vi.spyOn(apiClient, 'get').mockResolvedValue({ data: staffDashboardFixture({
+        financial: { status: 'empty', eligibleActiveCount: 1, oneTimeCount: 1, draftCount: 0, excludedDemoCount: 6,
+            recurringByCurrency: [] },
+    }) });
+    renderOverview();
+    expect(await screen.findAllByText('No recurring contracts')).toHaveLength(2);
+    expect(screen.getByText('Recorded one-time charges are excluded from recurring costs.')).toBeVisible();
+});
+
+it.each([
+    ['no_financial_history', 'No genuine financial history for this portfolio and date range.'],
+    ['no_approved_postings', 'No approved ledger postings for this selection.'],
+])('shows the ledger empty reason %s for all six charts', async (emptyReason, message) => {
+    vi.spyOn(apiClient, 'get').mockResolvedValue({ data: staffDashboardFixture({ expenditure: { emptyReason } }) });
+    renderOverview();
+    expect(await screen.findAllByText(message)).toHaveLength(6);
+    const chart = within(screen.getByRole('region', { name: 'Monthly subscription expenditure' }));
+    expect(chart.getByRole('link', { name: 'View report' })).toHaveAttribute(
+        'href', '/dashboard/it-manager/reports?report=monthly-cost-trends&from=2026-01-01&to=2026-11-27',
+    );
+});
+
+it('shows approved totals even when the selected posting has no organizational attribution', async () => {
+    const total = { currency: 'INR', amount: '400.00' };
+    vi.spyOn(apiClient, 'get').mockResolvedValue({ data: staffDashboardFixture({ expenditure: {
+        status: 'ready', monthly: [{ month: '2026-10', ...total }],
+        vendors: [{ id: 1, name: 'Fixture Supplier', ...total }],
+        categories: [{ id: 1, name: 'Fixture Category', ...total }],
+    } }) });
+    renderOverview();
+    const monthly = within(await screen.findByRole('region', { name: 'Monthly subscription expenditure' }));
+    expect(monthly.getByText('INR 400.00')).toBeVisible();
+    const department = within(screen.getByRole('region', { name: 'Department-wise expenditure' }));
+    expect(department.getByText('Approved postings have no recorded attribution for this chart.')).toBeVisible();
+});
+
+it('offers retry for malformed expenditure data instead of treating it as an empty ledger', async () => {
+    const browser = userEvent.setup();
+    vi.spyOn(apiClient, 'get')
+        .mockResolvedValueOnce({ data: staffDashboardFixture({ expenditure: { monthly: null } }) })
+        .mockResolvedValue({ data: staffDashboardFixture({ expenditure: { emptyReason: 'no_approved_postings' } }) });
+    renderOverview();
+    expect(await screen.findByRole('alert')).toHaveTextContent('The API returned invalid approved expenditure data.');
+    expect(screen.queryByText('No approved expenditure.')).not.toBeInTheDocument();
+    await browser.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(await screen.findAllByText('No approved ledger postings for this selection.')).toHaveLength(6);
+});
+
+it('keeps approved expenditure with a missing recorded parent visible without a false drill-down', async () => {
+    const total = { currency: 'INR', amount: '400.00' };
+    vi.spyOn(apiClient, 'get').mockResolvedValue({ data: staffDashboardFixture({ expenditure: {
+        status: 'ready', monthly: [{ month: '2026-10', ...total }],
+        departments: [{ id: 9, name: 'Fixture Department', ...total }],
+        divisions: [{ id: null, name: 'Division not recorded', ...total }],
+        buhs: [{ id: null, name: 'BUH not recorded', ...total }],
+        vendors: [{ id: 1, name: 'Fixture Supplier', ...total }],
+        categories: [{ id: 1, name: 'Fixture Category', ...total }],
+    } }) });
+    renderOverview();
+    const division = within(await screen.findByRole('region', { name: 'Division-wise expenditure' }));
+    expect(division.getByText('Division not recorded')).toBeVisible();
+    expect(division.getByText('INR 400.00')).toBeVisible();
+    expect(division.queryByRole('link', { name: 'Division not recorded' })).not.toBeInTheDocument();
+    expect(division.getByRole('link', { name: 'View report' })).toBeVisible();
+});
+
+it.each([['admin', 'admin'], ['it_manager', 'it-manager']])(
+    'shows persisted fixture financial data through the normal %s dashboard', async (role, slug) => {
+        const amount = { currency: 'INR', amount: '500.00' };
+        const allocation = { currency: 'INR', amount: '300.00' };
+        const data = staffDashboardFixture({
+            financial: { recurringByCurrency: [
+                { currency: 'INR', monthlyEquivalentCost: '500.00', annualizedRecurringCost: '6000.00' },
+            ] },
+            expenditure: {
+                status: 'ready', monthly: [{ month: '2027-01', ...amount }],
+                buhs: [{ id: 7, name: 'Fixture BUH', ...allocation }],
+                divisions: [{ id: 8, name: 'Fixture Division', ...allocation }],
+                departments: [{ id: 9, name: 'Fixture Department', ...allocation }],
+                vendors: [{ id: 1, name: 'Fixture Supplier', ...amount }],
+                categories: [{ id: 2, name: 'Fixture Category', ...amount }],
+            },
+        });
+        data.environmentNotice = 'DEVELOPMENT FIXTURE — NOT ACTUAL COMPANY EXPENDITURE';
+        const get = vi.spyOn(apiClient, 'get').mockResolvedValue({ data });
+        renderOverview(role, '/?mode=demo&demo.month=11');
+        expect(await screen.findByRole('note')).toHaveTextContent(data.environmentNotice);
+        expect(screen.queryByRole('button', { name: 'Demo Preview' })).not.toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: 'Recorded Data' })).not.toBeInTheDocument();
+        expect(screen.getByText('INR 6,000.00')).toBeVisible();
+        expect(within(screen.getByRole('group', { name: 'Dashboard filters' })).getAllByRole('combobox')).toHaveLength(8);
+        expect(within(screen.getByLabelText('Key performance indicators')).getAllByRole('term')).toHaveLength(10);
+        expect(screen.getAllByRole('link', { name: 'View report' })).toHaveLength(6);
+        const chart = within(screen.getByRole('region', { name: 'Department-wise expenditure' }));
+        expect(chart.getByText('INR 300.00')).toBeVisible();
+        expect(chart.getByRole('link', { name: 'Fixture Department' })).toHaveAttribute(
+            'href', '/dashboard/' + slug + '/reports?report=department-expenditure&from=2026-01-01&to=2026-11-27&departmentId=9',
+        );
+        expect(get.mock.calls.map(([path]) => path)).toEqual(['/dashboards/' + slug + '/overview']);
+    },
+);

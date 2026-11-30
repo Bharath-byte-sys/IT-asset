@@ -86,7 +86,7 @@ async function prepareSubscriptionSubmission(trx, subscriptionId, body, actorUse
     subscriptionName: subscription.subscriptionName, subscriptionReferenceId: subscription.subscriptionReferenceId ?? null,
     vendorId: subscription.vendorId, vendorName: catalog.vendorName, productId: subscription.productId, productName: catalog.productName,
     description: subscription.description ?? null, planName: purchase.planName, licenseTypeId: purchase.licenseTypeId,
-    licenseTypeName: type.name, purchasedQuantity: purchase.purchasedQuantity, billingCycle: purchase.billingCycle,
+    licenseTypeName: type?.name ?? null, purchasedQuantity: purchase.purchasedQuantity, billingCycle: purchase.billingCycle,
     effectiveFrom: purchase.effectiveFrom, startDate: term?.startDate ?? purchase.effectiveFrom,
     billingStartDate: term?.billingStartDate ?? purchase.effectiveFrom, endDate: term?.endDate ?? null,
     renewalDate: purchase.renewalDate, autoRenewal: purchase.billingCycle !== 'one_time' && Boolean(term?.autoRenewal),

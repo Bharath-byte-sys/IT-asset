@@ -28,7 +28,7 @@ async function migrateFixture(db) {
 
 async function fixtureAccounts(db) {
   const rolePermissions = {
-    admin: ['settings.manage', 'requests.monitor', 'licenses.view'],
+    admin: ['dashboard.admin.view', 'settings.manage', 'requests.monitor', 'licenses.view'],
     it_manager: ['requests.submit', 'subscriptions.update', 'subscriptions.view', 'licenses.view'],
     business_user: ['dashboard.business_user.view'],
   };
@@ -295,6 +295,20 @@ test('isolated MySQL approval rules and decisions preserve requests, audit, noti
     await submit(explicitlyDisabled);
     assert.equal(await status(explicitlyDisabled.id), 'active');
     assert.deepEqual(await requestRows(explicitlyDisabled.id), []);
+
+    await savePolicy('always_required', { ids: [approver.id, auditor.id] });
+    const adminDraft = await draft('Admin submission subject to configured approval');
+    const beforeAdminSubmission = [
+      await count('subscription_financial_history'), await count('subscription_license_pools'),
+    ];
+    const adminPending = await submit(adminDraft, auditor);
+    assert.equal(adminPending.subscriptionStatus, 'pending_approval');
+    await assert.rejects(approvals.decide(auditor, adminPending.item.id, 'approve', {}), { code: 'APPROVAL_SELF_DECISION' });
+    assert.deepEqual([
+      await count('subscription_financial_history'), await count('subscription_license_pools'),
+    ], beforeAdminSubmission);
+    await approvals.decide(approver, adminPending.item.id, 'approve', {});
+    assert.equal(await status(adminDraft.id), 'active');
   } finally {
     await db.destroy();
     if (created) await admin.raw('DROP DATABASE ??', [schema]);

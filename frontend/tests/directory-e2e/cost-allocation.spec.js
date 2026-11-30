@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { staffDashboardFixture } from '../staff-dashboard-fixture.js';
+import { staffDashboardFixture, staffDashboardGrants } from '../staff-dashboard-fixture.js';
 
 const engineering = { id: 11, departmentName: 'Engineering', divisionId: 21, divisionName: 'Technology',
     buhId: 31, buhName: 'Business Services' };
@@ -51,7 +51,7 @@ async function allocationFixture(page, { role = 'admin', deny = false, demoEnabl
         const url = new URL(request.url());
         const path = url.pathname.slice('/api/v1'.length);
         if (path === '/auth/me') return route.fulfill({ json: { user, passwordChangeRequired: false } });
-        if (path === '/dashboards/' + slug) return route.fulfill({ json: { user, role, capabilities: [] } });
+        if (path === '/dashboards/' + slug) return route.fulfill({ json: { user, role, capabilities: staffDashboardGrants[user.role] } });
         if (path === '/dashboards/' + slug + '/overview' && role !== 'business_user') {
             return route.fulfill({ json: staffDashboardFixture() });
         }

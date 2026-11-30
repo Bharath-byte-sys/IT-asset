@@ -67,8 +67,10 @@ async function importServer(t, service, actor) {
     enabled: true, origin, secureCookies: false,
     service: { async getSession(token) { return sessions.get(token) ?? null; } },
   };
-  const loadPermissions = async id =>
-    [...sessions.values()].find(entry => entry.user.id === id)?.canManage ? ['users.manage'] : [];
+  const loadPermissions = async id => {
+    const canManage = [...sessions.values()].find(entry => entry.user.id === id)?.canManage;
+    return typeof canManage === 'string' ? [canManage] : canManage ? ['users.manage'] : [];
+  };
   const app = express();
   app.use(express.json({ limit: '16kb' }));
   app.use('/api/v1/employees/import', createEmployeeImportRoutes(auth, loadPermissions, service));
@@ -100,7 +102,8 @@ test('employee import endpoints enforce role, management grant, CSRF, upload typ
   const { request, allow } = await importServer(t, service, 9);
   const admin = allow('admin');
   const manager = allow('it_manager');
-  const buh = allow('business_user');
+  const delegated = allow('it_manager', 'org.manage');
+  const buh = allow('business_user', 'org.manage');
   const reader = allow('admin', false);
   const previewUser = allow('admin', true, { developmentEmployeeCodeLogin: true });
   const body = csv('EXAMPLE,Example,fixture@domain.test,7');
@@ -114,6 +117,11 @@ test('employee import endpoints enforce role, management grant, CSRF, upload typ
   assert.equal(crossRequest.status, 403);
   assert.equal((await crossRequest.json()).error.code, 'CSRF_REJECTED');
   assert.equal((await request('/preview', { token: admin, body, type: 'text/plain' })).status, 415);
+  const delegatedUpload = await request('/preview', { token: delegated, body, type: 'text/plain' });
+  assert.equal(delegatedUpload.status, 415, 'Delegated Manager reaches file validation.');
+  const delegatedWithoutCsrf = await request('/preview', { token: delegated, body, csrf: false });
+  assert.equal(delegatedWithoutCsrf.status, 403);
+  assert.equal((await delegatedWithoutCsrf.json()).error.code, 'CSRF_REJECTED');
   const noPreview = await request('/confirm', { token: admin, body });
   assert.equal(noPreview.status, 400);
   assert.equal((await noPreview.json()).error.code, 'EMPLOYEE_IMPORT_PREVIEW_REQUIRED');

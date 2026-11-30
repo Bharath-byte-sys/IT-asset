@@ -156,7 +156,7 @@ async function requireCompletedMonth(db, month) {
   }
 }
 
-async function postMonth(db, subscriptionId, month, actorId, buildPosting) {
+async function postMonth(db, subscriptionId, month, actorId, buildPosting, ipAddress) {
   await lockSubscription(db, subscriptionId);
   const periodMonth = monthStart(month);
   if (await monthControl(db, subscriptionId, periodMonth).first('id').forUpdate()
@@ -182,10 +182,15 @@ async function postMonth(db, subscriptionId, month, actorId, buildPosting) {
     department_name: line.departmentName ?? null, division_name: line.divisionName ?? null, buh_name: line.buhName ?? null,
   })));
   await db(monthsTable).where({ id: postingId }).update({ posted_at: db.fn.now(3) });
+  await writeAuditEvent(db, {
+    actorUserId: actorId, module: 'cost_allocation', action: 'month_posted', recordId: subscriptionId,
+    previousValues: { month, status: 'unposted' },
+    newValues: { month, postingId, status: 'posted', lineCount: posting.lines.length }, ipAddress,
+  });
   return readMonth(db, subscriptionId, month);
 }
 
-async function closeMonth(db, subscriptionId, month, actorId) {
+async function closeMonth(db, subscriptionId, month, actorId, ipAddress) {
   await lockSubscription(db, subscriptionId);
   const periodMonth = monthStart(month);
   const control = await monthControl(db, subscriptionId, periodMonth).first('id', 'posted_at', 'closed_at').forUpdate();
@@ -195,6 +200,11 @@ async function closeMonth(db, subscriptionId, month, actorId) {
   await requireCompletedMonth(db, month);
   await db(ledgerTable).where({ posting_id: control.id, is_locked: false }).update({ is_locked: true });
   await db(monthsTable).where({ id: control.id }).update({ closed_at: db.fn.now(3), closed_by: actorId });
+  await writeAuditEvent(db, {
+    actorUserId: actorId, module: 'cost_allocation', action: 'month_closed', recordId: subscriptionId,
+    previousValues: { month, postingId: control.id, status: 'posted' },
+    newValues: { month, postingId: control.id, status: 'closed' }, ipAddress,
+  });
   return readMonth(db, subscriptionId, month);
 }
 
@@ -204,8 +214,10 @@ function createCostAllocationRepository(database = getDatabase) {
     addRule: (id, input, actor, { validate, ipAddress } = {}) =>
       database().transaction(db => addRule(db, id, input, actor, validate, ipAddress)),
     readMonth: (id, month) => database().transaction(db => readMonth(db, id, month), { readOnly: true }),
-    postMonth: (id, month, actor, buildPosting) => database().transaction(db => postMonth(db, id, month, actor, buildPosting)),
-    closeMonth: (id, month, actor) => database().transaction(db => closeMonth(db, id, month, actor)),
+    postMonth: (id, month, actor, buildPosting, { ipAddress } = {}) =>
+      database().transaction(db => postMonth(db, id, month, actor, buildPosting, ipAddress)),
+    closeMonth: (id, month, actor, { ipAddress } = {}) =>
+      database().transaction(db => closeMonth(db, id, month, actor, ipAddress)),
   };
 }
 

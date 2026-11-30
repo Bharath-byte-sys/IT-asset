@@ -1,6 +1,8 @@
 'use strict';
 
+const { fixtureMonth } = require('../../config/dashboard-finance-fixture.js');
 const { AuthError } = require('../auth/auth.service.js');
+const { hasDashboardFixturePrice } = require('./dashboard-fixture-finance.js');
 const { calendarMonth, dayIndex } = require('./cost-calculation.service.js');
 const { calculateCostAllocationPreview } = require('./cost-allocation-preview.service.js');
 const { buildDailySeatUsage, buildDatedPoolStates } = require('./cost-allocation-seat-history.js');
@@ -208,7 +210,11 @@ async function loadCostAllocationPreview(db, subscriptionId, month, rules) {
     readDepartments(db, [...departmentIds]),
     loadUsage(db, subscriptionId, month, asOf, periods, pools),
   ]);
-  const preview = calculateCostAllocationPreview({ subscription, month, periods, rules, organizations, ...seatHistory, asOf });
+  const fixture = subscription.isDemo && month === fixtureMonth && await hasDashboardFixturePrice(db, subscriptionId);
+  const preview = calculateCostAllocationPreview({
+    subscription: fixture ? { ...subscription, isDemo: false } : subscription,
+    month, periods, rules, organizations, ...seatHistory, asOf,
+  });
   const noFinancialPeriod = preview.issues.find(issue => issue.code === 'NO_FINANCIAL_PERIOD');
   if (noFinancialPeriod) {
     const lastDate = isoDay(calendarMonth(month).last);

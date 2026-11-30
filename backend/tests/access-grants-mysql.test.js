@@ -8,6 +8,7 @@ const test = require('node:test');
 const knex = require('knex');
 const { readDatabaseConfig } = require('../src/config/database.js');
 const { loadEnvironment } = require('../src/config/env.js');
+const { ensureOrganizationPermission } = require('../src/modules/organization/organization.permissions.js');
 const { canDecideApproval } = require('../src/modules/approvals/approvals.service.js');
 const { createAccessGrantsService, readScopesForUsers } = require('../src/modules/user-access/access-grants.service.js');
 
@@ -47,11 +48,14 @@ test('isolated MySQL persists verified scopes and permission edits, revokes sess
       ['dashboard.admin.view', 'admin'], ['users.manage', 'admin'], ['roles.manage', 'admin'], ['settings.manage', 'admin'],
       ['requests.monitor', 'admin'], ['dashboard.it_manager.view', 'it_manager'], ['licenses.view', 'it_manager'],
       ['dashboard.business_user.view', 'business_user'], ['organization.finance.view', 'business_user'],
-      ['licenses.allocate', null], ['licenses.revoke', null],
+      ['licenses.allocate', null], ['licenses.revoke', null], ['requests.decide', null],
     ]) {
       [perms[code]] = await db('permissions').insert({ code, description: code });
       if (role) await db('role_permissions').insert({ role_id: roles[role], permission_id: perms[code] });
     }
+    const orgPermission = await ensureOrganizationPermission(db);
+    assert.deepEqual(await ensureOrganizationPermission(db), orgPermission);
+    assert.equal(await db('role_permissions').where('permission_id', orgPermission.id).first('role_id'), undefined);
     async function user(label, role, status = 'active') {
       const [employeeId] = await db('employees').insert({ employee_code: 'FIX-' + label,
         full_name: 'Access Fixture ' + label, work_email: label + '@example.invalid' });
@@ -125,6 +129,12 @@ test('isolated MySQL persists verified scopes and permission edits, revokes sess
       { code: 'ADMIN_PERMISSION_REQUIRED' });
     await assert.rejects(update(businessRole, [...businessRole.permissionIds, perms['settings.manage']]),
       { code: 'PERMISSION_ROLE_RESTRICTED' });
+    await assert.rejects(update(businessRole, [...businessRole.permissionIds, orgPermission.id]),
+      { code: 'PERMISSION_ROLE_RESTRICTED' });
+    await assert.rejects(update(businessRole, [...businessRole.permissionIds, perms['requests.decide']]),
+      { code: 'PERMISSION_ROLE_RESTRICTED' });
+    await assert.rejects(update(managerRole, [...managerRole.permissionIds, perms['settings.manage']]),
+      { code: 'PERMISSION_ROLE_RESTRICTED' });
     await assert.rejects(update(managerRole, [...managerRole.permissionIds, perms['licenses.allocate']], { actorUserId: manager.id }),
       { code: 'FORBIDDEN' });
     const attempts = await Promise.allSettled([
@@ -135,8 +145,14 @@ test('isolated MySQL persists verified scopes and permission edits, revokes sess
     assert.equal(attempts.filter(item => item.status === 'fulfilled').length, 1);
     assert.equal(attempts.find(item => item.status === 'rejected').reason.code, 'ROLE_GRANTS_CHANGED');
     const managerSession = await session(manager.id);
-    await update(applied, managerRole.permissionIds);
+    const baselineManager = await update(applied, managerRole.permissionIds);
     assert.ok((await db('sessions').where('id', managerSession).first('revoked_at')).revoked_at);
+    const delegatedManager = await update(baselineManager, [...baselineManager.permissionIds, orgPermission.id]);
+    assert.ok(await db('role_permissions').where({ role_id: managerRole.id, permission_id: orgPermission.id }).first('role_id'));
+    const delegatedSession = await session(manager.id);
+    await update(delegatedManager, baselineManager.permissionIds);
+    assert.equal(await db('role_permissions').where('permission_id', orgPermission.id).first('role_id'), undefined);
+    assert.ok((await db('sessions').where('id', delegatedSession).first('revoked_at')).revoked_at);
 
     await db('app_settings').insert({ setting_key: 'purchase_approval', revision: 1, updated_by: actor.id,
       updated_at: db.fn.now(3), setting_value: JSON.stringify({ mode: 'always_required', thresholdAmount: null,
@@ -150,13 +166,13 @@ test('isolated MySQL persists verified scopes and permission edits, revokes sess
     assert.deepEqual(events.map(event => event.action), [
       'organization_scope_assigned', 'organization_scope_assigned', 'organization_scope_assigned',
       'organization_scope_assigned', 'organization_scope_revoked', 'permissions_granted', 'permissions_revoked',
-      'approval_authority_revoked', 'permissions_revoked',
+      'permissions_granted', 'permissions_revoked', 'approval_authority_revoked', 'permissions_revoked',
     ]);
     assert.ok(events.every(event => event.actor_user_id === actor.id && event.ip_address === '127.0.0.1'));
     const asJson = value => typeof value === 'string' ? JSON.parse(value) : value;
     assert.equal(asJson(events[4].previous_values).departmentId, department);
     assert.equal(events[4].new_values, null);
-    assert.equal(asJson(events[7].previous_values).userId, actor.id);
+    assert.equal(asJson(events[9].previous_values).userId, actor.id);
     assert.ok(!JSON.stringify(events).includes('isolated-fixture-unused-password'));
     await assert.rejects(db('audit_logs').where('id', events[0].id).del(), /immutable/i);
   } finally {

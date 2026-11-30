@@ -31,10 +31,13 @@ function makeRows(total, domain = false) {
     });
 }
 
-async function setup(page, firstUser = manager) {
+async function setup(page, firstUser = manager, { extraGrants = [], domainPurchase = false } = {}) {
     const state = { calls: [], writes: [], items: makeRows(17), domains: makeRows(31, true), user: firstUser };
     const actions = { create: true, edit: true };
+    const domainActions = { ...actions, ...(domainPurchase && { submit: true, activate: false }) };
+    const orgActions = { view: true, edit: extraGrants.includes('org.manage') };
     state.items.at(-1).status = 'active';
+    if (domainPurchase) state.domains[0].revision = 'a'.repeat(64);
     await page.route('**/api/v1/**', async route => {
         const request = route.request();
         const url = new URL(request.url());
@@ -62,10 +65,24 @@ async function setup(page, firstUser = manager) {
         if (path === '/dashboards/business-user' && state.user.role === 'business_user') {
             return json({ user: state.user, role: state.user.role, capabilities: ['dashboard.business_user.view'] });
         }
-        if (state.user.role !== 'it_manager' || path === '/dashboards/admin' || path.startsWith('/org/')) {
+        if (state.user.role !== 'it_manager' || path === '/dashboards/admin' || (path.startsWith('/org/') && !extraGrants.length)) {
             return json({ error: { code: 'FORBIDDEN', message: 'This operation is not permitted.' } }, 403);
         }
-        if (path === '/dashboards/it-manager') return json({ user: manager, role: manager.role, capabilities: grants });
+        if (path === '/dashboards/it-manager') return json({ user: manager, role: manager.role, capabilities: [...grants, ...extraGrants] });
+        if (path === '/org/buh') return json({ items: [buh], actions: orgActions });
+        if (path === '/org/divisions') return json({ items: [division], actions: orgActions });
+        if (path === '/org/departments') return json({ items: [{ ...department, status: 'active' }], actions: orgActions });
+        if (path === '/org/departments/' + department.id + '/status' && orgActions.edit && method === 'PATCH') {
+            const payload = request.postDataJSON();
+            state.writes.push({ path, method, payload });
+            return json({ item: { ...department, status: payload.status } });
+        }
+        if (path === '/subscriptions/101/submit' && method === 'POST' && domainPurchase) {
+            const payload = request.postDataJSON();
+            expect(request.headers()['x-csrf-token']).toBe('fixture-token');
+            state.writes.push({ path, method, payload });
+            return json({ subscriptionStatus: 'pending_approval', item: { id: 81, subscriptionId: 101 } }, 201);
+        }
         if (path === '/dashboards/it-manager/overview') {
             const filters = Object.fromEntries(url.searchParams);
             if (filters.calendarYear === '2025' && filters.month === '11') {
@@ -140,14 +157,15 @@ async function setup(page, firstUser = manager) {
                 return json({ item: draft }, method === 'POST' ? 201 : 200);
             }
             const id = /^\d+$/.test(path.split('/').at(-1)) ? Number(path.split('/').at(-1)) : null;
-            if (id) return json({ item: items.find(item => item.id === id), actions });
+            if (id) return json({ item: items.find(item => item.id === id),
+                actions: isDomain ? domainActions : actions });
             if (!isDomain) return json({ items, actions });
             const pageNumber = Number(url.searchParams.get('page') ?? 1);
             const pageSize = Number(url.searchParams.get('pageSize') ?? 15);
             const filtered = items.filter(item =>
                 (!url.searchParams.get('q') || item.domainName.includes(url.searchParams.get('q'))) &&
                 (!url.searchParams.get('status') || item.status === url.searchParams.get('status')));
-            return json({ items: filtered.slice((pageNumber - 1) * pageSize, pageNumber * pageSize), actions,
+            return json({ items: filtered.slice((pageNumber - 1) * pageSize, pageNumber * pageSize), actions: domainActions,
                 pagination: { page: pageNumber, pageSize, total: filtered.length, totalPages: Math.max(1, Math.ceil(filtered.length / pageSize)) },
                 summary: { total: items.length, upcomingRenewals: 0, byVendor: [{ id: 2, name: domainVendor.vendorName, count: items.length }] },
             });
@@ -166,6 +184,7 @@ test('Manager logs in to a data-backed dashboard and can navigate, refresh, use 
     await page.getByRole('button', { name: 'Login', exact: true }).click();
     await expect(page).toHaveURL(new RegExp(home + '$'));
     await expect(page.getByRole('heading', { name: 'IT Manager Dashboard' })).toBeVisible();
+    await expect(page.locator('.admin-overview__metric')).toHaveCount(10);
     for (const [label, count] of [['Total Active Vendors', '19'], ['Total Active Subscriptions', '1'],
         ['Total Purchased Seats', '14'], ['Total Allocated Seats', '9'], ['Total Available Seats', '3'],
         ['Total Monthly Recurring Cost', 'INR 10,000.00'], ['Total Annualized Cost', 'INR 1,20,000.00'],
@@ -175,10 +194,11 @@ test('Manager logs in to a data-backed dashboard and can navigate, refresh, use 
     }
     const utilization = page.getByRole('region', { name: 'License utilization percentage' });
     await expect(utilization.locator('dt').filter({ hasText: 'Assigned utilization' }).locator('+ dd')).toHaveText('64.29%');
-    await expect(utilization.locator('dt').filter({ hasText: 'Occupied seats' }).locator('+ dd')).toHaveText('11');
+    await expect(utilization.getByText(/^(Assigned seats|Available seats|Occupied seats|Unallocated capacity)$/i)).toHaveCount(0);
+    await expect(page.getByRole('heading', { name: 'Subscription costs and expenditure' })).toHaveCount(0);
     await expect(utilization.locator('dt').filter({ hasText: 'Pending reservations' }).locator('+ dd')).toHaveText('2');
     await expect(page.getByRole('region', { name: 'Monthly subscription expenditure' }))
-        .toContainText('No approved expenditure postings match this selection.');
+        .toContainText('No approved expenditure.');
     await expect(page.getByRole('table', { name: 'Upcoming renewal schedule' })).toContainText('Fixture Software');
     await page.getByRole('button', { name: 'Dark mode' }).click();
     await expect(page.getByRole('button', { name: 'Dark mode' })).toHaveAttribute('aria-pressed', 'true');
@@ -188,9 +208,9 @@ test('Manager logs in to a data-backed dashboard and can navigate, refresh, use 
     await expect(drawer.getByText(/Administration|Organization|Audit Log|Roles & Permissions/)).toHaveCount(0);
     const subscriptions = drawer.getByRole('button', { name: 'Subscriptions', exact: true });
     if (await subscriptions.getAttribute('aria-expanded') === 'false') await subscriptions.click();
-    await drawer.getByRole('link', { name: 'My Approval Requests' }).click();
+    await drawer.getByRole('link', { name: 'My Submissions' }).click();
     await expect(drawer).not.toBeVisible();
-    await expect(page.getByRole('heading', { name: 'My Approval Requests', exact: true }).first()).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'My Submissions', exact: true }).first()).toBeVisible();
     await expect(page.getByText('No approval requests found.', { exact: true })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Configure policy' })).toHaveCount(0);
     await page.reload();
@@ -204,6 +224,69 @@ test('Manager logs in to a data-backed dashboard and can navigate, refresh, use 
     await page.getByRole('button', { name: 'Sign out' }).click();
     await expect(page).toHaveURL(/\/login$/);
     expect(state.user).toBeNull();
+});
+
+test('Manager organization routes and controls reflect explicit view or management grants', async ({ page }) => {
+    const state = await setup(page, manager, { extraGrants: ['employees.view'] });
+    await page.goto(home + '/organization/divisions');
+    await expect(page.getByRole('heading', { name: 'Division directory' })).toBeVisible();
+    const navigation = page.getByRole('navigation', { name: 'IT Manager navigation' });
+    await expect(navigation.getByRole('button', { name: 'Organization Master' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Add Division' })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Edit Fixture Division' })).toHaveCount(0);
+    await page.getByRole('link', { name: 'View departments in Fixture Division' }).click();
+    await expect(page).toHaveURL(/\/it-manager\/organization\/departments\?divisionId=8$/);
+    await expect(page.getByRole('button', { name: 'Deactivate Fixture Department' })).toHaveCount(0);
+    expect(state.writes).toEqual([]);
+});
+
+test('Manager without a master grant cannot open or load the direct organization page', async ({ page }) => {
+    const state = await setup(page);
+    await page.goto(home + '/organization/departments');
+    await expect(page.getByRole('heading', { name: 'Access denied' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Organization Master', exact: true })).toHaveCount(0);
+    expect(state.calls.some(call => call.path.startsWith('/org/'))).toBe(false);
+});
+
+test('Manager with org.manage can use the delegated Department status action', async ({ page }) => {
+    const state = await setup(page, manager, { extraGrants: ['org.manage'] });
+    await page.goto(home + '/organization/departments');
+    await expect(page.getByRole('button', { name: 'Add Department' })).toBeVisible();
+    await page.getByRole('button', { name: 'Deactivate Fixture Department' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Deactivate department' });
+    await dialog.getByRole('textbox', { name: 'Reason' }).fill('Department no longer used');
+    await dialog.getByRole('button', { name: 'Deactivate' }).click();
+    await expect(page.getByText('Department deactivated.')).toBeVisible();
+    expect(state.writes).toEqual([{ path: '/org/departments/9/status', method: 'PATCH',
+        payload: { status: 'inactive', reason: 'Department no longer used' } }]);
+    await expect(page.getByRole('button', { name: 'Administration' })).toHaveCount(0);
+});
+
+test('Manager submits a verified fixed-price domain purchase through approval without license seats', async ({ page }) => {
+    const state = await setup(page, manager, { domainPurchase: true });
+    await page.goto(home + '/subscriptions/domains');
+    await page.getByRole('button', { name: 'Submit fixture-domain-01.test for approval' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Submit domain for approval' });
+    await expect(dialog.getByLabel('License type')).toHaveCount(0);
+    await expect(dialog.getByLabel('Purchased quantity')).toHaveCount(0);
+    await expect(dialog.getByRole('button', { name: 'Save & Activate' })).toHaveCount(0);
+    await dialog.getByLabel('Plan', { exact: true }).fill('Registration');
+    await dialog.getByRole('combobox', { name: 'Billing cycle', exact: true }).selectOption('monthly');
+    await dialog.getByLabel('Fixed price for the billing cycle').fill('250');
+    await dialog.getByLabel('Currency', { exact: true }).fill('INR');
+    const today = new Date().toISOString().slice(0, 10);
+    const renewal = new Date(Date.now() + 60 * 86400_000).toISOString().slice(0, 10);
+    await dialog.getByLabel('Effective date (UTC)').fill(today);
+    await dialog.getByLabel('Renewal date (UTC)').fill(renewal);
+    await dialog.getByLabel('Purchase reference or reason').fill('Verified registration');
+    await dialog.getByLabel('I verified the domain purchase amount').check();
+    await dialog.getByRole('button', { name: 'Submit for Approval', exact: true }).click();
+    await expect(page.getByText('Domain submitted for approval.')).toBeVisible();
+    expect(state.writes).toEqual([{ method: 'POST', path: '/subscriptions/101/submit', payload: {
+        revision: 'a'.repeat(64), planName: 'Registration', licenseTypeId: null, purchasedQuantity: 0, currency: 'INR',
+        billingCycle: 'monthly', effectiveFrom: today, renewalDate: renewal, verified: true,
+        reason: 'Verified registration', fixedPrice: '250', pricingModel: 'fixed',
+    } }]);
 });
 
 test('staff dashboard applies cascading filters and projects the matching drill-down period', async ({ page }) => {
@@ -260,7 +343,7 @@ test('staff dashboard applies cascading filters and projects the matching drill-
     await page.goBack();
     await expect(monthly.getByText('USD 25.00')).toBeVisible();
     await page.getByRole('button', { name: 'Reset', exact: true }).click();
-    await expect(monthly).toContainText('No approved expenditure postings match this selection.');
+    await expect(monthly).toContainText('No approved expenditure.');
     expect(state.calls.filter(call => call.path.endsWith('/overview')).at(-1).query).toEqual({});
 });
 
@@ -271,7 +354,7 @@ test('Manager browses all 17 non-domain and 31 domain fixture records and saves 
     await expect(register.locator('tbody > tr')).toHaveCount(15);
     await page.getByRole('button', { name: 'Page 2' }).click();
     await expect(register.locator('tbody > tr')).toHaveCount(2);
-    await expect(register.getByRole('button', { name: 'Edit Fixture Subscription 17' })).toBeDisabled();
+    await expect(register.getByRole('button', { name: 'Edit Fixture Subscription 17' })).toHaveCount(0);
     const search = page.getByRole('searchbox', { name: 'Search subscriptions' });
     await search.fill(sourceEntry.identifier);
     await page.getByRole('button', { name: 'Search', exact: true }).click();

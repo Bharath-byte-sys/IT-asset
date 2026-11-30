@@ -1,6 +1,7 @@
 'use strict';
 
 const { getDatabase } = require('../../config/database.js');
+const { dashboardFinanceFixtureEnabled, fixtureNotice } = require('../../config/dashboard-finance-fixture.js');
 const { AuthError } = require('../auth/auth.service.js');
 const { createOrganizationRepository } = require('../organization/organization.repository.js');
 const { prepareAllocationReport, readLicenseReport } = require('./license-reports.repository.js');
@@ -38,7 +39,9 @@ async function readCatalog(db) {
   const divisions = divisionRows.map(row => ({ id: row.id, name: row.divisionName, buhId: row.buh?.id ?? null }));
   const departments = departmentRows.map(row => ({ id: row.id, name: row.departmentName,
     buhId: row.buh?.id ?? null, divisionId: row.division?.id ?? null }));
-  return { asOf: clock.asOf, filters: { buhs, divisions, departments, vendors, products, statuses, renewalStatuses, financialYearStartMonth: null } };
+  const fixtureFinance = await dashboardFinanceFixtureEnabled(db);
+  return { asOf: clock.asOf, ...(fixtureFinance && { environmentNotice: fixtureNotice }),
+    filters: { buhs, divisions, departments, vendors, products, statuses, renewalStatuses, financialYearStartMonth: null } };
 }
 
 function createReportsService({ database = getDatabase, licenseReader = readLicenseReport, financialReader = readFinancialReport,
@@ -79,6 +82,7 @@ function createReportsService({ database = getDatabase, licenseReader = readLice
     });
     const rows = selectRows ? result.rows : sortReportRows(result.rows, request.column, request.direction);
     return { ...reportResponse(definition, rows, result.asOf, result.summary),
+      ...(result.environmentNotice && { environmentNotice: result.environmentNotice }),
       ...(selectRows && { pagination: pageBounds(request, result.total).pagination }) };
   }
 

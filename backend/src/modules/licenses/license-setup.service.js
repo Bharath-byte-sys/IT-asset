@@ -5,7 +5,7 @@ const { writeAuditEvent } = require('../audit/audit.service.js');
 const { AuthError } = require('../auth/auth.service.js');
 const { filterDashboardSubscriptions } = require('../dashboard/it-dashboard-scope.js');
 const { subscriptionScope } = require('../finance/financial-read.service.js');
-const { draftRevision, isDemoLicenseReference } = require('../subscriptions/subscription-draft.validation.js');
+const { draftRevision, isDemoLicenseReference, readSubscriptionId } = require('../subscriptions/subscription-draft.validation.js');
 const { operationalSubscriptions } = require('../subscriptions/subscription-demo.repository.js');
 const { statuses: subscriptionStatuses } = require('../reports/reports.definition.js');
 const { subscriptionRevisionFields, currentSubscriptionTerm } = require('../subscriptions/subscription.repository.js');
@@ -43,8 +43,50 @@ function positiveInteger(value, label) {
   return value;
 }
 
-function typeView(row) {
-  return { ...row, isExclusive: Boolean(row.isExclusive) };
+function isDemoType(code) {
+  return code.toUpperCase().startsWith('DEMO-');
+}
+
+function typeView({ hasPools, hasActivePools, hasApprovalHistory, ...row }, canEdit = false) {
+  const type = { ...row, isExclusive: Boolean(row.isExclusive) };
+  if (!canEdit) return type;
+  const editable = !isDemoType(row.code);
+  return { ...type, editable, canRename: editable && !Number(hasPools) && !Number(hasApprovalHistory),
+    canDeactivate: editable && !Number(hasActivePools) };
+}
+
+function typeRecords(db, includeUsage = false) {
+  const query = db('license_types').select(typeFields);
+  if (!includeUsage) return query;
+  const pools = db('subscription_license_pools').whereColumn('license_type_id', 'license_types.id').select('id');
+  const approvals = db('approval_requests')
+    .whereRaw('JSON_VALUE(??, ? RETURNING UNSIGNED) = ??', ['snapshot', '$.licenseTypeId', 'license_types.id'])
+    .select('id');
+  return query.select(
+    db.raw('EXISTS (?) AS ??', [pools, 'hasPools']),
+    db.raw('EXISTS (?) AS ??', [pools.clone().where('status', 'active'), 'hasActivePools']),
+    db.raw('EXISTS (?) AS ??', [approvals, 'hasApprovalHistory']),
+  );
+}
+
+async function readTypes(db, canEdit = false) {
+  const rows = await typeRecords(db, canEdit).orderBy('name').orderBy('id');
+  return rows.map(row => typeView(row, canEdit));
+}
+
+function readTypePatch(body) {
+  bodyFields(body, ['name', 'description', 'status']);
+  if (!Object.keys(body).length) throw invalid('Choose a license type field to update.');
+  const values = {};
+  if (Object.hasOwn(body, 'name')) values.name = textValue(body.name, 100, 'a license type name');
+  if (Object.hasOwn(body, 'description')) {
+    values.description = textValue(body.description, 1000, 'a description', { optional: true });
+  }
+  if (Object.hasOwn(body, 'status')) {
+    if (!['active', 'inactive'].includes(body.status)) throw invalid('Choose Active or Inactive.');
+    values.status = body.status;
+  }
+  return values;
 }
 
 function poolEligibility(row, availableQuantity) {
@@ -198,7 +240,7 @@ async function listPagedPools(db, criteria, canCreate, canRevise) {
   const related = date ? await db('subscription_license_pools').whereIn('subscription_id', subscriptionIds)
     .select('subscription_id as id').count('* as total').groupBy('subscription_id') : [];
   const poolCounts = new Map(related.map(({ id, total }) => [id, Number(total)]));
-  const types = (await db('license_types').select(typeFields).orderBy('name').orderBy('id')).map(typeView);
+  const types = await readTypes(db, canCreate);
   const setup = canCreate ? await db('subscriptions').whereIn('status', setupStatuses).distinct('status') : [];
   const summary = await readOperationalLicenseMetrics(db, { subscriptionIds: scopeIds });
   return {
@@ -208,7 +250,7 @@ async function listPagedPools(db, criteria, canCreate, canRevise) {
       poolCounts.get(pool.subscriptionId), date, canRevise)),
     hasSetupSubscriptions: setup.length > 0, onlyDraftSubscriptions: setup.length === 1 && setup[0].status === 'draft',
     filterOptions: { subscriptionStatuses, poolStatuses },
-    actions: { create: canCreate, createType: canCreate, revise: canRevise },
+    actions: { create: canCreate, createType: canCreate, editType: canCreate, revise: canRevise },
   };
 }
 
@@ -300,12 +342,12 @@ function createLicenseSetupService(database = getDatabase) {
     },
 
     async listTypes() {
-      return setupOperation(async () => (await database()('license_types').select(typeFields).orderBy('name').orderBy('id')).map(typeView));
+      return setupOperation(() => readTypes(database()));
     },
 
     list({ canCreate, canRevise = false, filters, operationalOnly = false }) {
       return setupOperation(() => database().transaction(async db => {
-        const types = (await db('license_types').select(typeFields).orderBy('name').orderBy('id')).map(typeView);
+        const types = await readTypes(db, canCreate);
         const pools = (await operationalSubscriptions(poolRows(db))
           .orderBy('s.subscription_name').orderBy('lt.name').orderBy('pool.id')).map(poolView);
         const poolsBySubscription = Map.groupBy(pools, pool => pool.subscriptionId);
@@ -328,7 +370,7 @@ function createLicenseSetupService(database = getDatabase) {
           subscriptions: subscriptions.map(row =>
             selectableSubscription(row, poolsBySubscription.get(row.id) ?? [], financial.get(row.id), date)),
           revisionDate: date,
-          actions: { create: canCreate, createType: canCreate, revise: canRevise },
+          actions: { create: canCreate, createType: canCreate, editType: canCreate, revise: canRevise },
         };
       }, { readOnly: true }));
     },
@@ -336,6 +378,7 @@ function createLicenseSetupService(database = getDatabase) {
     createType(body, actorUserId, audit = {}) {
       bodyFields(body, ['code', 'name', 'description', 'isExclusive']);
       const code = textValue(body.code, 50, 'a license type code');
+      if (isDemoType(code)) throw invalid('Choose a code outside the reserved Demo license type prefix.');
       const name = textValue(body.name, 100, 'a license type name');
       const description = textValue(body.description, 1000, 'a description', { optional: true });
       if (typeof body.isExclusive !== 'boolean') throw invalid('Select whether the license type is exclusive.');
@@ -348,6 +391,36 @@ function createLicenseSetupService(database = getDatabase) {
         });
         return { id: recordId, ...newValues };
       }), 'A license type with that code or name already exists.');
+    },
+
+    updateType(rawId, body, actorUserId, audit = {}) {
+      const id = readSubscriptionId(rawId);
+      const patch = readTypePatch(body);
+      return setupOperation(() => database().transaction(async db => {
+        // Purchase and allocation writers hold a shared lock while using this type.
+        const saved = await typeRecords(db).where('id', id).first().forUpdate();
+        if (!saved) throw new AuthError(404, 'LICENSE_TYPE_NOT_FOUND', 'The license type could not be found.');
+        const current = typeView(await typeRecords(db, true).where('id', id).first(), true);
+        if (!current.editable) {
+          throw new AuthError(409, 'LICENSE_TYPE_PROTECTED', 'This license type is reserved for demonstration data.');
+        }
+        const changes = Object.fromEntries(Object.entries(patch).filter(([field, value]) => current[field] !== value));
+        if (Object.hasOwn(changes, 'name') && !current.canRename) {
+          throw new AuthError(409, 'LICENSE_TYPE_NAME_IN_USE', 'Keep the name used by existing license pools or approval history.');
+        }
+        if (changes.status === 'inactive' && !current.canDeactivate) {
+          throw new AuthError(409, 'LICENSE_TYPE_ACTIVE_POOLS', 'This license type is still used by active pools.');
+        }
+        const fields = Object.keys(changes);
+        if (!fields.length) return current;
+        await db('license_types').where({ id }).update(changes);
+        await writeAuditEvent(db, {
+          actorUserId, module: 'licenses', action: 'license_type_modified', recordId: id,
+          previousValues: Object.fromEntries(fields.map(field => [field, current[field]])),
+          newValues: changes, ipAddress: audit.ipAddress,
+        });
+        return { ...current, ...changes };
+      }, { isolationLevel: 'read committed' }), 'A license type with that name already exists.');
     },
 
     createPool(body, actorUserId, audit = {}) {

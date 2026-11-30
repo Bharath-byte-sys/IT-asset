@@ -120,6 +120,12 @@ function createLicenseAllocationRoutes(auth, loadPermissions = listRolePermissio
       response.status(201).json({ item: await setup.createType(request.body, actor(response).id,
         { ipAddress: request.ip }) });
     });
+  const editTypeOrigin = authOrigin(auth.origin, 'PATCH, OPTIONS');
+  router.route('/licenses/types/:id').options(editTypeOrigin)
+    .patch(editTypeOrigin, authenticateSession, writeSetup, csrf, async (request, response) => {
+      response.json({ item: await setup.updateType(request.params.id, request.body, actor(response).id,
+        { ipAddress: request.ip }) });
+    });
   router.route('/licenses/pools').options(origin)
     .get(origin, ...read, listPools)
     .post(origin, authenticateSession, writeSetup, csrf, async (request, response) => {

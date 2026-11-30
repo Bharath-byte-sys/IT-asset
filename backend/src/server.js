@@ -15,6 +15,7 @@ const mainDatabase = 'it_asset_management';
 
 function startServer({ sendRecoveryEmail, checkHealth, healthService, cookieNamespace } = {}) {
     const environment = loadEnvironment();
+    if (environment.DASHBOARD_FINANCE_FIXTURE === '1') throw new Error('Use the dedicated dashboard fixture launcher.');
     const { port } = getServerConfig(environment);
     const auth = getAuthHttpOptions(environment, host, { sendRecoveryEmail, cookieNamespace });
     const server = createApp(auth, { checkHealth, healthService }).listen(port, host);
@@ -38,6 +39,7 @@ async function startMainServer() {
     let origin;
     try {
         const environment = loadEnvironment();
+        if (environment.DASHBOARD_FINANCE_FIXTURE === '1') throw new Error('The main API cannot use dashboard fixture authorization.');
         origin = getServerConfig(environment).frontendOrigin;
         if (environment.DB_NAME !== mainDatabase) throw new Error('The main backend requires the ' + mainDatabase + ' database.');
         const checkHealth = async () => {

@@ -25,7 +25,8 @@
       "licenses.allocate",
       "licenses.revoke",
       "reports.view"
-    ]
+    ],
+    "optionalCapabilities": ["employees.view", "org.manage"]
   },
   "business_user": {
     "path": "/business-user",

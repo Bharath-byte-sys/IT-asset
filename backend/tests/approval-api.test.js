@@ -65,9 +65,11 @@ test('approval configuration and decisions enforce the existing staff grants, fu
   };
   const { session, fetchApi } = await testApi(t, service);
   const admin = session('admin', ['settings.manage', 'requests.monitor']);
+  const purchaser = session('admin', ['dashboard.admin.view', 'settings.manage', 'licenses.view', 'requests.monitor']);
   const observer = session('admin', ['requests.monitor']);
   const manager = session('it_manager', ['requests.submit', 'subscriptions.update']);
   const tracker = session('it_manager', ['requests.submit']);
+  const historyReader = session('it_manager', ['subscriptions.view']);
   const buh = session('business_user', ['requests.monitor', 'requests.submit', 'subscriptions.update', 'settings.manage', 'requests.decide']);
   const preview = session('admin', ['settings.manage', 'requests.monitor'], { developmentEmployeeCodeLogin: true });
   const restricted = session('admin', ['requests.monitor'], { passwordChangeRequired: true });
@@ -88,6 +90,7 @@ test('approval configuration and decisions enforce the existing staff grants, fu
   }
   await expectError(await fetchApi('/subscriptions/23/submit', { ...post, token: manager, csrf: false }), 403, 'CSRF_REJECTED');
   assert.equal((await fetchApi('/subscriptions/23/submit', { ...post, token: manager })).status, 201);
+  assert.equal((await fetchApi('/subscriptions/24/submit', { ...post, token: purchaser })).status, 201);
   await expectError(await fetchApi('/approvals/15/approve', { ...post, token: manager }), 403, 'FORBIDDEN');
   await expectError(await fetchApi('/approvals/15/reject', { ...post, token: observer, csrf: false }), 403, 'CSRF_REJECTED');
   assert.equal((await fetchApi('/approvals/15/return', { ...post, token: admin, body: { remarks: 'Specify the funded quantity.' } })).status, 200);
@@ -96,12 +99,15 @@ test('approval configuration and decisions enforce the existing staff grants, fu
     403, 'ORIGIN_REJECTED');
   const policy = { mode: 'always_required', approverUserIds: [1], expectedRevision: null };
   assert.equal((await fetchApi('/approvals/settings', { ...post, method: 'PUT', token: admin, body: policy })).status, 200);
-  assert.equal((await fetchApi('/subscriptions/23/approval-history', { token: manager })).status, 200);
+  await expectError(await fetchApi('/subscriptions/23/approval-history', { token: tracker }), 403, 'FORBIDDEN');
+  await expectError(await fetchApi('/approvals', { token: historyReader }), 403, 'FORBIDDEN');
+  assert.equal((await fetchApi('/subscriptions/23/approval-history', { token: historyReader })).status, 200);
   assert.equal((await fetchApi('/subscriptions/23/withdraw', { ...post, token: manager, body: {} })).status, 200);
   await expectError(await fetchApi('/approvals/notifications/91/read', { ...post, token: buh, body: {} }), 403, 'FORBIDDEN');
   assert.equal((await fetchApi('/approvals/notifications/91/read', { ...post, token: manager, body: {} })).status, 200);
   assert.deepEqual(calls.slice(2), [
     ['submit', 'it_manager', '23', purchase],
+    ['submit', 'admin', '24', purchase],
     ['decide', 'admin', '15', 'return', { remarks: 'Specify the funded quantity.' }],
     ['settings', 'admin', policy],
     ['history', 'it_manager', '23'],

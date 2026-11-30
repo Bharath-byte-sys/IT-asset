@@ -7,7 +7,7 @@ import { statusLabel, subscriptionCycles } from '../admin/records/subscriptionPr
 import { FinancialDetails } from '../finance/FinancialDetails.jsx';
 import { BillingMonthsField, ExchangeTermsFields, readExchangeTerms } from '../finance/FinanceInputFields.jsx';
 
-const titles = { pool: 'Add License Pool', type: 'Add License Type', capacity: 'Revise License Pool Capacity' };
+const titles = { pool: 'Add License Pool', type: 'Add License Type', editType: 'Edit License Type', capacity: 'Revise License Pool Capacity' };
 const adjustmentInputs = [['discountAmount', 'Discount amount'], ['taxPercentage', 'Tax percentage']];
 const savedAmounts = [
     ...adjustmentInputs, ['taxAmount', 'Tax amount'], ['totalAmount', 'Total amount'], ['monthlyEquivalent', 'Monthly equivalent'],
@@ -17,18 +17,26 @@ const outdated = ['SUBSCRIPTION_SAVE_CONFLICT', 'LICENSE_TYPE_INELIGIBLE', 'LICE
     'LICENSE_SETUP_CONFLICT', 'LICENSE_SETUP_DUPLICATE', 'LICENSE_SETUP_EVIDENCE_REQUIRED', 'SUBSCRIPTION_NOT_FOUND',
     'LICENSE_SETUP_UNCONFIRMED', 'LICENSE_CAPACITY_REVISION_CONFLICT', 'LICENSE_POOL_CONFIRMED_QUANTITY', 'FORBIDDEN'];
 
-function TypeFields() {
+function TypeFields({ type }) {
     const model = useId();
     return <div className="license-setup-fields">
-        <label>License type code<input name="code" required maxLength={50}/></label>
-        <label>License type name<input name="name" required maxLength={100}/></label>
+        <label>License type code<input name="code" defaultValue={type?.code} required={!type} readOnly={Boolean(type)} maxLength={50}/></label>
+        <label>License type name<input name="name" defaultValue={type?.name} required
+            readOnly={type?.canRename === false} maxLength={100}/></label>
         <label htmlFor={model}>Assignment model</label>
-        <select id={model} name="exclusive" defaultValue="" required>
+        <select id={model} name="exclusive" defaultValue={type ? (type.isExclusive ? 'yes' : 'no') : ''}
+            required={!type} disabled={Boolean(type)}>
             <option value="" disabled>Select an assignment model</option>
             <option value="yes">Exclusive</option>
             <option value="no">Non-exclusive</option>
         </select>
-        <label>Description<textarea name="description" rows={3} maxLength={1000}/></label>
+        <label>Description<textarea name="description" defaultValue={type?.description ?? ''} rows={3} maxLength={1000}/></label>
+        {type && <label>Status
+            <select name="status" defaultValue={type.status}>
+                <option value="active">Active</option>
+                <option value="inactive" disabled={type.status === 'active' && type.canDeactivate === false}>Inactive</option>
+            </select>
+        </label>}
     </div>;
 }
 
@@ -130,7 +138,7 @@ function CapacityFields({ pool, revisionDate, handleSessionError }) {
     </div>;
 }
 
-export function LicenseSetupDialog({ mode, pool, data, loading, loadError, onClose, onReload, onSaved, handleSessionError }) {
+export function LicenseSetupDialog({ mode, pool, type, data, loading, loadError, onClose, onReload, onSaved, handleSessionError }) {
     const dialog = useRef(null);
     const pending = useRef(false);
     const heading = useId();
@@ -148,9 +156,11 @@ export function LicenseSetupDialog({ mode, pool, data, loading, loadError, onClo
         .filter(type => type.status === 'active' && !existing.has(String(type.id)));
     const savedQuantity = subscription?.confirmedPurchasedQuantity;
     const confirmed = Number.isSafeInteger(savedQuantity) && savedQuantity > 0 ? savedQuantity : null;
-    const showTypeForm = mode === 'type' || inlineType;
-    const canSave = showTypeForm ? data?.actions.createType : mode === 'pool' ? data?.actions.create
-        : data?.actions.revise && pool?.canRevise && pool?.confirmedFinancialPeriod;
+    const editingType = mode === 'editType';
+    const showTypeForm = mode === 'type' || editingType || inlineType;
+    const canSave = editingType ? data?.actions.editType && type?.editable
+        : showTypeForm ? data?.actions.createType : mode === 'pool' ? data?.actions.create
+            : data?.actions.revise && pool?.canRevise && pool?.confirmedFinancialPeriod;
     const stale = outdated.includes(error?.code) || (error instanceof ApiError && (error.status == null || error.status >= 500));
     const controlsDisabled = saving || loading || !!loadError || stale || !canSave;
 
@@ -182,7 +192,12 @@ export function LicenseSetupDialog({ mode, pool, data, loading, loadError, onClo
         setSaving(true);
         setError(null);
         try {
-            if (showTypeForm) {
+            if (editingType) {
+                await licenseSetupApi.updateType(type.id, {
+                    name: text('name'), description: text('description') || null, status: text('status'),
+                });
+                onSaved('License type updated.');
+            } else if (showTypeForm) {
                 const item = await licenseSetupApi.createType({ code: text('code'), name: text('name'),
                     isExclusive: text('exclusive') === 'yes', description: text('description') });
                 if (inlineType) {
@@ -257,7 +272,7 @@ export function LicenseSetupDialog({ mode, pool, data, loading, loadError, onClo
             <h2 id={heading}>{inlineType ? titles.type : titles[mode]}</h2>
             <form onSubmit={submit}>
                 <fieldset className="license-setup-fields" disabled={controlsDisabled}>
-                    {showTypeForm && <TypeFields/>}
+                    {showTypeForm && <TypeFields type={editingType ? type : undefined}/>}
                     {mode === 'pool' && !showTypeForm && data && <PoolFields key={optionsVersion} draft={draft} types={types}
                         subscription={subscription} confirmed={confirmed} update={update} handleSessionError={handleSessionError}/>}
                     {mode === 'capacity' && pool?.confirmedFinancialPeriod && data &&

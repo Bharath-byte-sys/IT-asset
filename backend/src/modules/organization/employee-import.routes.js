@@ -7,6 +7,7 @@ const { AuthError } = require('../auth/auth.service.js');
 const { authOrigin, cookieSettings, requireCsrf } = require('../auth/auth.http.js');
 const { CSV, XLSX, MAX_BYTES, MAX_ROWS } = require('./employee-import.file.js');
 const { createEmployeeImportService } = require('./employee-import.service.js');
+const { managePermission, canManageOrganization } = require('./organization.permissions.js');
 
 function mediaType(request) {
   return request.get('Content-Type')?.split(';', 1)[0].trim().toLowerCase();
@@ -43,8 +44,8 @@ function readConfirmation(query) {
 function createEmployeeImportRoutes(auth, loadPermissions = listRolePermissions, service = createEmployeeImportService()) {
   const router = Router();
   const cookie = cookieSettings(auth.secureCookies, auth.cookieNamespace).csrf;
-  const manage = authorize(['admin'], { permission: 'users.manage', scope: 'global' }, async (id, role, code, development) =>
-    (await loadPermissions(id, role, [code], development)).includes(code));
+  const manage = authorize(['admin', 'it_manager'], { permission: managePermission, scope: 'global' },
+    canManageOrganization(loadPermissions));
   router.use(authOrigin(auth.origin), authenticate(auth), manage);
   const upload = [requireCsrf(auth.origin, cookie), employeeUpload];
 

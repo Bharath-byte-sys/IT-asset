@@ -39,6 +39,7 @@ function createSubscriptionService(repository = createSubscriptionRepository(), 
       return subscriptionOperation(() => repository.listDomains(filters, options));
     },
     domainCatalog: () => subscriptionOperation(() => repository.domainCatalog()),
+    purchaseApprovalMode: () => subscriptionOperation(() => repository.purchaseApprovalMode()),
     lookups(kind, query) {
       const filters = readLookupFilters(kind, query);
       return subscriptionOperation(() => repository.lookups(kind, filters));

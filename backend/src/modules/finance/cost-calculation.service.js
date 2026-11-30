@@ -48,10 +48,14 @@ function count(value) {
   return Number.isSafeInteger(value) && value >= 0 ? BigInt(value) : null;
 }
 
+function validCustomBillingMonths(months) {
+  return Number.isInteger(months) && months >= 13 && months <= 65535;
+}
+
 function billingDuration(billingCycle, billingMonths, required) {
   if (billingCycle === 'other_multi_year') {
     if (billingMonths == null && !required) return null;
-    if (!Number.isInteger(billingMonths) || billingMonths < 13 || billingMonths > 65535) {
+    if (!validCustomBillingMonths(billingMonths)) {
       throw invalidAmount('Enter a custom billing duration from 13 to 65535 whole months.');
     }
     return billingMonths;
@@ -156,6 +160,32 @@ function calculatePeriodMetrics({
   };
 }
 
+function recordedMoney(value) {
+  return typeof value === 'string' && /^\d+(?:\.\d{1,2})?$/u.test(value) ? readMoney(value) : null;
+}
+
+function normalizeRecordedCycleTotal({ billingCycle, billingMonths, totalAmount, taxAmount, taxPercentage }) {
+  const months = billingCycle === 'other_multi_year' && validCustomBillingMonths(billingMonths)
+    ? BigInt(billingMonths) : cycleMonths.get(billingCycle);
+  const total = recordedMoney(totalAmount);
+  // A recorded cycle total is discounted already. Strip only known tax.
+  const tax = taxAmount == null && (taxPercentage == null || /^0+(?:\.0+)?$/u.test(taxPercentage))
+    ? 0n : recordedMoney(taxAmount);
+  if (!months || total == null || tax == null || tax > total) return null;
+  return roundDivide(total - tax, months);
+}
+
+function calculateRecordedRecurringCosts(period) {
+  const { billingCycle, monthlyEquivalent } = period;
+  if (billingCycle === 'one_time') return null;
+  // Prefer the saved monthly amount. A legacy cycle total can supply a missing monthly amount.
+  const monthly = monthlyEquivalent == null ? normalizeRecordedCycleTotal(period) : recordedMoney(monthlyEquivalent);
+  if (monthly == null) return null;
+  const { monthlyEquivalentCost, annualizedRecurringCost } =
+    calculatePeriodMetrics({ billingCycle, monthlyEquivalent: decimalText(monthly) });
+  return { monthlyEquivalentCost, annualizedRecurringCost };
+}
+
 function sumMoney(amounts) {
   return decimalText(amounts.reduce((sum, amount) => sum + readMoney(amount), 0n));
 }
@@ -228,6 +258,7 @@ function calculateRecognitionPreview(periods, { month, method }) {
 
 module.exports = {
   calendarMonth, calendarRecognitionSegments, calculatePeriodMetrics, calculatePurchaseAmounts,
+  calculateRecordedRecurringCosts,
   calculateRecognitionPreview, convertMoney, dayIndex, decimalText, periodInputs, readMoney, readPurchaseDate,
   roundDivide, sumMoney, validateRenewalDate,
 };

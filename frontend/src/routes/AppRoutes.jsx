@@ -27,6 +27,7 @@ export function AppRoutes() {
         return (<PageStatus kind={auth.accessDenied ? 'denied' : 'connection'} title={auth.accessDenied ? 'Session check denied' : 'Unable to check your session'} description={auth.message} action={{ label: 'Try again', run: auth.checkSession }}/>);
     }
     const { session } = auth;
+    const workspaceKey = session && session.user.role + ':' + session.user.id;
     const destination = !session ? '/login'
         : session.passwordChangeRequired ? '/change-password' : '/dashboard/' + dashboardSlugs[session.user.role];
     const notice = auth.passwordChanged ? { passwordChanged: true } : auth.sessionExpired ? { sessionExpired: true } : undefined;
@@ -38,17 +39,17 @@ export function AppRoutes() {
       <Route path="/login" element={session ? home : <LoginPage />}/>
       <Route path="/change-password" element={session?.passwordChangeRequired ? <ChangePasswordPage /> : home}/>
       <Route path={adminHome + '/*'} element={session?.user.role === 'admin' && !session.passwordChangeRequired
-            ? (<DashboardPage role="admin" renderDashboard={(actions, dashboard) => (<Suspense fallback={<PageStatus kind="loading" title="Loading admin workspace" description="Opening the dashboard."/>}>
+            ? (<DashboardPage key={workspaceKey} role="admin" renderDashboard={(actions, dashboard) => (<Suspense fallback={<PageStatus kind="loading" title="Loading admin workspace" description="Opening the dashboard."/>}>
               <AdminWorkspace account={session.user} capabilities={dashboard.capabilities} {...actions}/>
             </Suspense>)}/>)
             : home}/>
       <Route path={managerHome + '/*'} element={session?.user.role === 'it_manager' && !session.passwordChangeRequired
-            ? (<DashboardPage key="it_manager" role="it_manager" renderDashboard={(actions, dashboard) => (<Suspense fallback={<PageStatus kind="loading" title="Loading manager workspace" description="Opening the dashboard."/>}>
+            ? (<DashboardPage key={workspaceKey} role="it_manager" renderDashboard={(actions, dashboard) => (<Suspense fallback={<PageStatus kind="loading" title="Loading manager workspace" description="Opening the dashboard."/>}>
               <ManagerWorkspace account={session.user} capabilities={dashboard.capabilities} {...actions}/>
             </Suspense>)}/>)
             : home}/>
       <Route path={businessUserHome} element={session?.user.role === 'business_user' && !session.passwordChangeRequired
-            ? <DashboardPage key="business_user" role="business_user"/>
+            ? <DashboardPage key={workspaceKey} role="business_user"/>
             : home}/>
       <Route path="*" element={session?.passwordChangeRequired ? home : session ? (<div className="dashboard-fallback">
           <header className="dashboard-header">

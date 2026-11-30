@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { staffDashboardFixture } from '../staff-dashboard-fixture.js';
+import { staffDashboardFixture, staffDashboardGrants } from '../staff-dashboard-fixture.js';
 
 const contract = {
     id: 42, subscriptionName: 'Fixture Contract', vendorId: 21, vendorName: 'Fixture Publisher',
@@ -51,7 +51,7 @@ async function useContractFixture(page, role) {
         const path = url.pathname.slice('/api/v1'.length);
         const method = request.method();
         if (path === '/auth/me') return route.fulfill({ json: { user, passwordChangeRequired: false } });
-        if (path === '/dashboards/' + slug) return route.fulfill({ json: { user, role, capabilities: [] } });
+        if (path === '/dashboards/' + slug) return route.fulfill({ json: { user, role, capabilities: staffDashboardGrants[role] } });
         if (path === '/dashboards/' + slug + '/overview') return route.fulfill({ json: staffDashboardFixture() });
         if (path === '/auth/csrf') return route.fulfill({ json: { csrfToken: 'contract-test-csrf' } });
         if (path === '/notifications') return route.fulfill({ json: { items: [], unreadCount: 0, availableTypes: [],

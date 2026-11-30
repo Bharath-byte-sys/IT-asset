@@ -197,7 +197,7 @@ function DivisionAssignment({ buh, onAssigned, onSaving, handleSessionError }) {
     );
 }
 
-export function BuhDetails({ id, onClose, onAssigned, handleSessionError, readOnly = false, developmentPreview = false, employeeCodesHidden = false }) {
+export function BuhDetails({ id, onClose, onAssigned, handleSessionError, home = adminHome, readOnly = false, developmentPreview = false, employeeCodesHidden = false }) {
     const dialogRef = useRef(null);
     const titleId = useId();
     const [saving, setSaving] = useState(false);
@@ -233,7 +233,7 @@ export function BuhDetails({ id, onClose, onAssigned, handleSessionError, readOn
         onAssigned();
     }
 
-    const organization = adminHome + '/organization/';
+    const organization = home + '/organization/';
     const buhFilter = '?buhId=' + encodeURIComponent(id);
     const { status, item, message } = result;
 

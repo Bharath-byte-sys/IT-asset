@@ -15,7 +15,7 @@ function createDashboardService(loadPermissions = loadDashboardPermissions, chec
   return {
     async getDashboard(session, role, { accessOnly = false } = {}) {
       const { user, developmentEmployeeCodeLogin } = session;
-      const { permission, allowedPermissions } = getDashboardPolicy(role);
+      const { permission, allowedPermissions } = getDashboardPolicy(role, { includeOptional: !developmentEmployeeCodeLogin });
       const permissions = developmentEmployeeCodeLogin
         ? allowedPermissions.filter(code => code === permission || previewReadPermissions.has(code))
         : allowedPermissions;

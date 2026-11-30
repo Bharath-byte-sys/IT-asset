@@ -4,11 +4,12 @@ const { timingSafeEqual } = require("node:crypto");
 const { AuthError, LOCAL_SESSION_PREFIXES } = require("./auth.service.js");
 const TOKEN = /^[A-Za-z0-9_-]{43}$/;
 const SESSION_PREFIXES = Object.values(LOCAL_SESSION_PREFIXES);
+const cookiePrefixes = { demo: 'iam_demo_', 'dashboard-fixture': 'iam_dashboard_fixture_' };
 function cookieSettings(secure, namespace) {
-    if (namespace !== undefined && namespace !== 'demo') {
+    if (namespace !== undefined && !Object.hasOwn(cookiePrefixes, namespace)) {
         throw new TypeError('Unsupported authentication cookie namespace.');
     }
-    const prefix = (secure ? '__Host-' : '') + (namespace === 'demo' ? 'iam_demo_' : 'iam_');
+    const prefix = (secure ? '__Host-' : '') + (namespace === undefined ? 'iam_' : cookiePrefixes[namespace]);
     const options = {
         secure, httpOnly: true, sameSite: 'strict', path: secure ? '/' : '/api/v1',
     };

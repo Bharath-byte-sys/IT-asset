@@ -6,16 +6,17 @@ import { adminHome } from '../admin-navigation.js';
 import { subscriptionCycles } from './subscriptionPresentation.js';
 
 export function SubscriptionOpeningPurchase({
-    item, types, saving, setSaving, onClose, onReload, onSaved, handleSessionError, submission = false,
+    item, types, saving, setSaving, onClose, onReload, onSaved, handleSessionError, submission = false, domain = false,
 }) {
     const today = new Date().toISOString().slice(0, 10);
     const [billingCycle, setBillingCycle] = useState(item.billingCycle ?? '');
-    const [pricingModel, setPricingModel] = useState('per_seat');
+    const [pricingModel, setPricingModel] = useState(domain ? 'fixed' : 'per_seat');
     const [licenseType, setLicenseType] = useState(null);
     const [currencyInput, setCurrencyInput] = useState('');
     const [error, setError] = useState(null);
     const pending = useRef(false);
     const choices = types.items ?? [];
+    const canSubmitPurchase = domain || choices.length > 0;
     const preferredType = String(item.licenseTypeId ?? item.defaultLicenseTypeId ?? '');
     const selectedType = licenseType ?? (choices.some(type => String(type.id) === preferredType) ? preferredType : '');
     const recurring = Boolean(billingCycle && billingCycle !== 'one_time');
@@ -24,14 +25,14 @@ export function SubscriptionOpeningPurchase({
 
     async function submit(event) {
         event.preventDefault();
-        if (pending.current || !choices.length || reloadRequired) return;
+        if (pending.current || !canSubmitPurchase || reloadRequired) return;
         setError(null);
         const fields = new FormData(event.currentTarget);
         const value = name => String(fields.get(name) ?? '').trim();
         const planName = value('planName');
         const reason = value('reason');
-        const licenseTypeId = Number(value('licenseTypeId'));
-        const purchasedQuantity = Number(value('purchasedQuantity'));
+        const licenseTypeId = domain ? null : Number(value('licenseTypeId'));
+        const purchasedQuantity = domain ? 0 : Number(value('purchasedQuantity'));
         if (item.maximumAllowedUsers != null && purchasedQuantity > item.maximumAllowedUsers) {
             setError({ message: 'Purchased quantity cannot exceed maximum allowed users.' });
             return;
@@ -47,10 +48,11 @@ export function SubscriptionOpeningPurchase({
         const money = /^(?:0|[1-9]\d{0,11})(?:\.\d{1,2})?$/u;
         const tax = /^(?:0|[1-9]\d{0,2})(?:\.\d{1,4})?$/u;
 
-        if (!planName || !reason || !billingCycle || !choices.some(type => Number(type.id) === licenseTypeId)
-            || !Number.isSafeInteger(purchasedQuantity) || purchasedQuantity < 1 || purchasedQuantity > 2147483647
-            || !/^[A-Z]{3}$/u.test(currency) || !fields.has('verified')) {
-            setError({ message: 'Enter the purchase details and confirm the purchased seats.' });
+        const seatsValid = domain || (choices.some(type => Number(type.id) === licenseTypeId)
+            && Number.isSafeInteger(purchasedQuantity) && purchasedQuantity >= 1 && purchasedQuantity <= 2147483647);
+        if (!planName || !reason || !billingCycle || !seatsValid || !/^[A-Z]{3}$/u.test(currency) || !fields.has('verified')) {
+            setError({ message: domain ? 'Enter and confirm the verified domain purchase details.'
+                : 'Enter the purchase details and confirm the purchased seats.' });
             return;
         }
         if (!money.test(price) || (discountAmount && !money.test(discountAmount))
@@ -110,6 +112,7 @@ export function SubscriptionOpeningPurchase({
             <label>Plan
                 <input name="planName" defaultValue={item.planName ?? ''} required maxLength={255} autoFocus/>
             </label>
+            {!domain && <>
             <div className="subscription-form-row">
                 <label>License type
                     <select name="licenseTypeId" required disabled={!choices.length} value={selectedType}
@@ -132,6 +135,7 @@ export function SubscriptionOpeningPurchase({
                     <option value="fixed">Fixed price</option>
                 </select>
             </label>
+            </>}
             <div className="subscription-form-row">
                 <label>{pricingModel === 'fixed' ? 'Fixed price for the billing cycle' : 'Unit price'}
                     <input key={pricingModel} name={pricingModel === 'fixed' ? 'fixedPrice' : 'unitPrice'}
@@ -179,7 +183,8 @@ export function SubscriptionOpeningPurchase({
             </label>
             <label className="subscription-purchase-verification">
                 <input name="verified" type="checkbox" required/>
-                I verified the purchase details and confirmed the quantity represents distinct purchased seats.
+                {domain ? 'I verified the domain purchase amount against the applicable contract or invoice.'
+                    : 'I verified the purchase details and confirmed the quantity represents distinct purchased seats.'}
             </label>
         </fieldset>
         {error && <div className="subscription-form-error" role="alert">
@@ -188,7 +193,7 @@ export function SubscriptionOpeningPurchase({
         </div>}
         <div className="admin-records-actions">
             <button type="submit" className="admin-records-button admin-records-primary"
-                disabled={saving || !choices.length || reloadRequired}>{submission
+                disabled={saving || !canSubmitPurchase || reloadRequired}>{submission
                     ? saving ? 'Submitting…' : 'Submit for Approval'
                     : saving ? 'Activating\u2026' : 'Save & Activate'}</button>
             <button type="button" className="admin-records-button" onClick={onClose} disabled={saving}>Cancel</button>

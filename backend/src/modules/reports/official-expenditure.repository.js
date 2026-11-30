@@ -1,13 +1,19 @@
 'use strict';
 
+const {
+  readDatabaseUtcDate, readDashboardFinanceContext, fixtureApprovalReference, fixtureMonth, fixtureNotice,
+} = require('../../config/dashboard-finance-fixture.js');
 const { demoCondition } = require('../finance/financial-read.service.js');
+const { verifiedDashboardFixturePeriods } = require('../finance/dashboard-fixture-finance.js');
 const { decimalText, readMoney, roundDivide, sumMoney } = require('../finance/cost-calculation.service.js');
 const { restrictToOrganizationGrants } = require('../dashboard/business-dashboard-scope.js');
 
 const organizationReports = {
   'department-expenditure': { id: 'departmentId', name: 'departmentName', idColumn: 'l.department_id', nameColumn: 'l.department_name' },
-  'division-expenditure': { id: 'divisionId', name: 'divisionName', idColumn: 'l.division_id', nameColumn: 'l.division_name' },
-  'buh-expenditure': { id: 'buhId', name: 'buhName', idColumn: 'l.buh_id', nameColumn: 'l.buh_name' },
+  'division-expenditure': { id: 'divisionId', name: 'divisionName', idColumn: 'l.division_id',
+    nameColumn: 'l.division_name', missingName: 'Division not recorded' },
+  'buh-expenditure': { id: 'buhId', name: 'buhName', idColumn: 'l.buh_id',
+    nameColumn: 'l.buh_name', missingName: 'BUH not recorded' },
 };
 const catalogReports = {
   'vendor-expenditure': { vendorId: 'v.id', vendorName: 'v.vendor_name' },
@@ -22,12 +28,7 @@ function reportMonth(date) {
   return date.slice(0, 7) + '-01';
 }
 
-async function readAsOf(db) {
-  const { asOf } = await db.select(db.raw("DATE_FORMAT(UTC_DATE(), '%Y-%m-%d') AS asOf")).first();
-  return asOf;
-}
-
-function postedExpenditure(db, filters) {
+function postedExpenditure(db, filters, fixtureFinance = false) {
   const rows = db('subscription_cost_allocations as l')
     .innerJoin('subscription_cost_allocation_months as m', join =>
       join.on('m.id', 'l.posting_id').andOn('m.subscription_id', 'l.subscription_id').andOn('m.period_month', 'l.period_month'))
@@ -37,7 +38,17 @@ function postedExpenditure(db, filters) {
     .innerJoin('product_categories as pc', 'pc.id', 'p.category_id')
     .whereNotNull('m.posted_at')
     .whereRaw('CHAR_LENGTH(TRIM(m.approval_reference)) > 0')
-    .whereRaw('NOT ??', [demoCondition(db)]);
+    .where(group => {
+      group.where(genuine => genuine
+        .whereRaw('NOT ??', [demoCondition(db)])
+        .whereRaw('CAST(?? AS BINARY) NOT LIKE ?', ['m.approval_reference', 'DASHBOARD-FIXTURE-NOT-ACTUAL-%']));
+      if (fixtureFinance) {
+        group.orWhere(fixture => fixture
+          .whereRaw('CAST(?? AS BINARY) = ?', ['m.approval_reference', fixtureApprovalReference])
+          .where('m.period_month', fixtureMonth + '-01')
+          .whereIn('l.financial_period_id', verifiedDashboardFixturePeriods(db).select('fp.id')));
+      }
+    });
   for (const [key, column] of Object.entries(filterColumns)) {
     if (filters[key] != null) rows.where(column, filters[key]);
   }
@@ -83,8 +94,7 @@ function recordedName(db, { id, nameColumn }) {
 function groupOrganization(db, query, dimension) {
   const { id, name, idColumn } = dimension;
   const snapshotName = recordedName(db, dimension);
-  const scopedRows = query.whereNotNull(idColumn)
-    .select({ organizationId: idColumn, snapshotName }, 'l.currency', 'l.amount')
+  const scopedRows = query.select({ organizationId: idColumn, snapshotName }, 'l.currency', 'l.amount')
     .select(db.raw('ROW_NUMBER() OVER (PARTITION BY ??, l.currency ORDER BY l.period_month DESC, l.id DESC) AS latest',
       [idColumn]));
   // Pick the most recent label recorded in the included ledger rows when an organization was renamed.
@@ -120,12 +130,17 @@ async function groupOrganizationPeriods(db, query, type, deferBuhLabel) {
     .sum('amount as amount').groupBy([...groups, 'periodMonth', 'currency']).orderBy([...groups, 'periodMonth', 'currency']);
   if (deferBuhLabel) grouped.select(db.raw('MAX(CASE WHEN latest = 1 THEN snapshotId END) AS snapshotId'));
   const rows = await grouped;
-  return rows.map(row => ({
-    ...row, organizationId: row[metadata[0].id], subscriptionCount: Number(row.subscriptionCount),
-    ...(row.departmentCount != null && { departmentCount: Number(row.departmentCount) }),
-    ...(row.divisionCount != null && { divisionCount: Number(row.divisionCount) }),
-    annualizedAmount: decimalText(readMoney(row.amount) * 12n),
-  }));
+  return rows.map(row => {
+    const unrecordedNames = Object.fromEntries(metadata
+      .filter(({ id, missingName }) => row[id] == null && missingName)
+      .map(({ name, missingName }) => [name, missingName]));
+    return {
+      ...row, ...unrecordedNames, organizationId: row[metadata[0].id], subscriptionCount: Number(row.subscriptionCount),
+      ...(row.departmentCount != null && { departmentCount: Number(row.departmentCount) }),
+      ...(row.divisionCount != null && { divisionCount: Number(row.divisionCount) }),
+      annualizedAmount: decimalText(readMoney(row.amount) * 12n),
+    };
+  });
 }
 
 function isOrganizationExpenditureReport(type) {
@@ -133,12 +148,14 @@ function isOrganizationExpenditureReport(type) {
 }
 
 async function readFinancialReport(db, type, filters = {}, selectRows) {
-  const query = postedExpenditure(db, filters);
+  const { asOf, fixtureFinance } = await readDashboardFinanceContext(db);
+  const query = postedExpenditure(db, filters, fixtureFinance);
+  const environment = fixtureFinance ? { environmentNotice: fixtureNotice } : {};
   const deferBuhLabel = Boolean(selectRows && isOrganizationExpenditureReport(type));
   let breakdown;
   if (isOrganizationExpenditureReport(type)) {
-    const dimension = organizationReports[type];
-    query.whereNotNull(dimension.idColumn);
+    // Keep department allocations with missing parent snapshots in every staff organization rollup.
+    query.whereNotNull('l.department_id');
     breakdown = groupOrganizationPeriods(db, query.clone(), type, deferBuhLabel);
   } else if (Object.hasOwn(catalogReports, type)) {
     breakdown = groupCatalog(query.clone(), catalogReports[type]);
@@ -147,18 +164,21 @@ async function readFinancialReport(db, type, filters = {}, selectRows) {
   } else {
     throw new TypeError('Unsupported expenditure report.');
   }
-  const [rows, byCurrency, asOf] = await Promise.all([breakdown, totals(db, query), readAsOf(db)]);
+  const [rows, byCurrency] = await Promise.all([breakdown, totals(db, query)]);
   const summary = { status: rows.length ? 'ready' : 'empty', byCurrency };
-  if (!deferBuhLabel) return { rows, summary, asOf };
+  if (!deferBuhLabel) return { rows, summary, asOf, ...environment };
   const visible = selectRows(rows);
-  if (!visible.length) return { rows: visible, total: rows.length, summary, asOf };
+  if (!visible.length) return { rows: visible, total: rows.length, summary, asOf, ...environment };
   // Use the exact label source of each selected group and apply the same redaction in MySQL.
   const snapshots = await db('subscription_cost_allocations as l').whereIn('l.id', visible.map(row => row.snapshotId))
     .select('l.id', db.raw('?? AS buhName', [recordedName(db, organizationReports['buh-expenditure'])]));
   const names = new Map(snapshots.map(row => [String(row.id), row.buhName]));
   return {
-    rows: visible.map(({ snapshotId, ...row }) => ({ ...row, buhName: names.get(String(snapshotId)) ?? null })),
-    total: rows.length, summary, asOf,
+    rows: visible.map(({ snapshotId, ...row }) => ({
+      ...row,
+      buhName: row.buhId == null ? organizationReports['buh-expenditure'].missingName : names.get(String(snapshotId)) ?? null,
+    })),
+    total: rows.length, summary, asOf, ...environment,
   };
 }
 
@@ -191,25 +211,27 @@ function monthChanges(current, previous) {
   });
 }
 
-function organizationRows(rows, { id, name }) {
-  return rows.map(row => ({ id: row[id], name: row[name], currency: row.currency, amount: row.amount }));
+function organizationRows(rows, { id, name, missingName }) {
+  return rows.map(row => ({
+    id: row[id], name: row[id] == null ? missingName : row[name], currency: row.currency, amount: row.amount,
+  }));
 }
 
 function catalogRows(rows, id, name) {
   return rows.map(row => ({ id: row[id], name: row[name], currency: row.currency, amount: row.amount }));
 }
 
-async function readDashboardExpenditure(db, filters) {
-  const scoped = postedExpenditure(db, filters);
-  const [series, departments, divisions, buhs, vendors, categories, byCurrency] = await Promise.all([
+async function readDashboardExpenditure(db, filters, fixtureFinance = false) {
+  const scoped = postedExpenditure(db, filters, fixtureFinance);
+  const allocated = scoped.clone().whereNotNull('l.department_id');
+  const [series, departments, divisions, buhs, vendors, categories] = await Promise.all([
     monthly(db, scoped.clone()),
-    ...Object.values(organizationReports).map(dimension => groupOrganization(db, scoped.clone(), dimension)),
+    ...Object.values(organizationReports).map(dimension => groupOrganization(db, allocated.clone(), dimension)),
     groupCatalog(scoped.clone(), catalogReports['vendor-expenditure']),
     groupCatalog(scoped.clone(), catalogReports['category-expenditure']),
-    totals(db, scoped),
   ]);
   return {
-    status: byCurrency.length ? 'ready' : 'empty', monthly: series, byCurrency,
+    status: series.length ? 'ready' : 'empty', monthly: series,
     departments: organizationRows(departments, organizationReports['department-expenditure']),
     divisions: organizationRows(divisions, organizationReports['division-expenditure']),
     buhs: organizationRows(buhs, organizationReports['buh-expenditure']),
@@ -245,7 +267,7 @@ async function readPostedUnusedByCurrency(db, { subscriptionIds } = {}, month) {
 }
 
 async function readBusinessExpenditure(db, grants, { buhId, divisionId, departmentId, month } = {}) {
-  const asOf = await readAsOf(db);
+  const asOf = await readDatabaseUtcDate(db);
   const currentMonth = month == null ? asOf.slice(0, 7) : (month.length === 7 ? month : asOf.slice(0, 4) + '-' + month.padStart(2, '0'));
   const priorMonth = previousMonth(currentMonth);
   const yearStart = currentMonth.slice(0, 4) + '-01';
@@ -260,7 +282,7 @@ async function readBusinessExpenditure(db, grants, { buhId, divisionId, departme
   const [series, departmentGroups, divisionGroups, buhGroups, categoryGroups, priorCategoryGroups,
     vendorGroups, subscriptionGroups, postedActive] = await Promise.all([
     monthly(db, inScope(earliestMonth, currentMonth)),
-    ...Object.values(organizationReports).map(dim => groupOrganization(db, currentScope.clone(), dim)),
+    ...Object.values(organizationReports).map(dim => groupOrganization(db, currentScope.clone().whereNotNull(dim.idColumn), dim)),
     groupCatalog(currentScope.clone(), catalogReports['category-expenditure']),
     groupCatalog(priorScope, catalogReports['category-expenditure']),
     groupCatalog(currentScope.clone(), catalogReports['vendor-expenditure']),

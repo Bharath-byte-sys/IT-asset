@@ -1,3 +1,4 @@
+import { staffDashboardGrants } from './staff-dashboard-fixture.js';
 import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
@@ -35,7 +36,7 @@ function openPools({ role = 'admin', types = [namedType], pools = [pool], choice
     let poolRows = pools;
     const get = vi.spyOn(apiClient, 'get').mockImplementation(async (request, { params } = {}) => {
         if (request === '/auth/me') return { data: { user, passwordChangeRequired: false } };
-        if (request === '/dashboards/' + slug) return { data: { user, capabilities: [] } };
+        if (request === '/dashboards/' + slug) return { data: { user, capabilities: staffDashboardGrants[user.role] } };
         if (request === '/auth/csrf') return { data: { csrfToken: 'pool-csrf' } };
         if (request === '/licenses/pools/subscription-options') {
             const matching = choices.filter(item => !params?.q || item.name.toLowerCase().includes(params.q.toLowerCase()));
@@ -120,8 +121,14 @@ function openPools({ role = 'admin', types = [namedType], pools = [pool], choice
         }
         throw new Error('Unexpected fixture POST ' + request);
     });
+    const patch = vi.spyOn(apiClient, 'patch').mockImplementation(async (request, body) => {
+        if (!actions.editType || request !== '/licenses/types/31') throw new Error('Unexpected fixture PATCH ' + request);
+        const item = { ...typeRows.find(type => type.id === 31), ...body };
+        typeRows = typeRows.map(type => type.id === item.id ? item : type);
+        return { data: { item } };
+    });
     render(<MemoryRouter initialEntries={[url ?? '/dashboard/' + slug + '/licenses/pools']}><App /></MemoryRouter>);
-    return { get, post };
+    return { get, post, patch };
 }
 
 async function poolRegister() {
@@ -159,6 +166,27 @@ it('lists actual saved pools and filters them without making setup data editable
     await browser.click(screen.getByRole('button', { name: 'Clear search and filters' }));
     await browser.selectOptions(screen.getByLabelText('Allocation eligibility'), 'unavailable');
     expect(await register.findByText('No license pools match these filters.')).toBeVisible();
+});
+
+it('lets an authorized Admin edit a type without changing its code or assignment model', async () => {
+    const browser = userEvent.setup();
+    const { patch } = openPools({
+        actions: { ...adminActions, editType: true },
+        types: [{ ...namedType, editable: true, canRename: false, canDeactivate: false }],
+    });
+    await browser.click(await screen.findByRole('button', { name: 'Manage License Types' }, { timeout: 5000 }));
+    await browser.click(screen.getByRole('button', { name: 'Edit Fixture Named User' }));
+    const dialog = within(await screen.findByRole('dialog', { name: 'Edit License Type' }));
+    expect(dialog.getByLabelText('License type code')).toHaveAttribute('readonly');
+    expect(dialog.getByLabelText('License type name')).toHaveAttribute('readonly');
+    expect(dialog.getByRole('combobox', { name: 'Assignment model' })).toBeDisabled();
+    expect(dialog.getByRole('option', { name: 'Inactive' })).toBeDisabled();
+    await browser.type(dialog.getByLabelText('Description'), 'Updated description');
+    await browser.click(dialog.getByRole('button', { name: 'Save License Type' }));
+    expect(await screen.findByText('License type updated.')).toBeVisible();
+    expect(patch).toHaveBeenCalledWith('/licenses/types/31', {
+        name: namedType.name, description: 'Updated description', status: 'active',
+    }, { headers: { 'X-CSRF-Token': 'pool-csrf' } });
 });
 
 it('shows authoritative portfolio metrics when table filters change, and opens paginated read-only pool details', async () => {

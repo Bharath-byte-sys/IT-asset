@@ -1,10 +1,12 @@
 'use strict';
 
 const { getDatabase } = require('../../config/database.js');
+const { fixtureApprovalReference, fixtureMonth } = require('../../config/dashboard-finance-fixture.js');
 const { AuthError } = require('../auth/auth.service.js');
 const { sumMoney } = require('../finance/cost-calculation.service.js');
 const { loadCostAllocationPreview } = require('../finance/cost-allocation-preview.repository.js');
 const { demoCondition, periodRows, subscriptionScope } = require('../finance/financial-read.service.js');
+const { hasDashboardFixturePrice } = require('../finance/dashboard-fixture-finance.js');
 const { createOrganizationRepository } = require('../organization/organization.repository.js');
 const { operationalSubscriptions } = require('../subscriptions/subscription-demo.repository.js');
 const { readSubscriptionId } = require('../subscriptions/subscription-draft.validation.js');
@@ -57,8 +59,9 @@ async function readCatalog(db) {
   })), departments };
 }
 
-function ensureConfigurable(subscription) {
-  if (Number(subscription.isDemo) || subscription.status === 'archived') {
+async function ensureConfigurable(db, subscription) {
+  if (subscription.status === 'archived' ||
+      (Number(subscription.isDemo) && !await hasDashboardFixturePrice(db, Number(subscription.id)))) {
     throw new AuthError(409, 'SUBSCRIPTION_CONFIGURATION_UNAVAILABLE', 'Cost allocation is read-only for demo or archived subscriptions.');
   }
 }
@@ -122,6 +125,13 @@ function hasReconciledAmounts(preview) {
   return preview.totals.length > 0 && preview.totals.every(row => row.reconciled) && preview.issues.length === 0;
 }
 
+function createDashboardFixtureApprovedPolicy(database) {
+  return async (subscriptionId, month) => {
+    if (month !== fixtureMonth || !await hasDashboardFixturePrice(database(), subscriptionId)) return null;
+    return { ...postingPolicy, approvalReference: fixtureApprovalReference };
+  };
+}
+
 function createCostAllocationService({
   database = getDatabase, repository = createCostAllocationRepository, calculator = loadCostAllocationPreview,
   approvedPolicy = async () => null,
@@ -148,7 +158,10 @@ function createCostAllocationService({
     const policy = await approvedPolicy(subscriptionId, month);
     const reference = policy?.approvalReference;
     if (typeof reference !== 'string' || !reference.trim() || reference.length > 120
-        || !Object.entries(postingPolicy).every(([key, value]) => policy[key] === value)) {
+        || !Object.entries(postingPolicy).every(([key, value]) => policy[key] === value)
+        || (reference.trim().startsWith('DASHBOARD-FIXTURE-NOT-ACTUAL-') &&
+          (reference.trim() !== fixtureApprovalReference || month !== fixtureMonth ||
+            !await hasDashboardFixturePrice(database(), subscriptionId)))) {
       throw new AuthError(409, 'ACCOUNTING_POLICY_APPROVAL_REQUIRED',
         'Monthly posting and closing require an approved accounting policy.');
     }
@@ -172,7 +185,7 @@ function createCostAllocationService({
         await readSubscription(database(), id);
         return repository(database).addRule(id, rule, actorId, { ipAddress: audit.ipAddress, async validate(trx, proposedRules) {
           const subscription = await readSubscription(trx, id);
-          ensureConfigurable(subscription);
+          await ensureConfigurable(trx, subscription);
           await checkRuleTargets(trx, subscription, rule);
           if (rule.method !== 'manual') return;
           const preview = await calculator(trx, id, rule.effectiveFrom.slice(0, 7), proposedRules);
@@ -204,14 +217,16 @@ function createCostAllocationService({
         return { ...ledger, rollups: attributionRollups(ledger.items) };
       });
     },
-    async post(rawId, body, rawActorId) {
+    async post(rawId, body, rawActorId, audit) {
       const id = readSubscriptionId(rawId);
       const actorId = readSubscriptionId(rawActorId);
       const month = readMonthBody(body);
       const approvalReference = await requirePolicy(id, month);
       return safe(() => repository(database).postMonth(id, month, actorId, async trx => {
         const subscription = await readSubscription(trx, id);
-        if (Number(subscription.isDemo)) {
+        const fixture = approvalReference === fixtureApprovalReference &&
+          await hasDashboardFixturePrice(trx, id);
+        if (Number(subscription.isDemo) && !fixture) {
           throw new AuthError(409, 'DEMO_EXPENDITURE_BLOCKED', 'Demo purchases are excluded from official expenditure.');
         }
         const preview = await calculator(trx, id, month, await rulesFor(trx, id));
@@ -219,16 +234,16 @@ function createCostAllocationService({
           throw new AuthError(409, 'MONTH_COST_NOT_RECONCILED', 'Resolve the month preview issues before posting expense.');
         }
         return { approvalReference, lines: preview.lines };
-      }));
+      }, audit));
     },
-    async close(rawId, body, rawActorId) {
+    async close(rawId, body, rawActorId, audit) {
       const id = readSubscriptionId(rawId);
       const actorId = readSubscriptionId(rawActorId);
       const month = readMonthBody(body);
       await requirePolicy(id, month);
-      return safe(() => repository(database).closeMonth(id, month, actorId));
+      return safe(() => repository(database).closeMonth(id, month, actorId, audit));
     },
   };
 }
 
-module.exports = { attributionRollups, createCostAllocationService };
+module.exports = { attributionRollups, createCostAllocationService, createDashboardFixtureApprovedPolicy };

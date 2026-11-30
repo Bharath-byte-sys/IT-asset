@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { staffDashboardFixture } from '../staff-dashboard-fixture.js';
+import { staffDashboardFixture, staffDashboardGrants } from '../staff-dashboard-fixture.js';
 
 const employee = {
     employeeId: 7, employeeCode: 'FIX-007', employeeName: 'Exiting Fixture Employee',
@@ -29,7 +29,7 @@ async function exitQueueFixture(page, { role = 'admin', canRevoke = true, pendin
         const path = url.pathname.slice('/api/v1'.length);
         if (path === '/auth/me') return route.fulfill({ json: { user, passwordChangeRequired: false } });
         if (path === '/auth/csrf') return route.fulfill({ json: { csrfToken: 'exit-queue-csrf' } });
-        if (path === '/dashboards/' + slug) return route.fulfill({ json: { user, role, capabilities: [] } });
+        if (path === '/dashboards/' + slug) return route.fulfill({ json: { user, role, capabilities: staffDashboardGrants[user.role] } });
         if (path === '/dashboards/' + slug + '/overview') return route.fulfill({ json: staffDashboardFixture() });
         if (path === '/notifications') {
             return route.fulfill({ json: { items: [], unreadCount: 0, availableTypes: [],

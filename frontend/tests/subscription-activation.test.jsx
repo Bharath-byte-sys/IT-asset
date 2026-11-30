@@ -1,3 +1,4 @@
+import { staffDashboardGrants } from './staff-dashboard-fixture.js';
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
@@ -27,7 +28,7 @@ function openRegister({ role = 'admin', types = licenseTypes, canActivate = true
     let row = item;
     const get = vi.spyOn(apiClient, 'get').mockImplementation(async (path, options) => {
         if (path === '/auth/me') return { data: { user, passwordChangeRequired: false } };
-        if (path === '/dashboards/' + slug) return { data: { user, capabilities: [] } };
+        if (path === '/dashboards/' + slug) return { data: { user, capabilities: staffDashboardGrants[user.role] } };
         if (path === '/subscriptions') {
             const params = options?.params;
             const items = params?.status === 'archived' ? (archived ? [archived] : [])

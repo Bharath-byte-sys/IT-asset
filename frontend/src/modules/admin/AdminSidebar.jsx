@@ -4,7 +4,7 @@ import { Link, NavLink } from 'react-router-dom';
 export function AdminSidebar({ layout, activePage, collapsed = false, onToggleCollapse, onNavigate }) {
     const { home, navigation, workspaceLabel, navigationLabel } = layout;
     const id = useId();
-    const [openGroups, setOpenGroups] = useState(['Subscriptions']);
+    const [openGroups, setOpenGroups] = useState(layout.defaultOpenGroups ?? ['Subscriptions']);
     const [closedActiveGroup, setClosedActiveGroup] = useState(null);
     function toggleGroup(label, expanded, active) {
         if (collapsed) {

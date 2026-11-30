@@ -1,6 +1,7 @@
 'use strict';
 
 const dashboardPolicy = require('../../src/modules/dashboard/dashboard.permissions.json');
+const { ensureOrganizationPermission } = require('../../src/modules/organization/organization.permissions.js');
 const { permissions: organizationAccessPermissions } = require('../../src/modules/organization-access/organization-access.policy.js');
 
 const permissionsByRole = new Map(Object.entries(dashboardPolicy).map(([role, { permission, capabilities }]) =>
@@ -28,10 +29,12 @@ exports.seed = async function seed(knex) {
       .join('permissions as p', 'p.id', 'rp.permission_id')
       .whereIn('rp.role_id', [...roleCodesById.keys()]).select('rp.role_id', 'p.code')
       .orderBy('rp.role_id').orderBy('rp.permission_id').forUpdate();
-    // Finance is provisioned separately from the baseline dashboard grants.
-    const readDashboardGrants = async () => (await readGrants())
-      .filter(({ role_id, code }) => roleCodesById.get(role_id) !== 'business_user' ||
-        code !== organizationAccessPermissions.viewFinance);
+    // Separately assigned permissions are not part of the baseline grant count.
+    const readDashboardGrants = async () => (await readGrants()).filter(({ role_id, code }) => {
+      const role = roleCodesById.get(role_id);
+      return !(role === 'business_user' && code === organizationAccessPermissions.viewFinance)
+        && !dashboardPolicy[role].optionalCapabilities?.includes(code);
+    });
     for (const { role_id, code } of await readDashboardGrants()) {
       if (!missingCodesByRoleId.get(role_id).delete(code)) {
         throw new Error('An application role already has a grant outside the requested permission matrix.');
@@ -59,6 +62,7 @@ exports.seed = async function seed(knex) {
     const missingGrants = [...missingCodesByRoleId].flatMap(([role_id, codes]) =>
       [...codes].map((code) => ({ role_id, permission_id: permissionIdsByCode.get(code) })));
     if (missingGrants.length) await transaction('role_permissions').insert(missingGrants);
+    await ensureOrganizationPermission(transaction);
 
     const savedGrants = await readDashboardGrants();
     if (savedGrants.length !== expectedGrantCount || savedGrants.some(({ role_id, code }) =>

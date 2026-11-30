@@ -27,9 +27,9 @@ async function listTypes(signal) {
     return data.items;
 }
 
-async function save(path, payload, expected) {
+async function save(path, payload, expected, method = 'post') {
     const { data: { csrfToken } } = await apiClient.get('/auth/csrf');
-    const { data } = await apiClient.post(path, payload, { headers: { 'X-CSRF-Token': csrfToken } });
+    const { data } = await apiClient[method](path, payload, { headers: { 'X-CSRF-Token': csrfToken } });
     const item = data?.item;
     const match = expected && Object.entries(expected).every(([name, value]) => Number(item?.[name]) === value);
     if (item?.id == null || (expected && !match)) {
@@ -56,6 +56,7 @@ export const licenseSetupApi = {
     filterOptions: (signal, params) => readOptions('/licenses/pools/filter-options', signal, params),
     subscriptionOptions: (signal, params) => readOptions('/licenses/pools/subscription-options', signal, params),
     createType: payload => save('/licenses/types', payload),
+    updateType: (id, payload) => save('/licenses/types/' + encodeURIComponent(id), payload, { id: Number(id) }, 'patch'),
     createPool: (payload, purchasedQuantity) => save('/licenses/pools', payload, {
         subscriptionId: payload.subscriptionId, licenseTypeId: payload.licenseTypeId, purchasedQuantity,
     }),

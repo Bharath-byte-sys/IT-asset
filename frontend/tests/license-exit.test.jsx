@@ -1,3 +1,4 @@
+import { staffDashboardGrants } from './staff-dashboard-fixture.js';
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
@@ -29,7 +30,7 @@ function fixture({ url, role = 'admin', canWrite = true, failBatch = false }) {
     let queue = [queueEmployee];
     const get = vi.spyOn(apiClient, 'get').mockImplementation(async (request, { params } = {}) => {
         if (request === '/auth/me') return { data: { user, passwordChangeRequired: false } };
-        if (request === '/dashboards/' + slug) return { data: { user, capabilities: [] } };
+        if (request === '/dashboards/' + slug) return { data: { user, capabilities: staffDashboardGrants[user.role] } };
         if (request === '/auth/csrf') return { data: { csrfToken: 'exit-csrf' } };
         if (['/org/buh', '/org/divisions', '/org/departments'].includes(request)) return { data: { items: [] } };
         if (request === '/employees') return { data: employeeDirectoryFixture([employee], { markExited: canWrite }, params) };

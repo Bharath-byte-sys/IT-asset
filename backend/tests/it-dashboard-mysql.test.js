@@ -263,8 +263,7 @@ function currencyTotals(rows) {
 }
 
 function licenseTotals(metrics) {
-  return Object.fromEntries(['activePools', 'purchased', 'assigned', 'pending', 'occupied', 'available',
-    'utilization', 'unallocatedPercentage'].map(key => [key, metrics[key]]));
+  return Object.fromEntries(['purchased', 'assigned', 'available', 'unallocatedPercentage'].map(key => [key, metrics[key]]));
 }
 
 function mountDrilldowns(app, auth, loadPermissions, database) {
@@ -280,13 +279,11 @@ function mountDrilldowns(app, auth, loadPermissions, database) {
 }
 
 function poolCounts(metrics) {
-  return [metrics.activePools, metrics.totalPurchased, metrics.totalAssigned, metrics.totalPending,
-    metrics.totalAllocated, metrics.totalAvailable, metrics.unallocatedPercentage];
+  return [metrics.totalPurchased, metrics.totalAssigned, metrics.totalAvailable, metrics.unallocatedPercentage];
 }
 
 function dashboardPoolCounts(metrics) {
-  return [metrics.activePools, metrics.purchased, metrics.assigned, metrics.pending,
-    metrics.occupied, metrics.available, metrics.unallocatedPercentage];
+  return [metrics.purchased, metrics.assigned, metrics.available, metrics.unallocatedPercentage];
 }
 
 test('isolated MySQL staff dashboards keep filtered operations, approved expenditure, and authentication consistent', {
@@ -360,41 +357,41 @@ test('isolated MySQL staff dashboards keep filtered operations, approved expendi
       assert.equal(dashboard.operational.activeSubscriptions, 5);
       assert.equal(dashboard.operational.renewalsDue30, 2);
       assert.equal(dashboard.operational.expiredSubscriptions, 1);
-      assert.deepEqual(licenseTotals(dashboard.operational.license),
-        { activePools: 3, purchased: 16, assigned: 6, pending: 1, occupied: 7, available: 9, utilization: 37.5,
-          unallocatedPercentage: 56.25 });
-      assert.deepEqual(licenseTotals(dashboard.charts.license), licenseTotals(dashboard.operational.license));
-      assert.equal(dashboard.charts.license.occupancyPercentage, 43.75);
-      const bySubscription = Object.fromEntries(dashboard.charts.license.items.map(row => [row.subscriptionId, row.purchased]));
-      assert.deepEqual(bySubscription, { [shared]: 10, [recurringUsd]: 4, [demonstration]: 2 });
+      assert.deepEqual(dashboard.operational.license,
+        { status: 'ready', purchased: 16, assigned: 6, available: 9, unallocatedPercentage: 56.25 });
+      const { items, ...utilization } = dashboard.charts.license;
+      assert.deepEqual(utilization,
+        { status: 'ready', purchased: 16, assigned: 6, pending: 1, available: 9, utilization: 37.5 });
+      const bySubscription = Object.fromEntries(items.map(row => [row.subscriptionId, [row.purchased, row.pending]]));
+      assert.deepEqual(bySubscription, { [shared]: [10, 1], [recurringUsd]: [4, 0], [demonstration]: [2, 0] });
       assert.equal(dashboard.charts.renewals.status, 'ready');
       assert.deepEqual(dashboard.charts.renewals.items.map(row => [row.subscriptionId, row.termId, row.daysUntilRenewal]),
         [[recurringUsd, recurringUsd, 0], [shared, shared, 30], [laterRenewal, laterRenewal, 31]]);
       assert.equal(dashboard.charts.expenditure.status, 'empty');
-      for (const dimension of ['monthly', 'buhs', 'divisions', 'departments', 'vendors', 'categories', 'byCurrency']) {
+      assert.equal(dashboard.charts.expenditure.emptyReason, 'no_approved_postings');
+      const beforeFinancialHistory = await overview({ calendarYear: String(Number(historicalYear) - 1), month: 2 });
+      assert.equal(beforeFinancialHistory.charts.expenditure.emptyReason, 'no_financial_history');
+      for (const dimension of ['monthly', 'buhs', 'divisions', 'departments', 'vendors', 'categories']) {
         assert.deepEqual(dashboard.charts.expenditure[dimension], [], dimension);
       }
     });
 
     await postExpenditure(db, historicalYear);
 
-    await t.test('approved expenditure charts reconcile by currency and distinguish contracts, invoices, renewals and buckets', async () => {
+    await t.test('staff updates keep recurring KPIs and approved charts while dedicated reports retain financial buckets', async () => {
       const { financial, charts } = await overview(feb);
-      assert.deepEqual(financial.recurringByCurrency
-        .map(row => [row.currency, row.monthlyEquivalentCost, row.annualizedRecurringCost, row.contractualRecurringCost]),
-      [['INR', '110.20', '1322.40', '130.00'], ['USD', '75.25', '903.00', '903.00']]);
-      assert.deepEqual(currencyTotals(financial.oneTimeByCurrency), { INR: '250.00' });
-      assert.deepEqual(currencyTotals(financial.invoiceByCurrency), { INR: '35.60', USD: '510.05' });
-      assert.deepEqual(currencyTotals(financial.forecastByCurrency), { INR: '131.11', USD: '930.10' });
-      assert.deepEqual(currencyTotals(financial.unusedLicenseByCurrency), { INR: '66.12' });
-      assert.equal(financial.missingPeriodCount, 1);
-      assert.equal(financial.excludedDemoCount, 1);
+      assert.deepEqual(financial, {
+        status: 'ready', missingPeriodCount: 1, excludedDemoCount: 1,
+        eligibleActiveCount: 4, oneTimeCount: 1, draftCount: 1,
+        recurringByCurrency: [
+          { currency: 'INR', monthlyEquivalentCost: '110.20', annualizedRecurringCost: '1322.40' },
+          { currency: 'USD', monthlyEquivalentCost: '75.25', annualizedRecurringCost: '903.00' },
+        ],
+      });
       const posted = charts.expenditure;
       assert.equal(posted.status, 'ready');
-      assert.deepEqual(currencyTotals(posted.byCurrency), { INR: '49.98', USD: '70.20' });
-      const inr = posted.byCurrency.find(item => item.currency === 'INR');
-      assert.deepEqual([inr.allocatedAmount, inr.pendingAmount, inr.unusedAmount, inr.unattributedAmount],
-        ['33.33', '4.44', '5.55', '6.66']);
+      assert.equal(posted.byCurrency, undefined);
+      assert.equal(posted.emptyReason, undefined);
       assert.deepEqual(posted.monthly.map(row => [row.month, row.currency, row.amount]), [
         [historicalYear + '-02', 'INR', '49.98'], [historicalYear + '-02', 'USD', '70.20'],
       ]);
@@ -409,11 +406,13 @@ test('isolated MySQL staff dashboards keep filtered operations, approved expendi
       const report = await readFinancialReport(db, 'monthly-cost-trends',
         { from: historicalYear + '-02-01', to: historicalYear + '-02-28' });
       assert.deepEqual(report.rows, posted.monthly);
+      const inr = report.summary.byCurrency.find(item => item.currency === 'INR');
+      assert.deepEqual([inr.allocatedAmount, inr.pendingAmount, inr.unusedAmount, inr.unattributedAmount],
+        ['33.33', '4.44', '5.55', '6.66']);
     });
 
     await t.test('date and cascading organization, vendor and status filters act on the proper current and historical sources', async () => {
       const unfiltered = await overview();
-      assert.deepEqual(currencyTotals(unfiltered.financial.invoiceByCurrency), { USD: '15.00' });
       assert.equal(unfiltered.charts.expenditure.status, 'empty');
       assert.equal(unfiltered.filterOptions.financialYearStartMonth, null);
       assert.ok(unfiltered.filterOptions.calendarYears.map(String).includes(historicalYear));
@@ -422,21 +421,23 @@ test('isolated MySQL staff dashboards keep filtered operations, approved expendi
       assert.ok(unfiltered.filterOptions.departments.some(item => item.id === north.id && item.divisionId === north.id));
       assert.ok(unfiltered.filterOptions.vendors.some(item => item.id === 2));
       const yearly = await overview({ calendarYear: historicalYear });
-      assert.deepEqual(currencyTotals(yearly.charts.expenditure.byCurrency), { INR: '49.98', USD: '110.30' });
-      assert.deepEqual(currencyTotals(yearly.financial.invoiceByCurrency), { INR: '35.60', USD: '610.05' });
+      assert.deepEqual(yearly.charts.expenditure.monthly.map(row => [row.month, row.currency, row.amount]), [
+        [historicalYear + '-01', 'USD', '40.10'], [historicalYear + '-02', 'INR', '49.98'],
+        [historicalYear + '-02', 'USD', '70.20'],
+      ]);
       assert.deepEqual(licenseTotals(yearly.operational.license), licenseTotals(unfiltered.operational.license));
       const fullMonth = await overview({ month: historicalYear + '-02' });
-      assert.deepEqual(currencyTotals(fullMonth.charts.expenditure.byCurrency), { INR: '49.98', USD: '70.20' });
+      assert.deepEqual(currencyTotals(fullMonth.charts.expenditure.monthly), { INR: '49.98', USD: '70.20' });
 
       for (const scope of [{ buhId: north.id }, { buhId: north.id, divisionId: north.id },
         { buhId: north.id, divisionId: north.id, departmentId: north.id }]) {
         const scoped = await overview({ ...feb, ...scope });
-        assert.deepEqual(currencyTotals(scoped.charts.expenditure.byCurrency), { INR: '11.11', USD: '70.20' });
+        assert.deepEqual(currencyTotals(scoped.charts.expenditure.monthly), { INR: '11.11', USD: '70.20' });
         assert.equal(scoped.operational.activeSubscriptions, 1);
         assert.equal(scoped.operational.renewalsDue30, 1);
         assert.equal(scoped.charts.renewals.items[0].subscriptionId, shared);
-        const matchesSharedPool = { activePools: 1, purchased: 10, assigned: 3, pending: 1, occupied: 4, available: 6,
-          utilization: 30, unallocatedPercentage: 60 };
+        const matchesSharedPool = { purchased: 10, assigned: 3, available: 6, unallocatedPercentage: 60 };
+        assert.equal(scoped.charts.license.pending, 1);
         assert.deepEqual(licenseTotals(scoped.operational.license), matchesSharedPool);
       }
       const utilization = await readLicenseReport(db, 'license-utilization', { departmentId: north.id });
@@ -446,16 +447,14 @@ test('isolated MySQL staff dashboards keep filtered operations, approved expendi
       assert.equal(utilization.rows[0].pendingSeats, 1);
 
       const vendorScoped = await overview({ ...feb, vendorId: 2 });
-      assert.deepEqual(currencyTotals(vendorScoped.charts.expenditure.byCurrency), { USD: '70.20' });
-      assert.deepEqual(currencyTotals(vendorScoped.financial.invoiceByCurrency), { USD: '510.05' });
+      assert.deepEqual(currencyTotals(vendorScoped.charts.expenditure.monthly), { USD: '70.20' });
       assert.equal(vendorScoped.operational.activeVendors, 1);
       const expiredOnly = await overview({ ...feb, status: 'expired' });
       assert.equal(expiredOnly.operational.activeSubscriptions, 0);
       assert.equal(expiredOnly.operational.expiredSubscriptions, 1);
       assert.equal(expiredOnly.charts.expenditure.status, 'empty');
       const reservationOnly = await overview({ ...feb, departmentId: west.id });
-      const zero = { activePools: 0, purchased: 0, assigned: 0, pending: 0, occupied: 0, available: 0,
-        utilization: null, unallocatedPercentage: null };
+      const zero = { purchased: 0, assigned: 0, available: 0, unallocatedPercentage: null };
       assert.deepEqual(licenseTotals(reservationOnly.operational.license), zero);
       assert.deepEqual(licenseTotals((await overview({ ...feb, vendorId: 2, status: 'draft' })).operational.license), zero);
       for (const filters of [{ financialYear: historicalYear }, { month: 13 }, { calendarYear: '1' },
@@ -531,7 +530,7 @@ test('isolated MySQL staff dashboards keep filtered operations, approved expendi
 
         const licenseReport = await drill('/reports/license-utilization', activeNorth, as);
         assert.equal(licenseReport.summary.purchasedSeats, portfolio.license.purchased);
-        assert.equal(licenseReport.summary.occupancyPercentage, portfolio.license.occupancyPercentage);
+        assert.equal(licenseReport.summary.pendingSeats, dashboard.charts.license.pending);
         const ledger = await request('/' + as + '/overview?' + new URLSearchParams({ ...feb, ...financialScope }), { as });
         const { from, to } = ledger.filters;
         for (const [chart, report] of chartReports) {
@@ -576,6 +575,131 @@ test('isolated MySQL staff dashboards keep filtered operations, approved expendi
       }
     });
 
+    await t.test('recurring KPIs normalize recorded billing cycles without posted expenditure and keep empty states distinct', async () => {
+      const stop = new Error('Discard temporary recurring KPI rows');
+      await assert.rejects(db.transaction(async fixture => {
+        const organizationId = 90;
+        const effective = shiftDay(asOf, -1);
+        const entries = [
+          { id: 90, cycle: 'yearly', total: '120000.00' },
+          { id: 91, cycle: 'quarterly', total: '30000.00' },
+          { id: 92, cycle: 'half_yearly', total: '60000.00' },
+          { id: 93, cycle: 'two_year', total: '283200.00', tax: '43200.00' },
+          { id: 94, cycle: 'other_multi_year', total: '480000.00', months: 48, currency: 'USD' },
+          { id: 95, cycle: 'monthly', total: '0.00', monthly: '0.00', currency: 'EUR' },
+          { id: 96, cycle: 'monthly', total: '999999.00', demo: true },
+          { id: 97, cycle: 'one_time', total: '50000.00', monthly: '50000.00' },
+          { id: 98, cycle: 'other_multi_year', total: '480000.00' },
+          { id: 99, status: 'draft' },
+        ];
+        await fixture('buh_master').insert({ id: organizationId, buh_code: 'Fixture Cost Unit' });
+        await fixture('divisions').insert({ id: organizationId, buh_id: organizationId, division_name: 'Fixture Cost Division' });
+        await fixture('departments').insert({
+          id: organizationId, division_id: organizationId, department_name: 'Fixture Cost Department',
+        });
+        await fixture('vendors').insert(entries.map(({ id }) => ({ id, vendor_name: 'Fixture Cost Vendor ' + id })));
+        await fixture('products').insert(entries.map(({ id }) => ({
+          id, vendor_id: id, category_id: 1, product_name: 'Fixture Cost Product ' + id,
+        })));
+        await fixture('subscriptions').insert(entries.map(({ id, status, demo }) => ({
+          id, vendor_id: id, product_id: id, department_id: organizationId, pricing_model: 'fixed',
+          status: status ?? 'active', subscription_name: 'Fixture Recorded Cost ' + id,
+          subscription_reference_id: demo ? 'DEMO-LICENSE-COST-FIXTURE' : null,
+        })));
+        const priced = entries.filter(row => row.cycle);
+        await fixture('subscription_terms').insert(priced.map(({ id, cycle }) => ({
+          id, subscription_id: id, billing_cycle: cycle, start_date: effective,
+        })));
+        await fixture('subscription_financial_history').insert(priced.map(({ id, total, tax, monthly, months, currency }) => ({
+          id, subscription_term_id: id, currency: currency ?? 'INR', pricing_model: 'fixed', total_amount: total,
+          tax_amount: tax ?? null, billing_months: months ?? null, monthly_equivalent: monthly ?? null, effective_from: effective,
+        })));
+
+        const recurringDashboard = createItDashboardService({ database: () => fixture, loadPermissions });
+        const read = (role, query) => recurringDashboard.getOverview({ user: {
+          id: role === 'admin' ? 1 : 2, role,
+        } }, role, query);
+        const expected = (currency, monthlyEquivalentCost, annualizedRecurringCost) =>
+          ({ currency, monthlyEquivalentCost, annualizedRecurringCost });
+
+        for (const role of ['admin', 'it_manager']) {
+          const source = await read(role, { departmentId: String(organizationId) });
+          assert.equal(source.charts.expenditure.status, 'empty');
+          assert.deepEqual(source.financial, {
+            status: 'ready', eligibleActiveCount: 8, oneTimeCount: 1, missingPeriodCount: 1,
+            excludedDemoCount: 1, draftCount: 1,
+            recurringByCurrency: [
+              expected('EUR', '0.00', '0.00'), expected('INR', '40000.00', '480000.00'),
+              expected('USD', '10000.00', '120000.00'),
+            ],
+          });
+          for (const id of [90, 91, 92, 93]) {
+            const view = await read(role, { vendorId: String(id) });
+            assert.deepEqual(view.financial.recurringByCurrency, [expected('INR', '10000.00', '120000.00')]);
+          }
+          const zero = await read(role, { vendorId: '95' });
+          assert.equal(zero.financial.status, 'ready');
+          assert.deepEqual(zero.financial.recurringByCurrency, [expected('EUR', '0.00', '0.00')]);
+          const empty = { status: 'empty', recurringByCurrency: [], eligibleActiveCount: 0, oneTimeCount: 0,
+            missingPeriodCount: 0, excludedDemoCount: 0, draftCount: 0 };
+          const demo = await read(role, { vendorId: '96' });
+          assert.deepEqual(demo.financial, { ...empty, excludedDemoCount: 1 });
+          const oneTimeOnly = await read(role, { vendorId: '97' });
+          assert.deepEqual(oneTimeOnly.financial, { ...empty, eligibleActiveCount: 1, oneTimeCount: 1 });
+          const missing = await read(role, { vendorId: '98' });
+          assert.deepEqual(missing.financial, { ...empty, eligibleActiveCount: 1, missingPeriodCount: 1 });
+          const draft = await read(role, { vendorId: '99', status: 'draft' });
+          assert.deepEqual(draft.financial, { ...empty, draftCount: 1 });
+        }
+        throw stop;
+      }), error => error === stop);
+    });
+
+    await t.test('approved department allocations without recorded parents reconcile in staff charts and reports', async () => {
+      const [legacyDepartment] = await db('departments').insert({ department_name: 'Fixture Department Without Parents' });
+      const repository = createCostAllocationRepository(() => db);
+      const month = historicalYear + '-03';
+      const from = month + '-01';
+      const to = month + '-31';
+      await repository.postMonth(shared, month, 1, async () => ({
+        approvalReference: 'Fixture posting with historical department only',
+        lines: [
+          { financialPeriodId: shared, currency: 'INR', amount: '42.00', bucket: 'allocated', method: 'seat_based',
+            departmentId: legacyDepartment, departmentName: 'Fixture Department Without Parents' },
+          { financialPeriodId: shared, currency: 'INR', amount: '8.00', bucket: 'pending', method: 'seat_based' },
+          { financialPeriodId: shared, currency: 'INR', amount: '10.00', bucket: 'unused', method: 'seat_based' },
+          { financialPeriodId: shared, currency: 'INR', amount: '5.00', bucket: 'unattributed', method: 'seat_based' },
+        ],
+      }));
+      const selected = { calendarYear: historicalYear, month: 3 };
+      const dashboard = await overview(selected);
+      const manager = await request('/it-manager/overview?' + new URLSearchParams(selected), { as: 'it-manager' });
+      const expenditure = dashboard.charts.expenditure;
+      assert.deepEqual(manager.charts.expenditure, expenditure);
+      assert.deepEqual(expenditure.monthly, [{ month, currency: 'INR', amount: '65.00' }]);
+      for (const [series, type, group, name, id] of [
+        ['departments', 'department-expenditure', 'department', 'Fixture Department Without Parents', legacyDepartment],
+        ['divisions', 'division-expenditure', 'division', 'Division not recorded', null],
+        ['buhs', 'buh-expenditure', 'buh', 'BUH not recorded', null],
+      ]) {
+        assert.deepEqual(expenditure[series], [{ id, name, currency: 'INR', amount: '42.00' }]);
+        const report = await drill('/reports/' + type, { from, to }, 'admin');
+        assert.deepEqual(report.rows.map(row => [row[group + 'Id'], row[group + 'Name'], row.currency, row.amount]),
+          [[id, name, 'INR', '42.00']]);
+        assert.deepEqual(currencyTotals(report.summary.byCurrency), { INR: '42.00' });
+      }
+      const scoped = await overview({ ...selected, departmentId: legacyDepartment });
+      assert.deepEqual(scoped.charts.expenditure.divisions, expenditure.divisions);
+      assert.deepEqual(scoped.charts.expenditure.monthly, [{ month, currency: 'INR', amount: '42.00' }]);
+      const division = await overview({ ...selected, divisionId: north.id });
+      const buh = await overview({ ...selected, buhId: north.id });
+      assert.equal(division.charts.expenditure.status, 'empty');
+      assert.equal(buh.charts.expenditure.status, 'empty');
+      for (const key of ['vendors', 'categories']) {
+        assert.deepEqual(currencyTotals(expenditure[key]), { INR: '65.00' });
+      }
+    });
+
     await t.test('the live grants on the existing session gate portfolio, expenditure and license visibility', async () => {
       const path = '/it-manager/overview?' + new URLSearchParams(feb);
       await request(path, { as: null, status: 401 });
@@ -586,6 +710,9 @@ test('isolated MySQL staff dashboards keep filtered operations, approved expendi
       const adminView = await overview(feb);
       assert.deepEqual(manager.operational, adminView.operational);
       assert.deepEqual(manager.charts, adminView.charts);
+      assert.equal(adminView.actions, undefined);
+      assert.equal(manager.actions, undefined);
+      assert.equal(manager.mode, undefined);
 
       async function revoke(code) {
         const { id } = await db('permissions').where('code', code).first('id');
@@ -593,14 +720,16 @@ test('isolated MySQL staff dashboards keep filtered operations, approved expendi
       }
       await revoke('reports.view');
       const withoutReports = await request(path, { as: 'it-manager' });
+      assert.equal(withoutReports.actions, undefined);
       assert.equal(withoutReports.charts.expenditure.status, 'forbidden');
+      assert.equal(withoutReports.charts.expenditure.emptyReason, undefined);
       assert.equal(withoutReports.operational.license.purchased, 16);
       assert.ok(!JSON.stringify(withoutReports.charts).includes('70.20'));
       await revoke('licenses.view');
       const withoutLicenses = await request(path, { as: 'it-manager' });
       assert.equal(withoutLicenses.charts.license.status, 'forbidden');
       assert.equal(withoutLicenses.operational.license, undefined);
-      assert.deepEqual(withoutLicenses.financial.unusedLicenseByCurrency, []);
+      assert.deepEqual(withoutLicenses.financial, adminView.financial);
       await revoke('subscriptions.view');
       const withoutSubscriptions = await request(path, { as: 'it-manager' });
       assert.equal(withoutSubscriptions.operational.status, 'forbidden');

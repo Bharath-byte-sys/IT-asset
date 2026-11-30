@@ -1,3 +1,4 @@
+import { staffDashboardGrants } from '../staff-dashboard-fixture.js';
 import { expect, test } from '@playwright/test';
 
 const managerHome = '/dashboard/it-manager';
@@ -59,7 +60,7 @@ async function fixture(page, { manager = false, unconfigured = false } = {}) {
         if (path === '/notifications') return json({ items: [], unreadCount: 0, availableTypes: [],
             configuration: { paymentReminderConfigured: false, unusedCapacityConfigured: false, missing: [] },
             pagination: { page: 1, pageSize: 5, total: 0, totalPages: 1 } });
-        if (path === '/dashboards/' + (manager ? 'it-manager' : 'admin')) return json({ user, role: user.role, capabilities: [] });
+        if (path === '/dashboards/' + (manager ? 'it-manager' : 'admin')) return json({ user, role: user.role, capabilities: staffDashboardGrants[user.role] });
         if (path === '/subscriptions') return json({ items: [state.draft], actions: { edit: manager, submit: manager } });
         if (path === '/subscriptions/52') return json({ item: state.draft, actions: {
             edit: state.draft.status === 'draft', submit: manager && state.draft.status === 'draft',
@@ -231,7 +232,7 @@ test('Manager submits their saved draft with purchase terms, sees the pending lo
     await purchase.getByRole('button', { name: 'Submit for Approval' }).click();
     await expect(page.getByText('Subscription submitted for approval.', { exact: false })).toBeVisible();
     await expect(page.getByRole('cell', { name: 'Pending approval', exact: true })).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Edit Engineering Service' })).toBeDisabled();
+    await expect(page.getByRole('button', { name: 'Edit Engineering Service' })).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'Submit Engineering Service for approval' })).toHaveCount(0);
     await page.getByRole('button', { name: 'View Engineering Service' }).click();
     await expect(page.getByRole('heading', { name: 'Approval & History' })).toBeVisible();

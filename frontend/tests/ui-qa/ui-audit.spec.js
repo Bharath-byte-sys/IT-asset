@@ -103,9 +103,9 @@ test('every admin destination, sidebar, and admin UI controls', async ({ page })
     await page.goto(adminHome);
     await expect(page.getByRole('heading', { name: 'IT Admin Dashboard', level: 1 })).toBeVisible();
     expect(adminPages.map(({ key }) => key)).toEqual([
-        'overview', 'notifications', 'subscriptions', 'cost-allocation', 'domains', 'approval-requests', 'renewals',
-        'allocations', 'license-pools', 'exit-queue', 'vendors', 'products', 'product-categories',
-        'buh', 'divisions', 'departments', 'cost-centers', 'employees', 'reports', 'users', 'roles', 'settings', 'audit-log',
+        'overview', 'buh', 'divisions', 'departments', 'cost-centers', 'employees', 'users', 'roles', 'settings', 'audit-log',
+        'notifications', 'subscriptions', 'cost-allocation', 'domains', 'approval-requests', 'renewals',
+        'allocations', 'license-pools', 'exit-queue', 'vendors', 'products', 'product-categories', 'reports',
     ]);
     if (exercise) {
         const drawerTrigger = page.getByRole('button', { name: 'Open navigation' });
@@ -321,6 +321,42 @@ test('sign-in, recovery, password change, and all assigned role routes', async (
         await page.getByRole('button', { name: 'Sign out', exact: true }).click();
         await expect(page).toHaveURL(/\/login$/);
     }
+    fixture.verify();
+});
+test('staff session changes refresh already open tabs', async ({ page }) => {
+    const fixture = await useSyntheticApi(page);
+    fixture.state.role = 'it_manager';
+    await page.goto('/dashboard/it-manager');
+    await checkLayout(page, 'IT Manager Dashboard');
+    await expect(page.getByRole('link', { name: 'Audit Logs', exact: true })).toHaveCount(0);
+
+    const signInTab = await page.context().newPage();
+    await signInTab.goto('/dashboard/it-manager');
+    await checkLayout(signInTab, 'IT Manager Dashboard');
+    await signInTab.getByLabel('Account menu').click();
+    await signInTab.getByRole('button', { name: 'Sign out', exact: true }).click();
+    await expect(signInTab).toHaveURL(/\/login$/);
+    await expect(page).toHaveURL(/\/login$/, { timeout: 4_000 });
+
+    fixture.state.nextRole = 'admin';
+    await signIn(signInTab);
+    await expect(signInTab).toHaveURL(/\/dashboard\/admin$/);
+    await expect(page).toHaveURL(/\/dashboard\/admin$/);
+    const nav = await openSidebar(page);
+    for (const label of ['BUH Master', 'Divisions', 'Departments', 'Cost Centers', 'Employees',
+        'Users', 'Roles & Permissions', 'Application Settings', 'Audit Logs']) {
+        await expect(nav.getByRole('link', { name: label, exact: true })).toBeVisible();
+    }
+    await expect(page.getByRole('navigation', { name: 'IT Manager navigation' })).toHaveCount(0);
+    await signInTab.reload();
+    await checkLayout(signInTab, 'IT Admin Dashboard');
+
+    // A restored page must reconcile its role even if it missed the change notification.
+    fixture.state.role = 'it_manager';
+    await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })));
+    await expect(page).toHaveURL(/\/dashboard\/it-manager$/);
+    await checkLayout(page, 'IT Manager Dashboard');
+    await expect(page.getByRole('navigation', { name: 'Admin navigation' })).toHaveCount(0);
     fixture.verify();
 });
 test('fallback screens, keyboard focus, and genuine session expiry', async ({ page }) => {

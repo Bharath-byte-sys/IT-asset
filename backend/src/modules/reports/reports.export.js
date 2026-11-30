@@ -29,6 +29,7 @@ function contextRows(report) {
   const totalRows = report.totalRows ?? report.rows.length;
   return [
     ['Report', report.label],
+    ...(report.environmentNotice ? [['Environment', report.environmentNotice]] : []),
     ...(report.asOf ? [['Report date (UTC)', report.asOf]] : []),
     ...(report.summary?.organizationNote ? [['Organization scope', report.summary.organizationNote]] : []),
     ['Matching rows', totalRows],

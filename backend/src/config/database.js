@@ -2,7 +2,8 @@
 
 const knex = require("knex");
 const { loadEnvironment, parsePort } = require("./env.js");
-function readDatabaseConfig(environment) {
+const { dashboardFinanceFixtureConfig, initializeDashboardFixtureConnection } = require("./dashboard-finance-fixture.js");
+function readDatabaseConfig(environment, { useFixtureSetupClock = false } = {}) {
     const requiredFields = [
         "DB_HOST",
         "DB_NAME",
@@ -13,6 +14,10 @@ function readDatabaseConfig(environment) {
         if (!environment[field]?.trim()) {
             throw new Error(`Missing database configuration: ${field}`);
         }
+    }
+    const fixture = dashboardFinanceFixtureConfig(environment);
+    if (useFixtureSetupClock && !fixture) {
+        throw new Error("The fixture setup clock requires the dedicated fixture database.");
     }
     return {
         client: "mysql2",
@@ -35,6 +40,9 @@ function readDatabaseConfig(environment) {
         pool: {
             min: 0,
             max: 10,
+            ...(fixture && {
+                afterCreate: (connection, done) => initializeDashboardFixtureConnection(connection, done, useFixtureSetupClock),
+            }),
         },
         acquireConnectionTimeout: 10000,
     };

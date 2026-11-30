@@ -55,7 +55,7 @@ function initialFields(page, record, defaultDivisionId) {
                 status: record?.status ?? 'Active',
             };
         case 'divisions':
-            return { buhId: stringId(record?.buh?.id), divisionName: '', verified: false };
+            return { buhId: stringId(record?.buh?.id), divisionName: record?.divisionName ?? '', verified: false };
         default:
             return {
                 divisionId: stringId(record ? record.division?.id : defaultDivisionId),
@@ -64,7 +64,7 @@ function initialFields(page, record, defaultDivisionId) {
     }
 }
 
-async function saveRecord(page, record, fields, divisionImpact) {
+async function saveRecord(page, record, fields, divisionImpact, assignOwner) {
     switch (page) {
         case 'buh': {
             const payload = {
@@ -76,9 +76,9 @@ async function saveRecord(page, record, fields, divisionImpact) {
         }
         case 'divisions': {
             const buhId = optionalId(fields.buhId);
-            return record
-                ? organizationApi.updateDivision(record.id, { buhId, expectedImpact: divisionImpact })
-                : organizationApi.addDivision({ buhId, divisionName: fields.divisionName.trim() });
+            const divisionName = fields.divisionName.trim();
+            if (!record) return organizationApi.addDivision({ buhId, divisionName });
+            return organizationApi.updateDivision(record.id, assignOwner ? { buhId, expectedImpact: divisionImpact } : { divisionName });
         }
         default: {
             const payload = {
@@ -90,7 +90,7 @@ async function saveRecord(page, record, fields, divisionImpact) {
     }
 }
 
-export function OrganizationEditor({ page, record, data, defaultDivisionId, onClose, onSaved, handleSessionError, employeeCodesHidden }) {
+export function OrganizationEditor({ page, record, mode, data, defaultDivisionId, onClose, onSaved, handleSessionError, employeeCodesHidden }) {
     const dialogRef = useRef(null);
     const pending = useRef(false);
     const titleId = useId();
@@ -100,8 +100,10 @@ export function OrganizationEditor({ page, record, data, defaultDivisionId, onCl
     const editingDivision = page === 'divisions' && Boolean(record);
     const divisionOwned = editingDivision && record.buh != null;
     const divisionImpact = editingDivision ? getDivisionImpact(record) : null;
-    const divisionReady = page !== 'divisions' || (fields.buhId !== '' && (editingDivision
-        ? !divisionOwned && divisionImpact && fields.verified : Boolean(fields.divisionName.trim())));
+    const assignOwner = editingDivision && mode === 'assignOwner';
+    const divisionReady = page !== 'divisions' || (assignOwner
+        ? !divisionOwned && divisionImpact && fields.buhId !== '' && fields.verified
+        : Boolean(fields.divisionName.trim()) && (editingDivision || fields.buhId !== ''));
     const activeBuhs = page === 'divisions' ? data.buhs.filter(buh => buh.status === 'Active' || buh.id === record?.buh?.id) : [];
     const label = page === 'buh' ? 'BUH' : page === 'divisions' ? 'Division' : 'Department';
     const title = (record ? 'Edit ' : 'Add ') + label;
@@ -140,7 +142,7 @@ export function OrganizationEditor({ page, record, data, defaultDivisionId, onCl
         pending.current = true;
         setSaving(true);
         try {
-            await saveRecord(page, record, fields, divisionImpact);
+            await saveRecord(page, record, fields, divisionImpact, assignOwner);
             onSaved(label + ' saved.');
         } catch (failure) {
             if (!handleSessionError(failure)) {
@@ -179,24 +181,24 @@ export function OrganizationEditor({ page, record, data, defaultDivisionId, onCl
                             </label>
                         </>}
                         {page === 'divisions' && <>
-                            {editingDivision ? <p>{record.divisionName}</p> : <label className="organization-field">
+                            {assignOwner ? <p>{record.divisionName}</p> : <label className="organization-field">
                                 Division name
                                 <input autoFocus required maxLength={150} value={fields.divisionName}
                                     onChange={event => update('divisionName', event.target.value)}/>
                             </label>}
-                            <RecordSelect label="Parent BUH" value={fields.buhId} update={value => update('buhId', value)}
+                            {(!editingDivision || assignOwner) && <RecordSelect label="Parent BUH" value={fields.buhId} update={value => update('buhId', value)}
                                 empty={editingDivision ? 'Unassigned' : 'Select a BUH'} records={activeBuhs}
-                                disabled={divisionOwned || (editingDivision && !divisionImpact) || !activeBuhs.length}
-                                labelFor={divisionOwnerLabel} required={!editingDivision}/>
-                            {divisionImpact && <p>
+                                disabled={divisionOwned || (assignOwner && !divisionImpact) || !activeBuhs.length}
+                                labelFor={divisionOwnerLabel} required={!editingDivision}/>}
+                            {assignOwner && divisionImpact && <p>
                                 {divisionImpact.departmentCount} {divisionImpact.departmentCount === 1 ? 'department' : 'departments'}
                                 {' and '}{divisionImpact.employeeCount} {divisionImpact.employeeCount === 1 ? 'employee' : 'employees'}
                                 {' in this division.'}
                             </p>}
-                            {editingDivision && !divisionOwned && !divisionImpact && <p>Department and employee counts are unavailable. Refresh the directory before assigning this division.</p>}
+                            {assignOwner && !divisionOwned && !divisionImpact && <p>Department and employee counts are unavailable. Refresh the directory before assigning this division.</p>}
                             {divisionOwned && <p>This division already has a BUH. Changing its ownership needs a separate review.</p>}
-                            {!divisionOwned && !activeBuhs.length && <p>Add an active BUH before assigning a division.</p>}
-                            {!divisionOwned && divisionImpact && fields.buhId && <label className="organization-field organization-check">
+                            {(!editingDivision || assignOwner) && !divisionOwned && !activeBuhs.length && <p>Add an active BUH before assigning a division.</p>}
+                            {assignOwner && !divisionOwned && divisionImpact && fields.buhId && <label className="organization-field organization-check">
                                 <input type="checkbox" required checked={fields.verified}
                                     onChange={event => update('verified', event.target.checked)}/>
                                 I have verified this division's BUH assignment.

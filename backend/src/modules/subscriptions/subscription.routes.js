@@ -53,9 +53,14 @@ function createSubscriptionRoutes(auth, loadPermissions, service = createSubscri
     const { user, developmentEmployeeCodeLogin } = response.locals.auth;
     if (user.role === 'admin') {
       const canWrite = await hasPermission(user.id, user.role, adminWrite, false);
-      const activate = showActivation && status === 'draft' && canWrite && await canActivate(user.id, developmentEmployeeCodeLogin);
+      const canPurchase = showActivation && status === 'draft' && canWrite && await canActivate(user.id, developmentEmployeeCodeLogin);
+      const approvalMode = canPurchase ? await service.purchaseApprovalMode() : null;
+      const activate = canPurchase && [null, 'disabled', 'threshold'].includes(approvalMode);
+      const submit = canPurchase && ['always_required', 'threshold'].includes(approvalMode)
+        && await hasPermission(user.id, user.role, 'requests.monitor', false);
       return { create: canWrite, edit: canWrite && (status === 'draft' || (status === 'active' && showActiveEdit)),
-        ...(canWrite && showActiveEdit && status === 'draft' && { editActive: true }), ...(activate && { activate: true }) };
+        ...(canWrite && showActiveEdit && status === 'draft' && { editActive: true }),
+        ...(activate && { activate: true }), ...(submit && { submit: true }) };
     }
     const grants = await loadPermissions(user.id, user.role,
       [managerPermissions.create, managerPermissions.edit, 'requests.submit'], false);
@@ -64,6 +69,16 @@ function createSubscriptionRoutes(auth, loadPermissions, service = createSubscri
     return { create: grants.includes(managerPermissions.create), edit: canEditDraft || (status === 'active' && showActiveEdit && canEdit),
       ...(canEdit && showActiveEdit && status === 'draft' && { editActive: true }),
       ...(showActivation && canEditDraft && grants.includes('requests.submit') && { submit: true }) };
+  }
+
+  async function update(request, response, queryOptions) {
+    const options = { ...queryOptions, userId: response.locals.auth.user.id, ipAddress: request.ip };
+    const input = request.body;
+    const metadataOnly = input && Object.hasOwn(input, 'revision') && !Object.hasOwn(input, 'subscriptionName');
+    const item = metadataOnly
+      ? await service.updateMetadata(request.params.id, input, options)
+      : await service.updateDraft(request.params.id, input, options);
+    response.json({ item });
   }
 
   router.route('/subscriptions/lookups/:kind').options(catalogOrigin)
@@ -103,7 +118,7 @@ function createSubscriptionRoutes(auth, loadPermissions, service = createSubscri
   router.route('/subscriptions/domains').options(listOrigin)
     .get(listOrigin, ...read, async (request, response) => {
       const page = await service.listDomains(request.query, domainOptions(response));
-      response.json({ ...page, actions: await actions(response) });
+      response.json({ ...page, actions: await actions(response, 'draft', true, true) });
     })
     .post(listOrigin, ...create, async (request, response) => {
       const item = await service.createDraft(request.body, { ...domainOptions(response),
@@ -112,14 +127,12 @@ function createSubscriptionRoutes(auth, loadPermissions, service = createSubscri
     });
   router.route('/subscriptions/domains/:id').options(itemOrigin)
     .get(itemOrigin, ...read, async (request, response) => {
-      const item = await service.get(request.params.id, domainOptions(response));
-      response.json({ item, actions: await actions(response, item.status) });
+      const canReadNotes = (await actions(response)).edit;
+      const item = await service.get(request.params.id, { ...domainOptions(response),
+        ...(canReadNotes && { includeInternalNotes: true }) });
+      response.json({ item, actions: await actions(response, item.status, !item.isDemoLicense, !item.isDemoLicense) });
     })
-    .patch(itemOrigin, ...edit, async (request, response) => {
-      const item = await service.updateDraft(request.params.id, request.body, { ...domainOptions(response),
-        userId: response.locals.auth.user.id, ipAddress: request.ip });
-      response.json({ item });
-    });
+    .patch(itemOrigin, ...edit, (request, response) => update(request, response, domainOptions(response)));
   router.route('/subscriptions/:id/activate-license-purchase').options(listOrigin)
     .post(listOrigin, ...read, activationGate, csrf, async (request, response) => {
       const item = await service.activateLicensePurchase(request.params.id, request.body, response.locals.auth.user.id,
@@ -137,15 +150,7 @@ function createSubscriptionRoutes(auth, loadPermissions, service = createSubscri
         ...(canReadNotes && { includeInternalNotes: true }) });
       response.json({ item, actions: await actions(response, item.status, !item.isDemoLicense, !item.isDemoLicense) });
     })
-    .patch(itemOrigin, ...edit, async (request, response) => {
-      const options = { ...nonDomainOptions(response), userId: response.locals.auth.user.id, ipAddress: request.ip };
-      const input = request.body;
-      const metadataOnly = input && Object.hasOwn(input, 'revision') && !Object.hasOwn(input, 'subscriptionName');
-      const item = metadataOnly
-        ? await service.updateMetadata(request.params.id, input, options)
-        : await service.updateDraft(request.params.id, input, options);
-      response.json({ item });
-    });
+    .patch(itemOrigin, ...edit, (request, response) => update(request, response, nonDomainOptions(response)));
   return router;
 }
 

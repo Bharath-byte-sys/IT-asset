@@ -1,3 +1,4 @@
+import { staffDashboardGrants } from '../staff-dashboard-fixture.js';
 import { test, expect } from '@playwright/test';
 
 const seatColumns = [
@@ -47,7 +48,7 @@ async function useReports(page, { role = 'admin', permit = true, exportDenied = 
         const path = url.pathname.slice('/api/v1'.length);
         state.requests.push({ method: request.method(), path });
         if (path === '/auth/me') return route.fulfill({ json: { user, passwordChangeRequired: false } });
-        if (path === '/dashboards/' + slug) return route.fulfill({ json: { user, role, capabilities: [] } });
+        if (path === '/dashboards/' + slug) return route.fulfill({ json: { user, role, capabilities: staffDashboardGrants[user.role] } });
         if (path === '/notifications') return route.fulfill({ json: { items: [], unreadCount: 0, availableTypes: [],
             configuration: { paymentReminderConfigured: false, unusedCapacityConfigured: false, missing: [] },
             pagination: { page: 1, pageSize: 5, total: 0, totalPages: 1 } } });

@@ -63,11 +63,12 @@ function renewalScope(db) {
         .orWhere('t.auto_renewal', true).orWhere('s.status', 'expired'))));
 }
 
-function scheduleFields(db) {
+function scheduleFields(db, includeForecast = true) {
   return ['t.id as termId', 's.id as subscriptionId', 's.subscription_name as subscriptionName',
     's.status as subscriptionStatus', 'v.vendor_name as vendorName', 't.auto_renewal as autoRenewal',
-    'r.renewal_status as savedRenewalStatus', 'r.expected_renewal_cost as expectedRenewalCost',
-    'r.renewal_currency as renewalCurrency', db.raw('?? AS isDemo', [demoCondition(db)]),
+    'r.renewal_status as savedRenewalStatus',
+    ...(includeForecast ? ['r.expected_renewal_cost as expectedRenewalCost', 'r.renewal_currency as renewalCurrency'] : []),
+    db.raw('?? AS isDemo', [demoCondition(db)]),
     db.raw(currentTerm + ' AS isCurrentTerm'), dateColumn(db, 't.end_date', 'endDate'),
     db.raw("DATE_FORMAT(COALESCE(r.renewal_date, t.renewal_date, t.end_date), '%Y-%m-%d') AS renewalDate")];
 }
@@ -196,7 +197,7 @@ function filterRenewalRows(db, query, filters, asOf) {
 async function readRenewalCalendar(db, filters = {}, asOf, { scheduleOnly = false } = {}) {
   asOf ??= await renewalDate(db);
   const compact = scheduleOnly && !filters.q;
-  const source = compact ? renewalScope(db).select(...scheduleFields(db)) : renewalRows(db);
+  const source = compact ? renewalScope(db).select(...scheduleFields(db, false)) : renewalRows(db);
   const raw = await filterRenewalRows(db, source, filters, asOf)
     .orderByRaw('COALESCE(r.renewal_date, t.renewal_date, t.end_date) IS NULL')
     .orderByRaw('COALESCE(r.renewal_date, t.renewal_date, t.end_date)').orderBy('t.id');
@@ -207,7 +208,8 @@ async function readRenewalCalendar(db, filters = {}, asOf, { scheduleOnly = fals
     return matchesStatus && (filters.autoRenewal == null || isAutoRenewing(row) === filters.autoRenewal);
   });
   const selected = filters.days ? rows.filter(row => dueWithin(row, filters.days)) : rows;
-  return { asOf, rows: selected, summary: summarize(rows, selected) };
+  const summary = scheduleOnly ? { dueWithin30: rows.filter(row => dueWithin(row, 30)).length } : summarize(rows, selected);
+  return { asOf, rows: selected, summary };
 }
 
 async function readRenewalTerm(db, termId, asOf) {

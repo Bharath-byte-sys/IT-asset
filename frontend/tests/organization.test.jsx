@@ -29,7 +29,7 @@ function stubReads(responses) {
         const response = responses[path];
         const data = Array.isArray(response) ? { items: response }
             : Array.isArray(response?.items) ? { ...response } : { item: response };
-        if (path.startsWith('/org/buh')) data.actions = { view: true, edit: true };
+        if (path.startsWith('/org/')) data.actions ??= { view: true, edit: true };
         return { data: path === '/employees' ? employeeDirectoryFixture(data.items, data.actions, options?.params) : data };
     });
 }
@@ -284,7 +284,7 @@ it('disables Organization writes when required data cannot load', async () => {
     open('buh');
 
     expect(await screen.findByRole('alert')).toHaveTextContent('Organization relationships are not configured.');
-    expect(screen.getByRole('button', { name: 'Add BUH' })).toBeDisabled();
+    expect(screen.queryByRole('button', { name: 'Add BUH' })).not.toBeInTheDocument();
     expect(screen.queryByText('No BUHs configured yet.')).not.toBeInTheDocument();
 });
 
@@ -474,19 +474,27 @@ it('creates a division under an active BUH and refreshes the directory', async (
     expect(await screen.findByRole('row', { name: /New Fixture Division/ })).toBeVisible();
 });
 
-it('prevents changing an already assigned division in the ordinary editor', async () => {
-    stubReads({ '/org/buh': [eastBuh, westBuh], '/org/divisions': [eastDivision] });
-    const put = vi.spyOn(apiClient, 'put');
+it('edits a Division name without changing its existing BUH ownership', async () => {
+    const replies = { '/org/buh': [eastBuh, westBuh], '/org/divisions': [eastDivision] };
+    stubReads(replies);
+    const put = vi.spyOn(apiClient, 'put').mockImplementation(async () => {
+        const item = { ...eastDivision, divisionName: 'Updated East Division' };
+        replies['/org/divisions'] = [item];
+        return { data: { item } };
+    });
     const user = userEvent.setup();
     open('divisions');
 
     await user.click(await screen.findByRole('button', { name: 'Edit East Division' }));
     const dialog = within(screen.getByRole('dialog', { name: 'Edit Division' }));
-    expect(dialog.getByRole('combobox', { name: 'Parent BUH' })).toHaveValue('1');
-    expect(dialog.getByRole('combobox', { name: 'Parent BUH' })).toBeDisabled();
-    expect(dialog.getByText(/Changing its ownership needs a separate review/)).toBeInTheDocument();
-    expect(dialog.getByRole('button', { name: 'Save Division' })).toBeDisabled();
-    expect(put).not.toHaveBeenCalled();
+    expect(dialog.queryByRole('combobox', { name: 'Parent BUH' })).not.toBeInTheDocument();
+    const name = dialog.getByRole('textbox', { name: 'Division name' });
+    await user.clear(name);
+    await user.type(name, 'Updated East Division');
+    await user.click(dialog.getByRole('button', { name: 'Save Division' }));
+    expect(put).toHaveBeenCalledWith('/org/divisions/3', { divisionName: 'Updated East Division' },
+        { headers: { 'X-CSRF-Token': 'synthetic-token' } });
+    expect(await screen.findByRole('cell', { name: 'Updated East Division' })).toBeVisible();
 });
 
 

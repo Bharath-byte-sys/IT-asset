@@ -38,7 +38,7 @@ async function api(t, repository, { employeeCodePasswordsEnabled = false, purcha
   app.use(express.json());
   const loadPermissions = async id => permissions.get(id) ?? [];
   app.use('/api/v1', createApiRoutes(auth, loadPermissions, undefined, undefined, undefined,
-    createSubscriptionService(repository, purchase)));
+    createSubscriptionService({ purchaseApprovalMode: async () => null, ...repository }, purchase)));
   app.use(errorHandler);
   const server = createServer(app);
   const listening = once(server, 'listening');
@@ -343,12 +343,12 @@ test('Manager grants independently control create and edit for subscriptions and
       [canCreate, { create: true, edit: false }], [canEdit, { create: false, edit: true }]]) {
       const listing = await request(path, { token });
       assert.equal(listing.status, 200);
-      assert.deepEqual((await listing.json()).actions, { ...flags, ...(!domain && flags.edit && { editActive: true }) });
+      assert.deepEqual((await listing.json()).actions, { ...flags, ...(flags.edit && { editActive: true }) });
     }
     const result = await (await request(path, { token: full })).json();
     assert.equal(result.items.length, count);
     const active = await (await request(path + '/2', { token: full })).json();
-    assert.deepEqual(active.actions, { create: true, edit: !domain });
+    assert.deepEqual(active.actions, { create: true, edit: true });
 
     for (const [endpoint, method, allowed, refused] of [[path, 'POST', canCreate, canEdit], [path + '/1', 'PATCH', canEdit, canCreate]]) {
       const send = (token, options = {}) => request(endpoint, { token, method, body: validDraft, csrf: true, ...options });
@@ -677,7 +677,7 @@ test('a scoped Add Domain saves its normal subscription and term when the produc
   assert.deepEqual([item.domainId, item.domainName, item.status], [23, draft.subscriptionName, 'draft']);
 });
 
-test('Cost Center assignments require an active center in the selected department and preserve an unchanged inactive assignment', async t => {
+test('new Department and Cost Center assignments require active targets while preserving unchanged historic assignments', async t => {
   const db = knex({ client: 'mysql2' });
   t.after(() => db.destroy());
   const database = withTestTransaction(db);
@@ -688,6 +688,7 @@ test('Cost Center assignments require an active center in the selected departmen
   ];
   let savedCenter;
   let linkedCenter = null;
+  let departmentStatus = 'inactive';
   let reads = 0;
   const row = () => ({
     id: 23, ...validDraft, departmentId: validDraft.scopeId, status: 'draft', costCenterId: linkedCenter,
@@ -698,7 +699,7 @@ test('Cost Center assignments require an active center in the selected departmen
     const ref = column => db.ref(column).toSQL().sql;
     if (sql.includes('from ' + ref('vendors'))) return [{ id: 2, status: 'active' }];
     if (sql.includes('from ' + ref('products'))) return { id: 3, status: 'active' };
-    if (sql.includes('from ' + ref('departments'))) return { id: bindings[0] };
+    if (sql.includes('from ' + ref('departments'))) return { id: bindings[0], status: bindings[0] === 7 ? departmentStatus : 'active' };
     if (sql.includes('from ' + ref('cost_centers'))) {
       reads++;
       assert.match(sql, /(?:for share|lock in share mode)$/u);
@@ -725,6 +726,11 @@ test('Cost Center assignments require an active center in the selected departmen
     assert.fail('Unexpected query: ' + sql);
   } });
   const service = createSubscriptionService(createSubscriptionRepository(() => database));
+  await assert.rejects(service.createDraft({ ...validDraft, costCenterId: 3 }, { nonDomainOnly: true }),
+    { code: 'INVALID_SUBSCRIPTION_SCOPE' });
+  assert.equal(savedCenter, undefined);
+  assert.equal(reads, 0);
+  departmentStatus = 'active';
   for (const costCenterId of [4, 5, 6]) {
     await assert.rejects(service.createDraft({ ...validDraft, costCenterId }, { nonDomainOnly: true }),
       { code: 'INVALID_SUBSCRIPTION_COST_CENTER' });
@@ -734,6 +740,7 @@ test('Cost Center assignments require an active center in the selected departmen
   assert.equal(item.costCenterId, 3);
   assert.equal(item.costCenterStatus, 'active');
   centers[0].status = 'inactive';
+  departmentStatus = 'inactive';
   const preserved = await service.updateDraft('23', { ...validDraft, revision: item.revision }, { nonDomainOnly: true });
   assert.equal(preserved.costCenterId, 3);
   assert.equal(preserved.costCenterStatus, 'inactive');
@@ -833,6 +840,41 @@ test('the non-domain routes reject Domain Registration products and changes to e
     404, 'SUBSCRIPTION_NOT_FOUND');
   await expectError(await request('/subscriptions/1', { token }), 404, 'SUBSCRIPTION_NOT_FOUND');
   assert.deepEqual([productChecks, recordChecks], [1, 2]);
+});
+
+test('Domain purchase and editing use existing staff permissions and the configured approval mode', async t => {
+  let mode = 'always_required';
+  const edits = [];
+  const draft = { id: 4, status: 'draft' };
+  const active = { id: 5, status: 'active' };
+  const pending = { id: 6, status: 'pending_approval' };
+  const { request, grant } = await api(t, {
+    listDomains: async () => ({ items: [draft, active, pending] }),
+    get: async id => [draft, active, pending].find(row => row.id === id),
+    purchaseApprovalMode: async () => mode,
+    updateMetadata: async (id, input, options) => {
+      edits.push({ id, input, domainOnly: options.domainOnly });
+      return active;
+    },
+  });
+  const admin = grant('admin', [permission, 'settings.manage', 'licenses.view', 'requests.monitor']);
+  const manager = grant('it_manager', ['subscriptions.view', 'subscriptions.update', 'requests.submit']);
+  const viewer = grant('it_manager', ['subscriptions.view']);
+  const action = async (id, token) => (await (await request('/subscriptions/domains/' + id, { token })).json()).actions;
+  assert.deepEqual(await action(4, admin), { create: true, edit: true, editActive: true, submit: true });
+  mode = 'threshold';
+  assert.deepEqual(await action(4, admin), { create: true, edit: true, editActive: true, activate: true, submit: true });
+  mode = 'unavailable';
+  assert.deepEqual(await action(4, admin), { create: true, edit: true, editActive: true });
+  assert.deepEqual(await action(4, manager), { create: false, edit: true, editActive: true, submit: true });
+  assert.equal((await action(5, manager)).edit, true);
+  assert.equal((await action(6, manager)).edit, false);
+  const body = { revision: 'b'.repeat(64), description: 'Updated active contract information' };
+  const patch = (token, input) => request('/subscriptions/domains/5', { token, method: 'PATCH', csrf: true, body: input });
+  assert.equal((await patch(viewer, body)).status, 403);
+  assert.equal((await patch(manager, { ...body, status: 'cancelled' })).status, 400);
+  assert.equal((await patch(manager, body)).status, 200);
+  assert.deepEqual(edits, [{ id: 5, input: body, domainOnly: true }]);
 });
 
 test('Save & Activate is advertised only to fully authorized Admins and requires CSRF', async t => {

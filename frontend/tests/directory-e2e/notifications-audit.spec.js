@@ -44,7 +44,7 @@ async function fixture(page, role = 'admin') {
         const method = request.method();
         const json = (body, status = 200) => route.fulfill({ status, json: body });
         if (path === '/auth/me') return json({ user, passwordChangeRequired: false });
-        if (path === '/dashboards/' + slug) return json({ user, role, capabilities: [] });
+        if (path === '/dashboards/' + slug) return json({ user, role, capabilities: role === 'admin' ? ['dashboard.admin.view', 'employees.view', 'users.manage', 'roles.manage', 'settings.manage'] : [] });
         if (path === '/dashboards/' + slug + '/overview') return json(staffDashboardFixture());
         if (path === '/auth/csrf') return json({ csrfToken: 'notifications-audit-csrf' });
         if (path === '/notifications' && method === 'GET') {
@@ -123,7 +123,16 @@ test('Admin notification bell and inbox use scoped API data, filters, safe links
 
 test('Admin Audit Log supports server filters, detail comparison, and filtered Excel export', async ({ page }) => {
     const { home, state } = await fixture(page);
-    await page.goto(home + '/administration/audit-log');
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.goto(home);
+    const navigation = page.getByRole('navigation', { name: 'Admin navigation' });
+    await expect(navigation.getByRole('button', { name: 'Organization Master' })).toHaveAttribute('aria-expanded', 'true');
+    await expect(navigation.getByRole('link', { name: 'BUH Master' })).toBeVisible();
+    await expect(navigation.getByRole('button', { name: 'Administration' })).toHaveAttribute('aria-expanded', 'true');
+    await expect(navigation.getByRole('link', { name: 'Application Settings' })).toBeVisible();
+    const auditLink = navigation.getByRole('link', { name: 'Audit Logs', exact: true });
+    await expect(auditLink).toBeInViewport();
+    await auditLink.click();
     await expect(page.getByRole('heading', { name: 'Centralized audit log' })).toBeVisible();
     await expect(page.getByRole('cell', { name: 'Corrected renewal owner' })).toBeVisible();
     await page.getByLabel('Module', { exact: true }).selectOption('subscriptions');
@@ -191,5 +200,5 @@ test('IT Manager receives the shared inbox without Administration or policy link
     await page.goto(home + '/notifications');
     await expect(page.getByRole('heading', { name: 'Notification inbox' })).toBeVisible();
     await expect(page.getByText('Notification policy configuration required')).toHaveCount(0);
-    await expect(page.getByRole('link', { name: 'Audit Log' })).toHaveCount(0);
+    await expect(page.getByRole('link', { name: 'Audit Logs', exact: true })).toHaveCount(0);
 });

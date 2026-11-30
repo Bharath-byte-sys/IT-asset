@@ -212,6 +212,9 @@ async function editEmployeeRecord(tx, id, data, actorUserId, audit = {}) {
   const previousValues = employeeProfileValues(current);
   const changedFields = Object.keys(data).filter(field => data[field] !== previousValues[field]);
   if (!changedFields.length) return null;
+  if (linkedUser && changedFields.includes('workEmail') && audit.allowLinkedAccountEmail === false) {
+    throw new AuthError(403, 'FORBIDDEN', 'Only an authorized IT Admin can change a linked account email.');
+  }
   try {
     await tx.updateEmployeeProfile(id, data);
   } catch (error) {
@@ -314,6 +317,9 @@ function createOrganizationService(repository = createOrganizationRepository()) 
         const headChanged = data.headEmployeeId !== buh.head_employee_id;
         const statusChanged = data.status !== buh.status;
         if (!codeChanged && !headChanged && !statusChanged) return firstOrNotFound(tx.listBuh, id, 'BUH', readOptions);
+        if (statusChanged && data.status === 'Inactive' && await tx.buhHasDivisions(id)) {
+          throw conflict('BUH_HAS_ACTIVE_DIVISIONS', 'Resolve the assigned divisions before deactivating this BUH.');
+        }
         if (headChanged) await requireActiveHead(tx, data.headEmployeeId);
         await tx.updateBuh(id, data);
         const item = await firstOrNotFound(tx.listBuh, id, 'BUH', readOptions);
@@ -342,7 +348,7 @@ function createOrganizationService(repository = createOrganizationRepository()) 
       return transaction(async (tx) => {
         const division = await tx.findDivision(id);
         if (!division) throw notFound('Division');
-        if (division.buh_id !== buhId) {
+        if (buhId !== undefined && division.buh_id !== buhId) {
           if (division.buh_id != null) {
             throw conflict('DIVISION_OWNERSHIP_REQUIRES_REVIEW', 'This division already belongs to a BUH. Changing its ownership requires separate review.');
           }
@@ -361,8 +367,14 @@ function createOrganizationService(repository = createOrganizationRepository()) 
             newValues: { divisionName: division.division_name, buhId },
             remarks: 'Initial BUH assignment.', ipAddress: audit.ipAddress });
         }
+        if (audit.divisionName && audit.divisionName !== division.division_name) {
+          await tx.renameDivision(id, audit.divisionName);
+          await centralAudit(tx, { actorUserId, module: 'organization', action: 'division_modified', recordId: id,
+            previousValues: { divisionName: division.division_name }, newValues: { divisionName: audit.divisionName },
+            ipAddress: audit.ipAddress });
+        }
         return firstOrNotFound(tx.listDivisions, id, 'Division', readOptions);
-      });
+      }, 'That division name is already in use.');
     },
 
     createDepartment(data, readOptions, actorUserId, audit = {}) {
@@ -398,6 +410,25 @@ function createOrganizationService(repository = createOrganizationRepository()) 
           ipAddress: audit.ipAddress });
         return item;
       }, 'That department name is already in use in this division.');
+    },
+
+    updateDepartmentStatus(id, { status, reason }, readOptions, actorUserId, audit = {}) {
+      return transaction(async tx => {
+        const current = await tx.findDepartment(id);
+        if (!current) throw notFound('Department');
+        if (current.status !== status) {
+          if (status === 'active') {
+            await requireDivision(tx, current.division_id);
+          } else if (await tx.departmentHasActiveDependents(id)) {
+            throw conflict('DEPARTMENT_HAS_ACTIVE_DEPENDENTS', 'Move or deactivate active employees and Cost Centers first.');
+          }
+          await tx.setDepartmentStatus(id, status);
+          await centralAudit(tx, { actorUserId, module: 'organization',
+            action: status === 'active' ? 'department_activated' : 'department_deactivated', recordId: id,
+            previousValues: { status: current.status }, newValues: { status }, remarks: reason, ipAddress: audit.ipAddress });
+        }
+        return firstOrNotFound(tx.listDepartments, id, 'Department', readOptions);
+      });
     },
 
     createCostCenter(data, readOptions, actorUserId, audit = {}) {

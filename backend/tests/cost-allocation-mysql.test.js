@@ -417,6 +417,11 @@ test('isolated MySQL preserves legacy allocations and enforces transactional ver
       const manualClosed = await isolatedApproval.close('4', body, '2');
       assert.equal(manualClosed.status, 'closed');
       assert.ok(manualClosed.items.every(row => row.isLocked));
+      const auditRows = await db('audit_logs').where({ module: 'cost_allocation', record_id: 4 })
+        .whereIn('action', ['month_posted', 'month_closed']).orderBy('id').select('action', 'actor_user_id');
+      assert.deepEqual(auditRows, [
+        { action: 'month_posted', actor_user_id: 1 }, { action: 'month_closed', actor_user_id: 2 },
+      ]);
       await db('departments').where({ id: 1 }).update({ department_name: 'Fixture department renamed' });
       assert.equal((await unapproved.ledger('4', body)).items[0].departmentName, 'Engineering');
     });

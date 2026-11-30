@@ -35,7 +35,7 @@ const capabilityLabels = new Map([
     ['reports.view', 'View operational reports'],
 ]);
 export function DashboardPage({ role, renderDashboard }) {
-    const { logout, clearSession, checkSession } = useAuth();
+    const { session, logout, clearSession, checkSession } = useAuth();
     const homeMatch = useMatch('/dashboard/' + dashboardSlugs[role]);
     const staffHome = role !== 'business_user' && Boolean(homeMatch);
     const [state, setState] = useState({ status: 'loading' });
@@ -63,7 +63,7 @@ export function DashboardPage({ role, renderDashboard }) {
             setState({ status: 'error', message, denied: error instanceof ApiError && error.status === 403 });
         });
         return () => controller.abort();
-    }, [role, attempt, clearSession, checkSession, staffHome]);
+    }, [role, session, attempt, clearSession, checkSession, staffHome]);
     async function signOut() {
         if (signOutPending.current)
             return;

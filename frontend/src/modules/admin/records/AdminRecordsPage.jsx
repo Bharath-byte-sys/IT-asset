@@ -318,8 +318,8 @@ function RecordsPanel({ definition, loading, records, actions, error, retry, han
           <h2 id={headingId}>{heading}</h2>
           <p>{description}</p>
         </div>
-        {primaryAction && !managerCatalog && (!productEditor || canEditProducts) && (<button className="admin-records-button admin-records-primary" type="button" aria-haspopup="dialog"
-            disabled={draftEditor && actions?.create !== true}
+        {primaryAction && !managerCatalog && (!productEditor || canEditProducts) && (!draftEditor || actions?.create === true)
+            && (<button className="admin-records-button admin-records-primary" type="button" aria-haspopup="dialog"
             onClick={event => draftEditor || productEditor
                 ? showEditor(event.currentTarget) : showAction(primaryAction, event.currentTarget)}>
             <Plus size={18} aria-hidden="true"/> {primaryAction}
@@ -349,16 +349,19 @@ function RecordsPanel({ definition, loading, records, actions, error, retry, han
       <AdminDataTable headingId={headingId} columns={columns} loading={loading} serverPagination={serverPagination}
           paginationKey={JSON.stringify([query, filter])}
           descriptionId={visibleRecords.length ? undefined : statusId} className="admin-records-table" scrollClassName="admin-records-table-scroll">
-        {visibleRecords.map(record => <RecordRow key={record.id} columns={columns} record={record}
-            nameIndex={nameIndex} searchTerm={searchTerm} onView={showAction} onEdit={showEditor}
-            showEdit={productEditor ? canEditProducts : !managerCatalog}
-            canEdit={canEditProducts || (draftEditor && (
-                (record.item.status === 'draft' && actions?.edit === true)
-                || (record.item.status === 'active' && actions?.editActive === true)
-            ))}
-            canActivate={draftEditor && workspace !== 'manager' && actions?.activate === true && record.item.status === 'draft'}
-            canSubmit={draftEditor && workspace === 'manager' && actions?.submit === true &&
-                record.item.status === 'draft' && record.item.isDemo !== true}/>)}
+        {visibleRecords.map(record => {
+            const { status } = record.item;
+            const isDemo = record.item.isDemo === true || record.item.isDemoLicense === true;
+            const isDraft = status === 'draft';
+            const canEdit = Boolean(canEditProducts || (draftEditor
+                && (isDraft ? actions?.edit === true : status === 'active' && !isDemo && actions?.editActive === true)));
+            const purchaseReady = draftEditor && isDraft && !isDemo;
+            return <RecordRow key={record.id} columns={columns} record={record}
+                nameIndex={nameIndex} searchTerm={searchTerm} onView={showAction} onEdit={showEditor}
+                showEdit={productEditor || draftEditor ? canEdit : !managerCatalog} canEdit={canEdit}
+                canActivate={purchaseReady && workspace !== 'manager' && actions?.activate === true}
+                canSubmit={purchaseReady && actions?.submit === true}/>;
+        })}
       </AdminDataTable>
       {error ? (
         <div id={statusId} className="admin-records-empty">
@@ -426,7 +429,7 @@ function RecordsPanel({ definition, loading, records, actions, error, retry, han
               } else if (editor.mode === 'submit') {
                   retry();
                   setSavedStatus(item.subscriptionStatus === 'active' ? 'Subscription activated under the configured policy.'
-                      : 'Subscription submitted for approval. Track it in My Approval Requests.');
+                      : 'Subscription submitted for approval.');
               } else {
                   onDraftSaved(item);
                   setSavedStatus(item.status === 'active' ? 'Subscription details saved.' : 'Subscription draft saved.');

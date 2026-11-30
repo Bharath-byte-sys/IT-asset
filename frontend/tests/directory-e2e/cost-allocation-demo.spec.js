@@ -1,3 +1,4 @@
+import { staffDashboardGrants } from '../staff-dashboard-fixture.js';
 import { expect, test } from '@playwright/test';
 
 const methods = ['dedicated', 'seat_based', 'equal', 'license_based', 'percentage', 'manual'];
@@ -63,7 +64,7 @@ async function demoFixture(page, { role = 'admin', enabled = true } = {}) {
         const method = request.method();
         state.requests.push({ method, path });
         if (path === '/auth/me') return route.fulfill({ json: { user, passwordChangeRequired: false } });
-        if (path === '/dashboards/' + slug) return route.fulfill({ json: { user, role, capabilities: [] } });
+        if (path === '/dashboards/' + slug) return route.fulfill({ json: { user, role, capabilities: staffDashboardGrants[user.role] } });
         if (path === '/auth/csrf') return route.fulfill({ json: { csrfToken: 'demo-csrf' } });
         if (path === '/notifications') return route.fulfill({ json: { items: [], unreadCount: 0, availableTypes: [],
             configuration: { paymentReminderConfigured: false, unusedCapacityConfigured: false, missing: [] },

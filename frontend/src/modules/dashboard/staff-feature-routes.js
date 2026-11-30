@@ -1,5 +1,10 @@
 import { lazy } from 'react';
 
+export const OrganizationPage = lazy(() => import('../admin/organization/OrganizationPage.jsx')
+    .then(({ OrganizationPage }) => ({ default: OrganizationPage })));
+export const CostCenterPage = lazy(() => import('../admin/organization/CostCenterPage.jsx')
+    .then(({ CostCenterPage }) => ({ default: CostCenterPage })));
+
 export const AdminRecordsPage = lazy(() => import('../admin/records/AdminRecordsPage.jsx')
     .then(({ AdminRecordsPage }) => ({ default: AdminRecordsPage })));
 export const DomainsPage = lazy(() => import('../admin/domains/DomainsPage.jsx')

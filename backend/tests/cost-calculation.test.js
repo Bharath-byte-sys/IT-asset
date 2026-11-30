@@ -3,7 +3,8 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const {
-  calculatePeriodMetrics, calculatePurchaseAmounts, calculateRecognitionPreview, convertMoney, periodInputs, sumMoney,
+  calculatePeriodMetrics, calculatePurchaseAmounts, calculateRecognitionPreview, calculateRecordedRecurringCosts,
+  convertMoney, periodInputs, sumMoney,
 } = require('../src/modules/finance/cost-calculation.service.js');
 
 function purchase(billingCycle, extra) {
@@ -30,6 +31,34 @@ test('posted monthly equivalent is the discounted pre-tax purchase amount divide
     unitPrice: '999999999999.99', taxPercentage: '0.0001',
   }), { code: 'INVALID_LICENSE_PURCHASE' });
   assert.throws(() => purchase('monthly', { billingMonths: 13 }), { code: 'INVALID_LICENSE_PURCHASE' });
+});
+
+test('recorded recurring costs normalize legacy cycle totals without inventing a billing duration or tax', () => {
+  const expected = { monthlyEquivalentCost: '10000.00', annualizedRecurringCost: '120000.00' };
+  for (const [billingCycle, totalAmount, billingMonths] of [
+    ['monthly', '10000.00'], ['quarterly', '30000.00'], ['half_yearly', '60000.00'], ['yearly', '120000.00'],
+    ['two_year', '240000.00'], ['three_year', '360000.00'], ['other_multi_year', '480000.00', 48],
+  ]) {
+    assert.deepEqual(calculateRecordedRecurringCosts({ billingCycle, totalAmount, billingMonths }), expected);
+  }
+  assert.deepEqual(calculateRecordedRecurringCosts({
+    billingCycle: 'quarterly', totalAmount: '35400.00', taxAmount: '5400.00', taxPercentage: '18.0000',
+  }), expected);
+  assert.deepEqual(calculateRecordedRecurringCosts({
+    billingCycle: 'yearly', totalAmount: '240000.00', monthlyEquivalent: '10000.00',
+  }), expected);
+  assert.deepEqual(calculateRecordedRecurringCosts({ billingCycle: 'monthly', totalAmount: '0.00' }),
+    { monthlyEquivalentCost: '0.00', annualizedRecurringCost: '0.00' });
+  for (const period of [
+    { billingCycle: 'one_time', monthlyEquivalent: '10000.00' },
+    { billingCycle: 'other_multi_year', totalAmount: '480000.00' },
+    { billingCycle: 'other_multi_year', totalAmount: '480000.00', billingMonths: 12 },
+    { billingCycle: null, totalAmount: '10000.00' },
+    { billingCycle: 'monthly', totalAmount: '10000.00', taxPercentage: '18.0000' },
+    { billingCycle: 'monthly', totalAmount: '10000.00', taxAmount: '15000.00' },
+    { billingCycle: 'monthly', totalAmount: '-10000.00' },
+    { billingCycle: 'monthly', totalAmount: '10000.00', monthlyEquivalent: '-10000.00' },
+  ]) assert.equal(calculateRecordedRecurringCosts(period), null);
 });
 
 test('fixed pricing uses the full charge independently of seats and does not assign seat cost', () => {

@@ -42,7 +42,7 @@ async function fixture(page, mode = 'normal', editable = false, buhRecords = buh
       const actions = { view: true, edit: !hidden && editable };
       body = path === '/org/buh' ? { items, actions } : { item: items.find(b => String(b.id) === path.split('/').at(-1)), actions };
     } else if (path === '/org/divisions') {
-      body = { items: divisions.map((d, i) => ({ ...d, buh: parent(buhs[i]) })) };
+      body = { items: divisions.map((d, i) => ({ ...d, buh: parent(buhs[i]) })), actions: { view: true, edit: !hidden && editable } };
     } else if (path === '/org/departments') {
       body = { items: departments.filter(d => (!url.searchParams.has('buhId') || String(d.buh.id) === url.searchParams.get('buhId')) && (!url.searchParams.has('divisionId') || String(d.division.id) === url.searchParams.get('divisionId'))).map(d => ({ ...d, buh: parent(d.buh) })) };
     } else if (path === '/employees' || /^\/employees\/\d+$/u.test(path)) {
@@ -384,7 +384,7 @@ test('creates a Division under the selected active BUH and displays it after rel
       created = { id: 901, divisionName, buh: parent, departmentCount: 0, employeeCount: 0 };
       return route.fulfill({ status: 201, json: { item: created } });
     }
-    return route.fulfill({ json: { items: created ? [...divisions, created] : divisions } });
+    return route.fulfill({ json: { items: created ? [...divisions, created] : divisions, actions: { view: true, edit: true } } });
   });
   await page.goto(home + 'divisions');
   await page.getByRole('button', { name: 'Add Division' }).click();
@@ -434,7 +434,7 @@ test('assigns an unowned Division and reloads its derived organization relations
         pagination: { page: 1, pageSize: 5, total: 0, totalPages: 1 } },
       '/org/buh': { items: ownedBuhs, actions },
       ['/org/buh/' + selectedBuh.id]: { item: ownedBuhs.find(buh => buh.id === selectedBuh.id), actions },
-      '/org/divisions': { items: [divisionRecord()] },
+      '/org/divisions': { actions: { view: true, edit: true }, items: [divisionRecord()] },
       '/org/departments': { items: [{ ...department, buh: owner }] },
       '/employees': employeeDirectoryFixture([{ ...employee, buh: owner }]),
     };

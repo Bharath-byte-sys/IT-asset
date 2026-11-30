@@ -82,6 +82,7 @@ function EmployeeMetrics({ summary }) {
 
 function EmployeeRow({ employee, employeeCodesHidden, developmentPreview, actions, open }) {
     const { id, fullName, isActive, exitDate } = employee;
+    const allowed = action => actions[action] === true && employee.actions?.[action] !== false;
     const button = (mode, label, name = label + ' ' + fullName) => <button type="button" className="admin-records-button"
         aria-haspopup="dialog" aria-label={name} onClick={event => open(mode, event, employee)}>{label}</button>;
     return <tr key={id}>
@@ -96,11 +97,11 @@ function EmployeeRow({ employee, employeeCodesHidden, developmentPreview, action
         <td><span className="admin-records-status-badge" data-status={employee.employmentStatus}>{statusLabel(employee.employmentStatus)}</span></td>
         <td><div className="organization-cell-actions">
             {button('view', 'View')}
-            {actions.edit && button('edit', 'Edit')}
-            {actions.transfer && isActive && !exitDate && button('transfer', 'Transfer')}
-            {actions.deactivate && isActive && !exitDate && button('deactivate', 'Deactivate')}
-            {actions.activate && !isActive && !exitDate && button('activate', 'Activate')}
-            {actions.markExited && !exitDate && button('exit', 'Mark Exited', 'Mark ' + fullName + ' exited')}
+            {allowed('edit') && button('edit', 'Edit')}
+            {allowed('transfer') && isActive && !exitDate && button('transfer', 'Transfer')}
+            {allowed('deactivate') && isActive && !exitDate && button('deactivate', 'Deactivate')}
+            {allowed('activate') && !isActive && !exitDate && button('activate', 'Activate')}
+            {allowed('markExited') && !exitDate && button('exit', 'Mark Exited', 'Mark ' + fullName + ' exited')}
         </div></td>
     </tr>;
 }

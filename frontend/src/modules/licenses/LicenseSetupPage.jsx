@@ -150,7 +150,10 @@ function LicenseSetupSelection({ selection }) {
     const loading = result?.request !== request;
     const data = result?.data;
     const error = !loading && result?.error;
-    const showTypes = data?.actions.createType && params.get('section') === 'types';
+    const canEditTypes = data?.actions.editType === true;
+    const canManageTypes = data?.actions.createType === true || canEditTypes;
+    const showTypes = canManageTypes && params.get('section') === 'types';
+    const typeTableColumns = canEditTypes ? [...typeColumns, 'Actions'] : typeColumns;
     const pools = loading || error ? [] : data?.pools ?? [];
     const { page, pageSize, total, totalPages } = data?.pagination ?? { page: 1, pageSize: request.pageSize, total: 0, totalPages: 1 };
     const pagination = {
@@ -162,10 +165,12 @@ function LicenseSetupSelection({ selection }) {
     const filter = (name, value) => setRequest(current => ({ ...current, [name]: value, page: 1 }));
     const currentPool = dialog?.poolId == null ? null : data?.pools.find(pool => pool.id === dialog.poolId);
 
-    function open(event, mode, pool) {
+    const currentType = dialog?.typeId == null ? null : data?.types.find(type => type.id === dialog.typeId);
+
+    function open(event, mode, item) {
         opener.current = event.currentTarget;
         setNotice('');
-        setDialog({ mode, poolId: pool?.id });
+        setDialog(mode === 'editType' ? { mode, typeId: item.id } : { mode, poolId: item?.id });
     }
 
     function restoreFocus(trigger) {
@@ -195,7 +200,7 @@ function LicenseSetupSelection({ selection }) {
             <header className="admin-records-header">
                 <h2 id={heading}>License pool register</h2>
                 <div className="admin-records-actions">
-                    {data?.actions.createType && <button type="button" className="admin-records-button"
+                    {canManageTypes && <button type="button" className="admin-records-button"
                         aria-expanded={showTypes} onClick={() => {
                             const next = new URLSearchParams(params);
                             if (showTypes) next.delete('section');
@@ -249,22 +254,25 @@ function LicenseSetupSelection({ selection }) {
         {showTypes && <section className="admin-records-card" aria-labelledby={typeHeading}>
             <header className="admin-records-header">
                 <h2 id={typeHeading}>License types</h2>
-                <button type="button" className="admin-records-button admin-records-primary" disabled={loading}
+                {data.actions.createType && <button type="button" className="admin-records-button admin-records-primary" disabled={loading}
                     aria-haspopup="dialog" onClick={event => open(event, 'type')}>
                     <Plus size={18} aria-hidden="true"/> Add License Type
-                </button>
+                </button>}
             </header>
-            <AdminDataTable headingId={typeHeading} columns={typeColumns} loading={loading}>
+            <AdminDataTable headingId={typeHeading} columns={typeTableColumns} loading={loading}>
                 {data.types.length ? data.types.map(item => <tr key={item.id}>
                     {[item.id, item.code, item.name, typeof item.isExclusive === 'boolean' ? (item.isExclusive ? 'Exclusive'
                         : 'Non-exclusive') : '', item.description, statusLabel(item.status)].map((value, index) =>
                         <td key={typeColumns[index]}>{displayedValue(value)}</td>)}
-                </tr>) : <tr><td colSpan={typeColumns.length}>No license types found.</td></tr>}
+                    {canEditTypes && <td>{item.editable && <button type="button" className="admin-records-button"
+                        aria-label={'Edit ' + item.name} aria-haspopup="dialog" disabled={loading}
+                        onClick={event => open(event, 'editType', item)}>Edit</button>}</td>}
+                </tr>) : <tr><td colSpan={typeTableColumns.length}>No license types found.</td></tr>}
             </AdminDataTable>
         </section>}
         {dialog?.mode === 'view' && currentPool && <LicensePoolDetailDialog key={currentPool.id} pool={currentPool}
             onClose={closeView} handleSessionError={handleSessionError}/>}
-        {dialog && dialog.mode !== 'view' && <LicenseSetupDialog mode={dialog.mode} pool={currentPool} data={data} loading={loading} loadError={error}
+        {dialog && dialog.mode !== 'view' && <LicenseSetupDialog mode={dialog.mode} pool={currentPool} type={currentType} data={data} loading={loading} loadError={error}
             onReload={reload} onClose={close} handleSessionError={handleSessionError} onSaved={message => {
                 close();
                 setNotice(message);

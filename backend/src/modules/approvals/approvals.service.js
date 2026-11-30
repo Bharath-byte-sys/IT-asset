@@ -34,13 +34,13 @@ async function requireGrant(db, actor, permission) {
   if (!await eligibleUser(db, actor.id, actor.role, permission, true)) throw forbidden();
 }
 
-async function requireManagerSubmission(db, actor) {
-  if (actor.role !== 'it_manager') throw forbidden();
-  await requireGrant(db, actor, 'requests.submit');
-  await requireGrant(db, actor, 'subscriptions.update');
-}
+const subscriptionSubmissionGrants = Object.freeze({
+  admin: Object.freeze(['dashboard.admin.view', 'settings.manage', 'licenses.view', 'requests.monitor']),
+  it_manager: Object.freeze(['requests.submit', 'subscriptions.update']),
+});
 
-function requiredPolicy(policy) {
+async function requirePurchasePolicy(db) {
+  const policy = await readPolicy(db, true);
   if (!policy) throw conflict('APPROVAL_POLICY_UNCONFIGURED', 'An IT Admin must configure purchase approval before this request can be submitted.');
   return policy;
 }
@@ -148,7 +148,7 @@ async function submitRenewalApproval(db, prepared, actorUserId, { ipAddress } = 
     (await eligibleUser(db, requesterId, 'it_manager', 'requests.submit', true) &&
       await eligibleUser(db, requesterId, 'it_manager', 'subscriptions.update', true));
   if (!canReview) throw forbidden();
-  const policy = requiredPolicy(await readPolicy(db, true));
+  const policy = await requirePurchasePolicy(db);
   const request = await insertPending(db, {
     requestType: 'renewal', subscriptionId: readUserId(prepared.subscriptionId, 'Subscription ID'),
     renewalId: readUserId(prepared.renewalId, 'Renewal ID'), termId: readUserId(prepared.termId, 'Term ID'),
@@ -255,10 +255,12 @@ function createApprovalsService({ database = getDatabase } = {}) {
       const actor = readActor(principal);
       const id = readUserId(subscriptionId, 'Subscription ID');
       return transaction(async db => {
-        await requireManagerSubmission(db, actor);
+        for (const permission of subscriptionSubmissionGrants[actor.role]) {
+          await requireGrant(db, actor, permission);
+        }
         const { prepareSubscriptionSubmission, markSubscriptionPending, activateSubmittedSubscription } = require('./approval-subscription.service.js');
         const prepared = await prepareSubscriptionSubmission(db, id, body, actor.id);
-        const policy = requiredPolicy(await readPolicy(db, true));
+        const policy = await requirePurchasePolicy(db);
         const request = { id: null, requestType: 'subscription', subscriptionId: id, renewalId: null, termId: null,
           requesterId: actor.id, ...prepared };
         if (!requiresApproval(policy, request.requestedAmount, request.currency)) {
@@ -369,4 +371,6 @@ function createApprovalsService({ database = getDatabase } = {}) {
   };
 }
 
-module.exports = { createApprovalsService, submitRenewalApproval, canDecideApproval };
+module.exports = {
+  createApprovalsService, submitRenewalApproval, canDecideApproval, requiresApproval, subscriptionSubmissionGrants,
+};

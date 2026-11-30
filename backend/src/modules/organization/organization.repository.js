@@ -232,13 +232,16 @@ function createOrganizationRepository(database = getDatabase) {
       return db.raw("CASE WHEN ??.exit_date IS NOT NULL THEN 'exited' WHEN ??.is_active THEN 'active' ELSE 'inactive' END", [alias, alias]);
     }
 
-    function employeeFields(query, hideEmployeeCode, hideEmployeeBuhCodes) {
+    function employeeFields(query, hideEmployeeCode, hideEmployeeBuhCodes, includeManagedAccountStatus) {
       query.modify(selectBuhFields, db, hideEmployeeBuhCodes)
         .select('e.id', 'e.full_name', 'e.work_email', 'e.is_active', 'e.designation', 'e.exit_remarks as exitRemarks',
           'manager.id as manager_id', 'manager.full_name as manager_name', ...departmentFields, ...divisionFields,
           db.raw("DATE_FORMAT(e.exit_date, '%Y-%m-%d') AS exitDate"),
           db.raw('?? AS employmentStatus', [employmentStatus('e')]));
       if (!hideEmployeeCode) query.select('e.employee_code', 'manager.employee_code as manager_code');
+      if (includeManagedAccountStatus) {
+        query.select(db.raw('EXISTS (SELECT 1 FROM users AS linked WHERE linked.employee_id = e.id) AS has_linked_account'));
+      }
       return query;
     }
 
@@ -255,6 +258,7 @@ function createOrganizationRepository(database = getDatabase) {
           id: row.manager_id, fullName: row.manager_name,
           ...(hideEmployeeCode ? {} : { employeeCode: row.manager_code }),
         },
+        ...(row.has_linked_account !== undefined && { hasLinkedAccount: Boolean(row.has_linked_account) }),
         exitDate: row.exitDate,
         exitRemarks: row.exitRemarks,
         department: parentDepartment(row),
@@ -291,21 +295,21 @@ function createOrganizationRepository(database = getDatabase) {
     }
 
     async function listEmployees({ sort = 'fullName', direction = 'asc', hideEmployeeCode = false, hideEmployeeBuhCodes = false,
-      ...filters } = {}) {
+      includeManagedAccountStatus = false, ...filters } = {}) {
       const query = matchEmployeeRows(employeeRows(), { ...filters, hideEmployeeCode });
-      const rows = await orderEmployeeRows(employeeFields(query, hideEmployeeCode, hideEmployeeBuhCodes), sort, direction, hideEmployeeCode);
+      const rows = await orderEmployeeRows(employeeFields(query, hideEmployeeCode, hideEmployeeBuhCodes, includeManagedAccountStatus), sort, direction, hideEmployeeCode);
       return rows.map(row => employeeView(row, hideEmployeeCode));
     }
 
     async function listEmployeeDirectory({ page, pageSize, sort = 'fullName', direction = 'asc', hideEmployeeCode = false,
-      hideEmployeeBuhCodes = false, ...filters } = {}) {
+      hideEmployeeBuhCodes = false, includeManagedAccountStatus = false, ...filters } = {}) {
       const query = matchEmployeeRows(employeeRows(), { ...filters, hideEmployeeCode });
       const { count } = await query.clone().count('e.id as count').first();
       const total = Number(count);
       const size = pageSize ?? Math.max(total, 1);
       const totalPages = Math.max(1, Math.ceil(total / size));
       const resultPage = Math.min(page ?? 1, totalPages);
-      const rows = await orderEmployeeRows(employeeFields(query, hideEmployeeCode, hideEmployeeBuhCodes), sort, direction, hideEmployeeCode)
+      const rows = await orderEmployeeRows(employeeFields(query, hideEmployeeCode, hideEmployeeBuhCodes, includeManagedAccountStatus), sort, direction, hideEmployeeCode)
         .limit(size).offset((resultPage - 1) * size);
       const totals = await db('employees as e').first(
         db.raw('COUNT(*) AS total'),
@@ -349,6 +353,10 @@ function createOrganizationRepository(database = getDatabase) {
 
     function findBuh(id) {
       return locked(db('buh_master').where({ id }).first('id', 'buh_code', 'head_employee_id', 'status'));
+    }
+
+    async function buhHasDivisions(id) {
+      return Boolean(await db('divisions').where('buh_id', id).first('id'));
     }
 
     function findDivision(id) {
@@ -440,6 +448,10 @@ function createOrganizationRepository(database = getDatabase) {
       return db('divisions').where({ id }).whereNull('buh_id').update({ buh_id: buhId });
     }
 
+    function renameDivision(id, divisionName) {
+      return db('divisions').where({ id }).update({ division_name: divisionName });
+    }
+
     async function insertDepartment({ divisionId, departmentName }) {
       const [id] = await db('departments').insert({ division_id: divisionId, department_name: departmentName });
       return id;
@@ -447,6 +459,15 @@ function createOrganizationRepository(database = getDatabase) {
 
     function updateDepartment(id, { divisionId, departmentName }) {
       return db('departments').where({ id }).update({ division_id: divisionId, department_name: departmentName });
+    }
+
+    async function departmentHasActiveDependents(id) {
+      const employee = await db('employees').where({ department_id: id, is_active: true }).whereNull('exit_date').first('id');
+      return Boolean(employee || await db('cost_centers').where({ department_id: id, status: 'active' }).first('id'));
+    }
+
+    function setDepartmentStatus(id, status) {
+      return db('departments').where({ id }).update({ status });
     }
 
     function assignEmployeeDepartment(id, departmentId) {
@@ -459,14 +480,15 @@ function createOrganizationRepository(database = getDatabase) {
 
     return {
       history: organizationHistoryRepository(db),
-      listBuh, listDivisions, listDepartments, listEmployees, findBuh, findDivision, findDepartment, findEmployee,
+      listBuh, listDivisions, listDepartments, listEmployees, findBuh, buhHasDivisions, findDivision, findDepartment, findEmployee,
       findEmployeeForTransfer, transferEmployeeDepartment, listEmployeeDirectory, getEmployee, listEmployeeManagers,
       findEmployeeProfile, findEmployeeCode, findEmployeeEmail, insertEmployee, updateEmployeeProfile,
       updateEmployeeActiveStatus, addEmployeeAuditEvent, addCentralAuditEvent, lockLinkedAccount,
       lockEmployeeAccount: (id, actorUserId) => lockEmployeeAccount(db, id, actorUserId),
       clearLinkedAccountRecovery: id => invalidateAccountAccess(db, id),
       suspendEmployeeAccount: (account, audit) => suspendEmployeeAccount(db, account, audit),
-      insertBuh, updateBuh, insertDivision, setDivisionBuh, insertDepartment, updateDepartment, assignEmployeeDepartment,
+      insertBuh, updateBuh, insertDivision, setDivisionBuh, renameDivision, insertDepartment, updateDepartment,
+      setDepartmentStatus, departmentHasActiveDependents, assignEmployeeDepartment,
       listCostCenters, getCostCenter, findCostCenter, isCostCenterLinked, insertCostCenter, updateCostCenter, updateCostCenterStatus,
     };
   }

@@ -8,6 +8,10 @@
   "scripts": {
     "dev": "node --watch src/server.js",
     "start": "node src/server.js",
+    "setup:dashboard-fixture": "node src/scripts/setup-dashboard-fixture.js",
+    "accounts:sync-dashboard-fixture": "node src/scripts/sync-dashboard-fixture-accounts.js",
+    "permissions:provision-org-fixture": "node src/scripts/provision-organization-permission-fixture.js",
+    "start:dashboard-fixture": "node src/scripts/start-dashboard-fixture.js",
     "accounts:setup-permanent": "node src/scripts/setup-permanent-logins.js",
     "test": "node --test tests/*.test.js"
   },

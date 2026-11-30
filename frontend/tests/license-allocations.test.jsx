@@ -1,3 +1,4 @@
+import { staffDashboardGrants } from './staff-dashboard-fixture.js';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
@@ -34,7 +35,7 @@ function openAllocations(role, { url = '/dashboard/' + slugs[role] + path, items
     const get = vi.spyOn(apiClient, 'get').mockImplementation(async (request, { params } = {}) => {
         if (request === '/auth/me') return { data: { user, passwordChangeRequired: false } };
         if (request === '/dashboards/' + slugs[role]) {
-            return { data: { user, capabilities: [], organizationScopeConfigured: false } };
+            return { data: { user, capabilities: staffDashboardGrants[user.role], organizationScopeConfigured: false } };
         }
         if (request === path) {
             lists.push(params);
@@ -181,7 +182,7 @@ function openActionRegister({ actions = allActions, beforeWrite } = {}) {
     const get = vi.spyOn(apiClient, 'get').mockImplementation(async (request, { params } = {}) => {
         if (request === '/auth/me') return { data: { user, passwordChangeRequired: false } };
         if (request === '/auth/csrf') return { data: { csrfToken: 'allocation-csrf' } };
-        if (request === '/dashboards/it-manager') return { data: { user, capabilities: [] } };
+        if (request === '/dashboards/it-manager') return { data: { user, capabilities: staffDashboardGrants[user.role] } };
         if (request === path) {
             const allocated = items.filter(item => ['pending', 'allocated'].includes(item.status)).length;
             return { data: {

@@ -12,6 +12,8 @@ import { SubscriptionAdjustments } from '../../subscription-contract/Subscriptio
 
 const tabs = [['overview', 'Overview'], ['lifecycle', 'Lifecycle'], ['documents', 'Documents'],
     ['invoices', 'Invoices'], ['adjustments', 'Adjustments']];
+const domainTabs = [['overview', 'Overview'], ['lifecycle', 'Lifecycle'], ['financial', 'Financial History'],
+    ['documents', 'Documents'], ['approval', 'Approval History']];
 const lifecycleStates = new Set(['draft', 'active', 'suspended', 'expired', 'cancelled', 'archived']);
 
 export function SubscriptionDetailDialog({ record, columns, domain = false, onClose, onLifecycleChanged, handleSessionError, workspace }) {
@@ -53,9 +55,9 @@ export function SubscriptionDetailDialog({ record, columns, domain = false, onCl
     const name = domain ? titleRecord.domainName ?? titleRecord.subscriptionName : titleRecord.subscriptionName;
     const sourceEntries = !domain ? item?.sourceEntries ?? [] : [];
     const withEntries = !domain && Boolean((item ?? record).sourceEntries?.length);
-    const visibleTabs = tabs.filter(([key]) => key !== 'lifecycle' || lifecycleStates.has(item?.status));
+    const visibleTabs = (domain ? domainTabs : tabs).filter(([key]) => key !== 'lifecycle' || lifecycleStates.has(item?.status));
     const selectedTab = visibleTabs.some(([key]) => key === tab) ? tab : 'overview';
-    const showTabs = Boolean(!domain && item);
+    const showTabs = Boolean(item);
     const showOverview = !showTabs || selectedTab === 'overview';
 
     function moveTab(event, key) {
@@ -158,13 +160,17 @@ export function SubscriptionDetailDialog({ record, columns, domain = false, onCl
             {showTabs && visibleTabs.filter(([key]) => key !== 'overview').map(([key]) => (
                 <div key={key} role="tabpanel" id={titleId + '-panel-' + key} aria-labelledby={titleId + '-' + key}
                     hidden={selectedTab !== key}>
-                    {selectedTab === key && key === 'lifecycle' && <ContractLifecycle subscriptionId={id}
+                    {selectedTab === key && key === 'lifecycle' && <ContractLifecycle subscriptionId={id} domain={domain}
                         subscriptionName={name} handleSessionError={handleSessionError} onBusy={setBusy}
                         onChanged={status => {
                             setResult(current => ({ ...current, item: { ...current.item, status } }));
                             setFinanceRevision(value => value + 1);
                             onLifecycleChanged?.();
                         }}/>}
+                    {selectedTab === key && key === 'financial' && <FinancialDetails key={financeRevision}
+                        subscriptionId={id} handleSessionError={handleSessionError} onOpenPeriodDocuments={showPeriodDocuments}/>}
+                    {selectedTab === key && key === 'approval' && <SubscriptionApprovalHistory subscriptionId={id}
+                        workspace={workspace} handleSessionError={handleSessionError}/>}
                     {selectedTab === key && key === 'documents' && <div className="contract-stack">
                         {documentContext && <div className="admin-records-actions">
                             <p>Price revision documents for financial period #{documentContext.relatedRecordId}</p>

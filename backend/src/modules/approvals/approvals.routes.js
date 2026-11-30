@@ -4,7 +4,7 @@ const { Router } = require('express');
 const { authenticate } = require('../../middleware/authenticate.js');
 const { authorize, listRolePermissions } = require('../../middleware/authorize.js');
 const { authOrigin, cookieSettings, requireCsrf } = require('../auth/auth.http.js');
-const { createApprovalsService } = require('./approvals.service.js');
+const { createApprovalsService, subscriptionSubmissionGrants } = require('./approvals.service.js');
 const { expectFields, outcomes } = require('./approvals.validation.js');
 
 function createApprovalRoutes(auth, loadPermissions = listRolePermissions, service = createApprovalsService()) {
@@ -17,10 +17,12 @@ function createApprovalRoutes(auth, loadPermissions = listRolePermissions, servi
   };
   const staff = authorize(['admin', 'it_manager'], { permission: 'requests.monitor', scope: 'global' },
     (id, role, permission) => check(id, role, [role === 'admin' ? permission : 'requests.submit']));
+  const viewHistory = authorize(['admin', 'it_manager'], { permission: 'subscriptions.view', scope: 'global' },
+    (id, role, permission) => check(id, role, [role === 'admin' ? 'requests.monitor' : permission]));
   const configure = authorize(['admin'], { permission: 'settings.manage', scope: 'global' },
     (id, role, permission) => check(id, role, [permission]));
-  const submit = authorize(['it_manager'], { permission: 'requests.submit', scope: 'global' },
-    (id, role, permission) => check(id, role, [permission, 'subscriptions.update']));
+  const submit = authorize(Object.keys(subscriptionSubmissionGrants), { permission: 'requests.submit', scope: 'global' },
+    (id, role) => check(id, role, subscriptionSubmissionGrants[role]));
   const decide = authorize(['admin'], { permission: 'requests.monitor', scope: 'global' },
     (id, role, permission) => check(id, role, [permission]));
   const user = response => response.locals.auth.user;
@@ -59,7 +61,7 @@ function createApprovalRoutes(auth, loadPermissions = listRolePermissions, servi
   const router = Router();
   router.use('/approvals', approvals);
   router.route('/subscriptions/:id/approval-history').options(origin)
-    .get(origin, authenticateSession, staff, async (request, response) => {
+    .get(origin, authenticateSession, viewHistory, async (request, response) => {
       response.json(await service.subscriptionHistory(user(response), request.params.id));
     });
   router.route('/subscriptions/:id/submit').options(origin)

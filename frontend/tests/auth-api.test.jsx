@@ -232,7 +232,7 @@ describe('API authentication routes', () => {
             expect(nav.getByRole('link', { name: 'All Subscriptions' })).toHaveAttribute('href', '/dashboard/it-manager/subscriptions');
             expect(nav.getByRole('link', { name: 'Domains' })).toHaveAttribute('href', '/dashboard/it-manager/subscriptions/domains');
             expect(nav.queryByRole('button', { name: 'Administration' })).not.toBeInTheDocument();
-            expect(nav.queryByRole('button', { name: 'Organization' })).not.toBeInTheDocument();
+            expect(nav.queryByRole('button', { name: 'Organization Master' })).not.toBeInTheDocument();
             const summary = within(screen.getByRole('region', { name: 'Dashboard summary' }));
             expect((await summary.findByText('Total Active Subscriptions')).closest('dt').nextElementSibling).toHaveTextContent('0');
             expect(summary.getByText('Total Active Vendors').closest('dt').nextElementSibling).toHaveTextContent('19');
@@ -276,14 +276,16 @@ describe('API authentication routes', () => {
         expect(screen.getByRole('heading', { name: 'IT Admin Dashboard' })).toBeInTheDocument();
         const licensePanel = within(await screen.findByRole('region', { name: 'License utilization percentage' }));
         expect(licensePanel.getByText('Assigned utilization').nextElementSibling).toHaveTextContent('64.29%');
-        expect(licensePanel.getByText('Unallocated capacity').nextElementSibling).toHaveTextContent('21.43%');
-        expect(licensePanel.getByText('Occupied seats').nextElementSibling).toHaveTextContent('11');
+        expect(licensePanel.queryByText('Unallocated capacity')).not.toBeInTheDocument();
+        expect(licensePanel.queryByText('Occupied seats')).not.toBeInTheDocument();
         expect(licensePanel.getByText('Pending reservations').nextElementSibling).toHaveTextContent('2');
-        const expenses = within(screen.getByRole('region', { name: 'Subscription costs and expenditure' }));
+        expect(screen.getByText('Unallocated License Percentage').closest('dt').nextElementSibling).toHaveTextContent('21.43%');
+        expect(screen.queryByRole('region', { name: 'Subscription costs and expenditure' })).not.toBeInTheDocument();
         expect(screen.getByText('Total Monthly Recurring Cost').closest('dt').nextElementSibling).toHaveTextContent('INR 10,000.00');
         expect(screen.getByText('Total Annualized Cost').closest('dt').nextElementSibling).toHaveTextContent('INR 1,20,000.00');
-        expect(expenses.getByText('Recorded invoice expenditure').nextElementSibling).toHaveTextContent('USD 80.00');
-        expect(expenses.getByText('2 demo purchases excluded')).toBeVisible();
+        expect(screen.queryByText('Recorded invoice expenditure')).not.toBeInTheDocument();
+        expect(screen.getByText('1 active subscription lacks a usable financial period')).toBeVisible();
+        expect(screen.getByText('2 demo purchases excluded from cost totals')).toBeVisible();
         expect(screen.getByText('Total Purchased Seats').closest('dt').nextElementSibling).toHaveTextContent('14');
         expect(screen.getByText('Total Allocated Seats').closest('dt').nextElementSibling).toHaveTextContent('9');
         expect(screen.getByText('Total Available Seats').closest('dt').nextElementSibling).toHaveTextContent('3');
@@ -443,7 +445,7 @@ describe('API authentication routes', () => {
             if (path === '/auth/me')
                 return { data: { user: admin, passwordChangeRequired: false } };
             if (path === '/dashboards/admin')
-                return { data: { user: admin, role: 'admin', capabilities: [] } };
+                return { data: { user: admin, role: 'admin', capabilities: ['dashboard.admin.view', 'employees.view'] } };
             if (path === '/employees') return { data: employeeDirectoryFixture([]) };
             if (['/org/buh', '/org/divisions', '/org/departments'].includes(path))
                 return { data: { items: [] } };

@@ -77,6 +77,8 @@ export const subscriptionOrganizationApi = {
 export const organizationApi = {
     listBuhs: signal => list('/org/buh', signal),
     listBuhDirectory: signal => listResponse('/org/buh', signal),
+    listDivisionDirectory: signal => listResponse('/org/divisions', signal),
+    listDepartmentDirectory: signal => listResponse('/org/departments', signal),
     getBuh,
     listDivisions: (signal, { buhId } = {}) => filteredList('/org/divisions', signal, { buhId }),
     listDepartments: (signal, { buhId, divisionId } = {}) =>
@@ -111,7 +113,9 @@ export const organizationApi = {
     },
     async updateDivision(id, payload) {
         const item = await save('put', '/org/divisions/' + id, payload);
-        if (String(item.id) !== String(id) || String(item.buh?.id ?? null) !== String(payload.buhId)) {
+        if (String(item.id) !== String(id) ||
+            (Object.hasOwn(payload, 'buhId') && String(item.buh?.id ?? null) !== String(payload.buhId)) ||
+            (payload.divisionName && item.divisionName !== payload.divisionName)) {
             throw new Error('The API did not confirm the division ownership. Recheck the Parent BUH and try again.');
         }
         return item;
@@ -123,4 +127,5 @@ export const organizationApi = {
     updateCostCenterStatus: (id, status) => save('patch', costCenterPath(id) + '/status', { status }),
     addDepartment: payload => save('post', '/org/departments', payload),
     updateDepartment: (id, payload) => save('put', '/org/departments/' + id, payload),
+    updateDepartmentStatus: (id, payload) => save('patch', '/org/departments/' + id + '/status', payload),
 };

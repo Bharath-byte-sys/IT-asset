@@ -119,8 +119,10 @@ export function DomainsPage({ workspace }) {
         setQuery(current => ({ ...current }));
     }
 
-    function onSaved() {
-        setSavedNotice('Domain draft saved.');
+    function onSaved(item) {
+        setSavedNotice(dialog.mode === 'activate' || item?.subscriptionStatus === 'active' ? 'Domain activated.'
+            : dialog.mode === 'submit' ? 'Domain submitted for approval.'
+                : item?.status === 'active' ? 'Domain details saved.' : 'Domain draft saved.');
         closeDialog();
         refresh();
     }
@@ -130,10 +132,10 @@ export function DomainsPage({ workspace }) {
         <section className="admin-records-card" aria-labelledby={headingId}>
             <div className="admin-records-header">
                 <h2 id={headingId}>Domain directory</h2>
-                <button className="admin-records-button admin-records-primary" type="button" aria-haspopup="dialog"
-                    disabled={!canCreate} onClick={event => openDialog('editor', event.currentTarget)}>
+                {canCreate && <button className="admin-records-button admin-records-primary" type="button" aria-haspopup="dialog"
+                    onClick={event => openDialog('editor', event.currentTarget)}>
                     <Plus size={18} aria-hidden="true"/> Add Domain
-                </button>
+                </button>}
             </div>
             <div className="admin-records-toolbar domains-toolbar">
                 <SearchBar subject="domains" input={input} inputRef={searchRef} onInput={setInput} onSubmit={search}
@@ -156,12 +158,20 @@ export function DomainsPage({ workspace }) {
                 {items.map(item => {
                     const name = item.domainName ?? item.subscriptionName;
                     const status = statusLabel(item.status);
+                    const isDemo = item.isDemo === true || item.isDemoLicense === true;
+                    const editable = (item.status === 'draft' && canEdit)
+                        || (item.status === 'active' && !isDemo && data?.actions?.editActive === true);
+                    const purchaseReady = item.status === 'draft' && !isDemo;
                     return <tr key={item.id}>
                         {domainValues(item).map((value, index) => <td key={columns[index]}>{displayedValue(value)}</td>)}
                         <td><span className="admin-records-status-badge">{displayedValue(status)}</span></td>
-                        <td><RecordActions name={name} canEdit={canEdit && item.status === 'draft'}
+                        <td><RecordActions name={name} canEdit={editable} showEdit={editable}
                             onView={event => openDialog('view', event.currentTarget, item)}
-                            onEdit={event => openDialog('editor', event.currentTarget, item)}/></td>
+                            onEdit={event => openDialog('editor', event.currentTarget, item)}
+                            onActivate={purchaseReady && workspace !== 'manager' && data?.actions?.activate === true
+                                ? event => openDialog('activate', event.currentTarget, item) : undefined}
+                            onSubmit={purchaseReady && data?.actions?.submit === true
+                                ? event => openDialog('submit', event.currentTarget, item) : undefined}/></td>
                     </tr>;
                 })}
             </AdminDataTable>
@@ -177,8 +187,9 @@ export function DomainsPage({ workspace }) {
             </div>}
 
             {dialog?.mode === 'view' && <SubscriptionDetailDialog domain record={dialog.record} columns={columns}
-                onClose={closeDialog} handleSessionError={handleSessionError}/>}
-            {dialog?.mode === 'editor' && <SubscriptionEditor domain record={dialog.record} onClose={closeDialog}
+                onClose={closeDialog} onLifecycleChanged={refresh} handleSessionError={handleSessionError} workspace={workspace}/>}
+            {dialog && dialog.mode !== 'view' && <SubscriptionEditor domain record={dialog.record} onClose={closeDialog}
+                activation={dialog.mode === 'activate'} submission={dialog.mode === 'submit'}
                 onSaved={onSaved} handleSessionError={handleSessionError} workspace={workspace}/>}
         </section>
     </div>;

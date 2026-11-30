@@ -29,7 +29,7 @@ function renewalApprovalView(row, request, principal) {
   const linkedApproval = request?.status === 'approved' && row.approvalReference === renewalApprovalReference(request.id);
   return {
     ...(request && !canViewRequest ? hideRenewalDecision(row) : row),
-    canReview, canCancel: row.canCancel && !pending,
+    canReview, canCancel: row.canCancel && !pending && principal?.role !== 'it_manager',
     approvalRequestId: canViewRequest ? request?.id ?? null : null, approvalRequestStatus: request?.status ?? null,
     canSubmit: canReview && Number(row.workflowVersion) === 1 && row.renewalStatus === 'review_required'
       && row.previousFinancialPeriodId != null,

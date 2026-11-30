@@ -428,6 +428,7 @@ function createRenewalService({ database = getDatabase } = {}) {
     },
 
     async decide(rawTermId, body, rawActor, principal, audit = {}) {
+      if (principal?.role !== 'admin') throw new AuthError(403, 'FORBIDDEN', 'Only IT Admins can cancel a renewal.');
       const termId = readSubscriptionId(rawTermId);
       const actor = readSubscriptionId(rawActor);
       const input = readDecision(body);
@@ -461,7 +462,10 @@ function createRenewalService({ database = getDatabase } = {}) {
         const { row, pools } = await lockRenewal(trx, termId, input.revision, true);
         const linked = await findRenewalApproval(trx, row);
         const { canDecideApproval } = require('../approvals/approvals.service.js');
-        if (!renewalApprovalView(row, linked).canComplete || !await canDecideApproval(trx, actor, { lock: true })) {
+        if (!await canDecideApproval(trx, actor, { lock: true })) {
+          throw new AuthError(403, 'FORBIDDEN', 'Only a configured IT Admin can complete this renewal.');
+        }
+        if (!renewalApprovalView(row, linked).canComplete) {
           throw conflict('Renewal completion requires a linked approved request and an authorized Admin.',
             'RENEWAL_APPROVAL_REQUIRED');
         }

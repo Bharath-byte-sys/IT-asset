@@ -66,11 +66,8 @@ function resolveItDashboardPeriods(filters, asOf) {
   } else {
     historical = { from: year + '-01-01', to: filters.calendarYear === undefined ? asOf : year + '-12-31' };
   }
-  const invoicePeriod = filters.calendarYear === undefined && filters.month === undefined
-    ? { from: asOf.slice(0, 7) + '-01', to: asOf }
-    : historical;
   const applied = { ...filters, ...(filters.month !== undefined && { calendarYear: year }), ...historical };
-  return { applied, historical, invoicePeriod };
+  return { applied, historical };
 }
 
 function validateItDashboardOptions(filters, { buhs, divisions, departments, vendors }) {

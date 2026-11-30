@@ -19,15 +19,16 @@ test('renewal routes enforce existing staff edit grants and keep approval separa
     ['business_user', ['dashboard.admin.view', 'settings.manage', 'subscriptions.view', 'subscriptions.update']],
     ['admin', ['dashboard.admin.view', 'settings.manage'], true],
     ['it_manager', ['subscriptions.view', 'subscriptions.update']],
+    ['admin', ['dashboard.admin.view', 'settings.manage']],
   ].map(([role, grants, developmentEmployeeCodeLogin], i) => ({
     token: newAuthToken(), user: { id: String(i + 1), role }, grants, developmentEmployeeCodeLogin,
   }));
   const calls = [];
   const service = {
     async list(query) {
-      return { items: [], summary: {}, filter: query.renewalStatus };
+      return { items: [{ termId: 8, canReview: true, canCancel: true }], summary: {}, filter: query.renewalStatus };
     },
-    async detail(id) { return { termId: Number(id), canComplete: Number(id) === 9 }; },
+    async detail(id) { return { termId: Number(id), canReview: true, canCancel: true, canSubmit: true, canComplete: Number(id) === 9 }; },
     async canComplete(actor) { return actor === '1'; },
     async review(id, body, actor) {
       calls.push(['review', id, actor]);
@@ -76,12 +77,21 @@ test('renewal routes enforce existing staff edit grants and keep approval separa
   assert.equal((await request('')).status, 401);
   assert.equal((await request('', 4)).status, 403);
   assert.equal((await request('', 5)).status, 403);
-  assert.deepEqual((await (await request('?renewalStatus=expired', 2)).json()).actions,
-    { review: true, cancel: true, submit: true, approve: false, complete: false });
+  const managerSchedule = await (await request('?renewalStatus=expired', 2)).json();
+  assert.deepEqual(managerSchedule.actions, { review: true, cancel: false, submit: true, approve: false, complete: false });
+  assert.deepEqual(managerSchedule.items, [{ termId: 8, canReview: true, canCancel: false }]);
   assert.deepEqual((await (await request('/terms/8', 3)).json()).actions,
     { review: false, cancel: false, submit: false, approve: false, complete: false });
   assert.equal((await (await request('/terms/9', 0)).json()).actions.complete, true);
-  assert.equal((await (await request('/terms/9', 2)).json()).actions.complete, false);
+  const managerDetail = await (await request('/terms/9', 2)).json();
+  assert.equal(managerDetail.actions.complete, false);
+  assert.equal(managerDetail.item.canCancel, false);
+  assert.equal(managerDetail.item.canComplete, false);
+  assert.equal((await (await request('/terms/9', 0)).json()).item.canCancel, true);
+  const viewerDetail = await (await request('/terms/9', 3)).json();
+  assert.equal(viewerDetail.item.canReview, false);
+  assert.equal(viewerDetail.item.canCancel, false);
+  assert.equal(viewerDetail.item.canSubmit, false);
   for (const index of [1, 3, 4, 5]) {
     assert.equal((await request('/terms/8/review', index, { body: {} })).status, 403);
   }
@@ -97,7 +107,10 @@ test('renewal routes enforce existing staff edit grants and keep approval separa
   assert.equal((await submitted.json()).approvalRequestId, '34');
   const decision = '/terms/8/decision';
   assert.equal((await request(decision, 2, { body: { decision: 'renewal_approved' } })).status, 403);
-  assert.equal((await request(decision, 2, { body: { decision: 'cancelled' } })).status, 200);
+  assert.equal((await request(decision, 2, { body: { decision: 'renewal_rejected' } })).status, 403);
+  assert.equal((await request(decision, 2, { body: { decision: 'cancelled' } })).status, 403);
+  assert.equal((await request(decision, 0, { body: { decision: 'cancelled' } })).status, 200);
+  assert.equal((await request('/terms/8/complete', 7, { body: {} })).status, 403);
   assert.equal((await request('/terms/8/complete', 2, { body: {} })).status, 403);
   for (const [route, body] of [
     [decision, { decision: 'renewal_approved' }],
@@ -108,5 +121,5 @@ test('renewal routes enforce existing staff edit grants and keep approval separa
     assert.equal(response.status, 409);
     assert.equal((await response.json()).error.code, 'RENEWAL_APPROVAL_REQUIRED');
   }
-  assert.deepEqual(calls, [['review', '8', '3'], ['submit', '8', '3'], ['cancel', '8', '3']]);
+  assert.deepEqual(calls, [['review', '8', '3'], ['submit', '8', '3'], ['cancel', '8', '1']]);
 });

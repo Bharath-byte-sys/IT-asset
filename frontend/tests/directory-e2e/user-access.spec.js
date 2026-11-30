@@ -1,3 +1,4 @@
+import { staffDashboardGrants } from '../staff-dashboard-fixture.js';
 import { expect, test } from '@playwright/test';
 
 const home = '/dashboard/admin';
@@ -44,7 +45,7 @@ async function fixture(page, { configured = true, canManage = true, denyUsers = 
         const method = request.method();
         const json = (body, status = 200) => route.fulfill({ json: body, status });
         if (path === '/auth/me') return json({ user, passwordChangeRequired: false });
-        if (path === '/dashboards/' + dashboard) return json({ user, role, capabilities: [] });
+        if (path === '/dashboards/' + dashboard) return json({ user, role, capabilities: staffDashboardGrants[user.role] });
         if (path === '/auth/csrf') return json({ csrfToken: 'user-access-fixture-csrf' });
         if (path === '/notifications') return json({ items: [], availableTypes: [], unreadCount: 0,
             pagination: { page: 1, pageSize: 15, total: 0, totalPages: 1 } });

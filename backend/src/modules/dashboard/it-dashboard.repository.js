@@ -1,6 +1,7 @@
 'use strict';
 
-const { subscriptionScope } = require('../finance/financial-read.service.js');
+const { demoCondition, subscriptionScope } = require('../finance/financial-read.service.js');
+const { verifiedDashboardFixturePeriods } = require('../finance/dashboard-fixture-finance.js');
 const { calculateLicenseSeatMetrics, readOperationalPoolMetrics } = require('../licenses/license-operational-metrics.js');
 const { createOrganizationRepository } = require('../organization/organization.repository.js');
 const { statuses } = require('../reports/reports.definition.js');
@@ -55,6 +56,24 @@ async function readItDashboardPortfolio(db, filters, asOf) {
   return currentPortfolio(db, filters, asOf).select('s.id', 's.status');
 }
 
+async function hasGenuinePortfolioFinancialHistory(db, subscriptionIds, { from, to }, fixtureFinance = false) {
+  if (!subscriptionIds.length) return false;
+  // This check describes the current filtered portfolio, clipped to the selected calendar window.
+  const row = await db('subscription_financial_history as f')
+    .join('subscription_terms as t', 't.id', 'f.subscription_term_id')
+    .join('subscriptions as s', 's.id', 't.subscription_id')
+    .whereIn('s.id', subscriptionIds)
+    .where(group => {
+      group.whereRaw('NOT ??', [demoCondition(db)]);
+      if (fixtureFinance) group.orWhereIn('f.id', verifiedDashboardFixturePeriods(db).select('fp.id'));
+    })
+    .where('f.effective_from', '<=', to)
+    .whereRaw('GREATEST(f.effective_from, COALESCE(t.start_date, ?), ?) <= ' +
+      'LEAST(COALESCE(f.effective_to, ?), COALESCE(t.end_date, ?), ?)', [from, from, to, to, to])
+    .first('f.id');
+  return Boolean(row);
+}
+
 async function countActiveVendors(db, filters, asOf) {
   const query = db('vendors as v').where('v.status', 'active');
   if (filters.vendorId !== undefined) query.where('v.id', filters.vendorId);
@@ -68,10 +87,9 @@ async function countActiveVendors(db, filters, asOf) {
 function seatRollup(purchased, assigned, occupied) {
   const usage = calculateLicenseSeatMetrics(purchased, occupied);
   return {
-    purchased: usage.totalPurchased, assigned, pending: occupied - assigned, occupied,
+    purchased: usage.totalPurchased, assigned, pending: occupied - assigned,
     available: usage.totalAvailable, unallocatedPercentage: usage.unallocatedPercentage,
     utilization: calculateLicenseSeatMetrics(purchased, assigned).utilizationPercentage,
-    occupancyPercentage: usage.utilizationPercentage,
   };
 }
 
@@ -93,10 +111,13 @@ async function readItDashboardSeats(db, subscriptionIds) {
     group.rows.push(pool);
     bySubscription.set(pool.subscriptionId, group);
   }
-  const items = [...bySubscription].map(([subscriptionId, group]) => ({
-    subscriptionId, subscriptionName: group.subscriptionName, ...summarizePoolRows(group.rows),
-  })).sort((a, b) => a.subscriptionName.localeCompare(b.subscriptionName) || a.subscriptionId - b.subscriptionId);
-  return { totals: { activePools: rows.length, ...summarizePoolRows(rows) }, items };
+  const items = [...bySubscription].map(([subscriptionId, group]) => {
+    const { unallocatedPercentage: _unallocated, ...seats } = summarizePoolRows(group.rows);
+    return { subscriptionId, subscriptionName: group.subscriptionName, ...seats };
+  }).sort((a, b) => a.subscriptionName.localeCompare(b.subscriptionName) || a.subscriptionId - b.subscriptionId);
+  return { totals: summarizePoolRows(rows), items };
 }
 
-module.exports = { readItDashboardFilterOptions, readItDashboardPortfolio, countActiveVendors, readItDashboardSeats };
+module.exports = {
+  readItDashboardFilterOptions, readItDashboardPortfolio, hasGenuinePortfolioFinancialHistory, countActiveVendors, readItDashboardSeats,
+};

@@ -187,7 +187,7 @@ test('employee transfer and history use organization grants, CSRF, typed dates a
   }, { employeeCodePasswordsEnabled: true });
   const admin = grant('admin', ['employees.view', 'users.manage']);
   const reader = grant('admin', ['employees.view']);
-  const manager = grant('it_manager', ['employees.view', 'users.manage']);
+  const manager = grant('it_manager', ['users.manage']);
   const preview = grant('admin', ['employees.view', 'users.manage'], false, true);
   const path = '/employees/12/transfer';
   const historyPath = '/employees/12/organization-history';
@@ -243,7 +243,7 @@ test('preview Admin can read authorized directories but cannot mutate or obtain 
     createDepartment: write, updateDepartment: write, updateEmployee: write,
   });
   const admin = grant('admin', ['employees.view', 'users.manage'], false, true);
-  const previewManager = grant('it_manager', ['employees.view', 'users.manage'], false, true);
+  const previewManager = grant('it_manager', ['org.manage'], false, true);
   const permanent = grant('admin', ['employees.view', 'users.manage']);
   const readOnlyAdmin = grant('admin', ['employees.view']);
   const safeBuh = { id: 7, buhCode: null, buhName: displayLabel, displayLabel };
@@ -256,9 +256,9 @@ test('preview Admin can read authorized directories but cannot mutate or obtain 
     actions: { view: true, edit: false },
   });
   const division = await request('/org/divisions/3', { token: admin });
-  assert.deepEqual(await division.json(), { item: { id: 3, buh: safeBuh } });
+  assert.deepEqual(await division.json(), { item: { id: 3, buh: safeBuh }, actions: { view: true, edit: false } });
   const departments = await request('/org/departments', { token: admin });
-  assert.deepEqual(await departments.json(), { items: [{ id: 2, buh: safeBuh }] });
+  assert.deepEqual(await departments.json(), { items: [{ id: 2, buh: safeBuh }], actions: { view: true, edit: false } });
   const employees = await request('/employees?q=SYNTHETIC-CODE', { token: admin });
   assert.deepEqual(await employees.json(), { ...employeeDirectory([{ id: 1, employeeCode: null, buh: safeBuh }]), actions: employeeActions(false) });
   const authorizedDetails = { id: 7, buhCode: head.employeeCode, buhName: displayLabel, ...buhFields };
@@ -277,14 +277,14 @@ test('preview Admin can read authorized directories but cannot mutate or obtain 
   assert.equal(writeCalls, 0);
 });
 
-test('Organization list endpoints pass validated cascaded filters to the service and deny users without the admin directory grant', async (t) => {
+test('Organization list endpoints pass validated cascaded filters and require an explicit directory grant', async (t) => {
   const received = [];
   const spy = (type) => async (params) => { received.push({ type, params }); return type === 'employees' ? employeeDirectory() : []; };
   const { request, grant } = await api(t, {
     listDivisions: spy('divisions'), listDepartments: spy('departments'), listEmployees: spy('employees'),
   });
   const admin = grant('admin', ['employees.view']);
-  const manager = grant('it_manager', ['employees.view']);
+  const manager = grant('it_manager', ['subscriptions.view']);
   const noGrant = grant('admin', ['users.manage']);
   for (const token of [manager, noGrant]) {
     await expectedError(await request('/employees?q=Example', { token }), 403, 'FORBIDDEN');
@@ -299,7 +299,8 @@ test('Organization list endpoints pass validated cascaded filters to the service
   ]) {
     const response = await request(path, { token: admin });
     assert.equal(response.status, 200);
-    const expected = path.startsWith('/employees') ? { ...employeeDirectory(), actions: employeeActions(false) } : { items: [] };
+    const expected = path.startsWith('/employees')
+      ? { ...employeeDirectory(), actions: employeeActions(false) } : { items: [], actions: { view: true, edit: false } };
     assert.deepEqual(await response.json(), expected);
   }
   assert.deepEqual(received, [
@@ -323,7 +324,7 @@ test('Employee Master authorizes profile operations, rejects org changes in Edit
   });
   const admin = grant('admin', ['employees.view', 'users.manage', 'licenses.view']);
   const readOnly = grant('admin', ['employees.view']);
-  const manager = grant('it_manager', ['employees.view', 'users.manage', 'licenses.view']);
+  const manager = grant('it_manager', ['users.manage', 'licenses.view']);
   const preview = grant('admin', ['employees.view', 'users.manage'], false, true);
   const employee = { employeeCode: ' EMP-01 ', fullName: ' Employee Name ', workEmail: 'employee@example.invalid',
     departmentId: 8, reportingManagerId: 12, employmentStatus: 'active' };
@@ -414,6 +415,126 @@ test('Division ownership can fill an unassigned division and cannot move or clea
   await expectedError(await setOwner(null), 409, 'DIVISION_OWNERSHIP_REQUIRES_REVIEW');
   await expectedError(await setOwner(3), 409, 'DIVISION_OWNERSHIP_REQUIRES_REVIEW');
   assert.deepEqual(writes, [{ id: 1, buhId: 2 }]);
+});
+
+test('delegated Managers can read or manage organization masters without receiving administrative access', async t => {
+  const writes = [];
+  const list = async () => [{ id: 9 }];
+  const item = async id => ({ id });
+  const { request, grant } = await api(t, {
+    listBuh: list, getBuh: item, listDivisions: list, getDivision: item,
+    listDepartments: list, getDepartment: item,
+    async listCostCenters() { return { items: await list() }; },
+    getCostCenter: item,
+    async listEmployees(options) {
+      assert.equal(Boolean(options.includeManagedAccountStatus), delegated);
+      return employeeDirectory(delegated ? [{ id: 9, hasLinkedAccount: true }, { id: 10, hasLinkedAccount: false }] : []);
+    },
+    async getEmployee(id, options) {
+      assert.equal(options.includeManagedAccountStatus, true);
+      return { id, hasLinkedAccount: id === 9 };
+    },
+    async createBuh(data, _options, actor) { writes.push(['buh', actor]); return { id: 9, ...data }; },
+    async createDivision(data, _options, actor) { writes.push(['division', actor]); return { id: 9, ...data }; },
+    async updateDivision(id, buhId, _impact, _options, actor, audit) {
+      assert.equal(buhId, undefined);
+      assert.equal(audit.divisionName, 'New division name');
+      writes.push(['division edit', actor]);
+      return { id };
+    },
+    async createDepartment(data, _options, actor) { writes.push(['department', actor]); return { id: 9, ...data }; },
+    async updateDepartmentStatus(id, data, _options, actor) {
+      writes.push(['department status', actor]);
+      return { id, ...data };
+    },
+    async createCostCenter(data, _options, actor) { writes.push(['cost center', actor]); return { id: 9, ...data }; },
+    async createEmployee(data, actor) { writes.push(['employee', actor]); return { id: 9, ...data }; },
+  });
+  const manager = grant('it_manager', ['subscriptions.view']);
+  const reader = grant('it_manager', ['employees.view']);
+  const editor = grant('it_manager', ['org.manage']);
+  const business = grant('business_user', ['employees.view', 'org.manage']);
+  let delegated = false;
+
+  for (const path of ['/org/buh', '/org/divisions', '/org/departments', '/org/cost-centers', '/employees']) {
+    await expectedError(await request(path, { token: manager }), 403, 'FORBIDDEN');
+    await expectedError(await request(path, { token: business }), 403, 'FORBIDDEN');
+    assert.equal((await (await request(path, { token: reader })).json()).actions.edit, false);
+    delegated = true;
+    const result = await (await request(path, { token: editor })).json();
+    assert.equal(result.actions.edit, true);
+    if (path === '/employees') {
+      assert.equal(result.items[0].actions.editWorkEmail, false);
+      assert.equal(result.items[0].actions.deactivate, false);
+      assert.equal(result.items[0].actions.markExited, false);
+      assert.equal(result.items[1].actions.markExited, true);
+      assert.equal(Object.hasOwn(result.items[0], 'hasLinkedAccount'), false);
+    }
+    delegated = false;
+  }
+  for (const [id, permitted] of [[9, false], [10, true]]) {
+    const { actions } = await (await request('/employees/' + id, { token: editor })).json();
+    assert.equal(actions.editWorkEmail, permitted);
+    assert.equal(actions.markExited, permitted);
+    assert.equal(actions.edit, true);
+  }
+  for (const [method, path, body, passed] of [
+    ['POST', '/org/buh', { buhCode: 'DELEGATED' }, 201],
+    ['POST', '/org/divisions', { divisionName: 'Delegated division', buhId: 9 }, 201],
+    ['PUT', '/org/divisions/9', { divisionName: 'New division name' }, 200],
+    ['POST', '/org/departments', { departmentName: 'Delegated department', divisionId: 9 }, 201],
+    ['PATCH', '/org/departments/9/status', { status: 'inactive', reason: 'Team moved.' }, 200],
+    ['POST', '/org/cost-centers', { costCenterCode: 'DLG', costCenterName: 'Delegated Center', buhId: 9,
+      divisionId: 9, departmentId: 9, status: 'active' }, 201],
+    ['POST', '/employees', { employeeCode: 'DELEGATED', fullName: 'Delegated Employee',
+      workEmail: 'delegated@example.invalid', departmentId: 9 }, 201],
+  ]) {
+    const input = { method, body, csrf: true };
+    for (const token of [manager, reader, business]) {
+      await expectedError(await request(path, { ...input, token }), 403, 'FORBIDDEN');
+    }
+    await expectedError(await request(path, { ...input, csrf: false, token: editor }), 403, 'CSRF_REJECTED');
+    assert.equal((await request(path, { ...input, token: editor })).status, passed);
+  }
+  assert.deepEqual(writes, ['buh', 'division', 'division edit', 'department', 'department status', 'cost center', 'employee']
+    .map(action => [action, 3]));
+  for (const path of ['/admin/users', '/admin/roles', '/admin/organization-scope-options', '/audit-logs', '/audit-logs/export',
+    '/approvals/settings', '/notifications/settings']) {
+    await expectedError(await request(path, { token: editor }), 403, 'FORBIDDEN');
+  }
+});
+
+test('department deactivation blocks active dependencies, and linked login email changes require user administration', async () => {
+  const mutations = [];
+  let departmentStatus = 'active';
+  let hasDependents = true;
+  const service = createOrganizationService({
+    transaction: work => work({
+      findDepartment: async () => ({ id: 9, status: departmentStatus, division_id: 7 }),
+      departmentHasActiveDependents: async () => hasDependents,
+      setDepartmentStatus: async (_id, status) => { mutations.push(status); departmentStatus = status; },
+      findDivision: async () => ({ id: 7, buh_id: null }),
+      listDepartments: async () => [{ id: 9, status: departmentStatus }],
+      lockLinkedAccount: async () => ({ id: 4 }),
+      findEmployeeProfile: async () => ({ full_name: 'Original Name', work_email: 'original@example.invalid' }),
+      findEmployeeEmail: async () => null,
+      updateEmployeeProfile: async (_id, data) => mutations.push(data),
+      clearLinkedAccountRecovery: async id => mutations.push(id),
+      addEmployeeAuditEvent: async () => {},
+      listEmployees: async () => [{ id: 9 }],
+    }),
+  });
+  await assert.rejects(service.updateDepartmentStatus(9, { status: 'inactive', reason: 'Team moved' }),
+    { status: 409, code: 'DEPARTMENT_HAS_ACTIVE_DEPENDENTS' });
+  await assert.rejects(service.editEmployee(9, { workEmail: 'different@example.invalid' }, 2, undefined,
+    { allowLinkedAccountEmail: false }), { status: 403, code: 'FORBIDDEN' });
+  assert.deepEqual(mutations, []);
+  hasDependents = false;
+  assert.equal((await service.updateDepartmentStatus(9, { status: 'inactive', reason: 'Team moved' })).status, 'inactive');
+  assert.equal((await service.updateDepartmentStatus(9, { status: 'active', reason: null })).status, 'active');
+  await service.editEmployee(9, { fullName: 'Revised Name', workEmail: 'original@example.invalid' },
+    2, undefined, { allowLinkedAccountEmail: false });
+  assert.deepEqual(mutations, ['inactive', 'active', { fullName: 'Revised Name', workEmail: 'original@example.invalid' }]);
 });
 
 test('Organization service fills an unassigned employee department once and protects existing assignments', async () => {
@@ -628,7 +749,7 @@ test('Cost Center master uses organization permissions, validates changes, and s
   const permitted = ['employees.view', 'users.manage'];
   const admin = grant('admin', permitted);
   const reader = grant('admin', ['employees.view']);
-  const manager = grant('it_manager', permitted);
+  const manager = grant('it_manager', ['subscriptions.view', 'users.manage']);
   const business = grant('business_user', permitted);
   const preview = grant('admin', permitted, false, true);
   const path = '/org/cost-centers';

@@ -15,6 +15,8 @@ const { errorHandler } = require('../src/middleware/errorHandler.js');
 const { newAuthToken } = require('../src/modules/auth/auth.service.js');
 const { createOrganizationRepository } = require('../src/modules/organization/organization.repository.js');
 const { createOrganizationService } = require('../src/modules/organization/organization.service.js');
+const { createCatalogRepository } = require('../src/modules/vendors/catalog.repository.js');
+const { createCatalogService } = require('../src/modules/vendors/catalog.service.js');
 const { createSubscriptionRepository } = require('../src/modules/subscriptions/subscription.repository.js');
 const { createSubscriptionService } = require('../src/modules/subscriptions/subscription.service.js');
 
@@ -54,7 +56,7 @@ async function startApi(db) {
   const accounts = new Map([
     ['admin', ['admin', adminPermissions]],
     ['reader', ['admin', ['employees.view']]],
-    ['manager', ['it_manager', ['employees.view', 'users.manage', 'subscriptions.view']]],
+    ['manager', ['it_manager', ['subscriptions.view']]],
     ['buh', ['business_user', ['employees.view', 'users.manage', 'subscriptions.view']]],
   ].map(([name, [role, grants]], index) => [
     name, { token: newAuthToken(), user: { id: String(index + 1), role }, grants },
@@ -67,9 +69,10 @@ async function startApi(db) {
   };
   const organizations = createOrganizationService(createOrganizationRepository(() => db));
   const subscriptions = createSubscriptionService(createSubscriptionRepository(() => db));
+  const catalog = createCatalogService(createCatalogRepository(() => db));
   const app = express();
   app.use(express.json());
-  app.use('/api/v1', createApiRoutes(auth, loadPermissions, organizations, undefined, undefined, subscriptions));
+  app.use('/api/v1', createApiRoutes(auth, loadPermissions, organizations, undefined, catalog, subscriptions));
   app.use(errorHandler);
   const server = app.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -120,6 +123,12 @@ test('Cost Center HTTP workflows persist and enforce department-scoped subscript
     await seedDatabase(db);
     api = await startApi(db);
     const { call } = api;
+    const vendorInput = { vendorName: 'Role audit vendor', vendorCode: 'RBAC-VENDOR' };
+    const vendorRequest = { method: 'POST', body: vendorInput };
+    await call('/vendors', { ...vendorRequest, account: 'manager', status: 403, code: 'FORBIDDEN' });
+    assert.equal(await db('vendors').where('vendor_code', vendorInput.vendorCode).first('id'), undefined);
+    const { item: vendor } = await call('/vendors', { ...vendorRequest, status: 201 });
+    assert.ok(await db('vendors').where({ id: vendor.id, vendor_code: vendorInput.vendorCode }).first('id'));
     const centersPath = '/org/cost-centers';
     const subscriptionsPath = '/subscriptions';
     const centerInput = {
@@ -140,6 +149,21 @@ test('Cost Center HTTP workflows persist and enforce department-scoped subscript
     assert.deepEqual((await call('/org/divisions?buhId=11')).items.map(row => row.id), [21]);
     assert.deepEqual((await call('/org/departments?buhId=11&divisionId=21')).items.map(row => row.id), [31, 32]);
     assert.deepEqual((await call('/org/departments?buhId=11&divisionId=22')).items, []);
+    const changeBuh = { method: 'PUT', body: { buhCode: 'Fixture North', headEmployeeId: null, status: 'Inactive' } };
+    await call('/org/buh/11', { ...changeBuh, status: 409, code: 'BUH_HAS_ACTIVE_DIVISIONS' });
+    assert.equal((await db('buh_master').where('id', 11).first('status')).status, 'Active');
+    const [inactiveBuh] = await db('buh_master').insert({ buh_code: 'Fixture no divisions' });
+    await call('/org/buh/' + inactiveBuh, { ...changeBuh, body: { ...changeBuh.body, buhCode: 'Fixture no divisions' } });
+    assert.equal((await db('buh_master').where('id', inactiveBuh).first('status')).status, 'Inactive');
+    const changeDepartment = { method: 'PATCH', body: { status: 'inactive', reason: 'Confirmed no active dependencies.' } };
+    await call('/org/departments/31/status', { ...changeDepartment, status: 409, code: 'DEPARTMENT_HAS_ACTIVE_DEPENDENTS' });
+    assert.equal((await db('departments').where('id', 31).first('status')).status, 'active');
+    await call('/org/departments/32/status', { ...changeDepartment, account: 'manager', status: 403, code: 'FORBIDDEN' });
+    assert.equal((await db('departments').where('id', 32).first('status')).status, 'active');
+    await call('/org/departments/32/status', changeDepartment);
+    assert.equal((await db('departments').where('id', 32).first('status')).status, 'inactive');
+    await call('/org/departments/32/status', { ...changeDepartment, body: { status: 'active' } });
+    assert.equal((await db('departments').where('id', 32).first('status')).status, 'active');
 
     const { item: first } = await addCenter(centerInput);
     assert.equal(first.costCenterCode, 'FIX-CC-01');

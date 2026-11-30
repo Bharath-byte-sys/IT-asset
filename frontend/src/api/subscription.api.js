@@ -38,9 +38,9 @@ async function save(method, id, draft, basePath = subscriptionPath) {
     return item;
 }
 
-async function updateCommercialMetadata(id, metadata) {
+async function updateCommercialMetadata(id, metadata, basePath = subscriptionPath) {
     const { data: { csrfToken } } = await apiClient.get('/auth/csrf');
-    const path = subscriptionPath + '/' + encodeURIComponent(id);
+    const path = basePath + '/' + encodeURIComponent(id);
     const { data } = await apiClient.patch(path, metadata, { headers: { 'X-CSRF-Token': csrfToken } });
     return itemOf(data, id);
 }
@@ -50,8 +50,9 @@ async function activateLicensePurchase(id, purchase) {
     const path = subscriptionPath + '/' + encodeURIComponent(id) + '/activate-license-purchase';
     const { data } = await apiClient.post(path, purchase, { headers: { 'X-CSRF-Token': csrfToken } });
     const item = data?.item;
+    const poolConfirmed = purchase.licenseTypeId == null ? item?.poolId === null : Number(item?.poolId) > 0;
     if (String(item?.subscriptionId) !== String(id) || item.status !== 'active' ||
-        Number(item.purchasedQuantity) !== purchase.purchasedQuantity || !(Number(item.poolId) > 0)) {
+        Number(item.purchasedQuantity) !== purchase.purchasedQuantity || !poolConfirmed) {
         throw new ApiError('The API did not confirm activation. Reload the subscription before retrying.',
             undefined, 'SUBSCRIPTION_ACTIVATION_UNCONFIRMED');
     }
@@ -117,6 +118,7 @@ export const domainsApi = {
     listCatalog: signal => loadCatalog(domainPath, signal, 'domain'),
     catalogChoices: (signal, params) => loadCatalogChoices(domainPath, signal, params),
     getSubscription: (id, signal) => getSubscription(id, signal, domainPath),
+    updateCommercialMetadata: (id, metadata) => updateCommercialMetadata(id, metadata, domainPath),
     createDraft: draft => save('post', null, draft, domainPath),
     updateDraft: (id, draft) => save('patch', id, draft, domainPath),
 };

@@ -3,10 +3,11 @@ import { Navigate, Route, Routes } from 'react-router-dom';
 import { PageStatus } from "../../components/PageStatus.jsx";
 import { costAllocationRoute } from '../cost-allocation/cost-allocation-route.js';
 import { adminHome, adminPages } from "./admin-navigation.js";
-import { AdminLayout } from "./AdminLayout.jsx";
+import { AdminLayout, adminLayout } from "./AdminLayout.jsx";
+import { permittedStaffLayout } from '../dashboard/staff-navigation-permissions.js';
 import { StaffDashboardOverview } from '../dashboard/StaffDashboardOverview.jsx';
 import { organizationPages } from "./organization/organizationPages.js";
-import { AdminRecordsPage, CostAllocationPage, DomainsPage, LicenseAllocationsPage, LicenseExitQueuePage,
+import { AdminRecordsPage, CostAllocationPage, CostCenterPage, DomainsPage, OrganizationPage, LicenseAllocationsPage, LicenseExitQueuePage,
     LicenseSetupPage, ProductCategoriesPage, VendorsPage } from '../dashboard/staff-feature-routes.js';
 import { RenewalsRoute } from '../renewals/RenewalsRoute.jsx';
 import { ApprovalsRoute } from '../approvals/ApprovalsRoute.jsx';
@@ -16,8 +17,6 @@ import { AuditLogsRoute } from './audit/AuditLogsRoute.jsx';
 
 const UsersPage = lazy(() => import('./access/UsersPage.jsx').then(module => ({ default: module.UsersPage })));
 const RolesPage = lazy(() => import('./access/RolesPage.jsx').then(module => ({ default: module.RolesPage })));
-const OrganizationPage = lazy(() => import('./organization/OrganizationPage.jsx').then(module => ({ default: module.OrganizationPage })));
-const CostCenterPage = lazy(() => import('./organization/CostCenterPage.jsx').then(module => ({ default: module.CostCenterPage })));
 const AdminSettingsPage = lazy(() => import('./tools/AdminToolsPages.jsx').then(module => ({ default: module.AdminSettingsPage })));
 
 function AdminPage({ page, capabilities }) {
@@ -43,13 +42,20 @@ function AdminPage({ page, capabilities }) {
     }
 }
 export function AdminWorkspace({ account, capabilities, ...actions }) {
+    const layout = permittedStaffLayout(adminLayout, 'admin', capabilities);
+    const allowed = new Set(layout.pages.map(page => page.key));
+    const denied = <PageStatus inline kind="denied" title="Access denied"
+        description="Your account does not have permission to open this page."
+        action={{ label: 'Back to Dashboard Overview', to: adminHome }}/>;
     return (<Routes>
-      <Route element={<AdminLayout account={account} {...actions}/>}>
+      <Route element={<AdminLayout account={account} layout={layout} {...actions}/>}>
         <Route index element={<AdminPage page="overview" capabilities={capabilities}/>}/>
-        <Route path="vendors-products/license-types" element={<Navigate to={adminHome + '/licenses/pools?section=types'} replace/>}/>
+        <Route path="vendors-products/license-types" element={allowed.has('license-pools')
+            ? <Navigate to={adminHome + '/licenses/pools?section=types'} replace/> : denied}/>
         <Route path={costAllocationRoute.segment} element={<CostAllocationPage/>}/>
         {adminPages.filter(({ key, segment }) => segment && key !== costAllocationRoute.key)
-            .map(({ key, segment }) => <Route key={key} path={segment} element={<AdminPage page={key}/>}/>)}
+            .map(({ key, segment }) => <Route key={key} path={segment}
+                element={allowed.has(key) ? <AdminPage page={key}/> : denied}/>)}
         <Route path="*" element={<PageStatus inline kind="not-found" title="Page not found" description="This page is unavailable in the admin workspace." action={{ label: 'Back to Dashboard Overview', to: adminHome }}/>}/>
       </Route>
     </Routes>);

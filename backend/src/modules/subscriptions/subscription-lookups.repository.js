@@ -20,10 +20,10 @@ async function readLookups(db, kind, { buhId, divisionId, departmentId }) {
     case 'departments': {
       const rows = await db('departments as d').leftJoin('divisions as v', 'v.id', 'd.division_id')
         .where('d.division_id', divisionId ?? null).where('v.buh_id', buhId ?? null)
-        .select('d.id', 'd.department_name as departmentName', 'd.division_id as parentDivisionId', 'v.buh_id as parentBuhId')
+        .select('d.id', 'd.department_name as departmentName', 'd.status', 'd.division_id as parentDivisionId', 'v.buh_id as parentBuhId')
         .orderBy('d.department_name').orderBy('d.id');
-      return rows.map(({ id, departmentName, parentDivisionId, parentBuhId }) =>
-        ({ id, departmentName, division: link(parentDivisionId), buh: link(parentBuhId) }));
+      return rows.map(({ id, departmentName, status, parentDivisionId, parentBuhId }) =>
+        ({ id, departmentName, status, division: link(parentDivisionId), buh: link(parentBuhId) }));
     }
     case 'employees':
       return db('employees').where({ department_id: departmentId, is_active: true })

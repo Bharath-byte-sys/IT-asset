@@ -1,15 +1,10 @@
 import { expect } from '@playwright/test';
-import { staffDashboardFixture } from '../staff-dashboard-fixture.js';
+import { staffDashboardFixture, staffDashboardGrants } from '../staff-dashboard-fixture.js';
 const apiOrigin = 'http://127.0.0.1:5016';
 export const sampleEmail = 'ui.audit@example.test';
 export const samplePassword = 'synthetic audit passphrase';
 export const displayName = 'Synthetic Frontend QA Employee';
 const slugs = { admin: 'admin', it_manager: 'it-manager', business_user: 'business-user' };
-const permissions = {
-    admin: ['dashboard.admin.view'],
-    it_manager: ['dashboard.it_manager.view', 'subscriptions.view', 'licenses.view', 'reports.view'],
-    business_user: ['dashboard.business_user.view'],
-};
 const reportDefinitions = [
     { type: 'license-utilization', label: 'License Utilization Report', dateMode: 'snapshot',
         columns: [{ key: 'subscriptionName', label: 'Subscription' }, { key: 'purchasedSeats', label: 'Purchased seats', format: 'integer' }] },
@@ -233,7 +228,7 @@ export async function useSyntheticApi(page, baseURL = 'http://127.0.0.1:5176') {
             }
             if (overview) return respond(200, staffDashboardFixture());
             return respond(200, {
-                user: user(state.role), role: state.role, capabilities: permissions[state.role],
+                user: user(state.role), role: state.role, capabilities: staffDashboardGrants[state.role],
                 ...(state.role === 'admin' && { financialMetrics: null }),
                 ...(state.role === 'it_manager' && { summary: {
                     subscriptions: { total: 48, draft: 48, active: 0 },

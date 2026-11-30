@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { staffDashboardFixture } from '../staff-dashboard-fixture.js';
+import { staffDashboardFixture, staffDashboardGrants } from '../staff-dashboard-fixture.js';
 
 const asOf = '2026-11-27';
 const upcoming = {
@@ -22,7 +22,7 @@ async function renewalFixture(page, { role = 'admin', allowed = true, write = fa
     const user = { id: 'renewal-reader', email: 'renewal-fixture@example.test', displayName: 'Renewal Fixture', role };
     const fixture = { list: [], actions: [], item: { ...upcoming }, unexpected: [] };
     if (documents) fixture.item.renewalId = 54;
-    const actions = { review: write, cancel: write, approve: false, submit: approvable, complete: approved };
+    const actions = { review: write, cancel: write && role === 'admin', approve: false, submit: approvable, complete: approved };
     if (approvable || approved) {
         fixture.item = { ...fixture.item, renewalStatus: approved ? 'renewal_approved' : 'review_required',
             expectedRenewalCost: '150.00', expectedSeats: 30, renewalCurrency: 'USD',
@@ -34,7 +34,7 @@ async function renewalFixture(page, { role = 'admin', allowed = true, write = fa
         const url = new URL(request.url());
         const path = url.pathname.slice('/api/v1'.length);
         if (path === '/auth/me') return route.fulfill({ json: { user, passwordChangeRequired: false } });
-        if (path === '/dashboards/' + slug) return route.fulfill({ json: { user, role, capabilities: [] } });
+        if (path === '/dashboards/' + slug) return route.fulfill({ json: { user, role, capabilities: staffDashboardGrants[user.role] } });
         if (path === '/dashboards/' + slug + '/overview') return route.fulfill({ json: staffDashboardFixture() });
         if (path === '/auth/csrf') return route.fulfill({ json: { csrfToken: 'renewal-csrf' } });
         if (path === '/notifications') return route.fulfill({ json: { items: [], unreadCount: 0, availableTypes: [],
@@ -150,7 +150,7 @@ test('Manager reaches documents for the persisted renewal record from Renewal De
     expect(fixture.unexpected).toEqual([]);
 });
 
-test('authorized Manager submits a forecast and withdraws the review without approval or completion controls', async ({ page }) => {
+test('authorized Manager saves a forecast without cancellation, approval, or completion controls', async ({ page }) => {
     const fixture = await renewalFixture(page, { role: 'it_manager', write: true });
     await expect(page).toHaveURL(/\/dashboard\/it-manager\/subscriptions\/renewals$/);
     await open(page).click();
@@ -169,14 +169,10 @@ test('authorized Manager submits a forecast and withdraws the review without app
     await open(page).click();
     await expect(dialog.getByText('Approval requires a configured renewal approver.')).toBeVisible();
     await expect(dialog.getByRole('button', { name: /approve|reject|mark renewed/i })).toHaveCount(0);
-    await dialog.getByRole('button', { name: 'Cancel renewal review' }).click();
-    await dialog.getByLabel('Cancellation reason').fill('Replacement quote pending');
-    await dialog.getByRole('button', { name: 'Confirm review cancellation' }).click();
-    await expect(page.getByText('Renewal review cancelled.')).toBeVisible();
-    await expect(schedule(page).getByText('Cancelled', { exact: true })).toBeVisible();
-    expect(fixture.actions[1]).toEqual({ id: '21', action: 'decision', draft: {
-        revision: 'b'.repeat(64), reason: 'Replacement quote pending', decision: 'cancelled',
-    } });
+    for (const name of ['Cancel renewal review', 'Complete renewal']) {
+        await expect(dialog.getByRole('button', { name, exact: true })).toHaveCount(0);
+    }
+    expect(fixture.actions).toHaveLength(1);
     expect(fixture.unexpected).toEqual([]);
 });
 

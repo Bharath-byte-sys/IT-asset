@@ -1,3 +1,4 @@
+import { staffDashboardGrants } from '../staff-dashboard-fixture.js';
 import { expect, test } from '@playwright/test';
 
 const type = { id: 1, name: 'Fixture Named Seat', status: 'active' };
@@ -24,7 +25,7 @@ for (const [role, slug] of [['admin', 'admin'], ['it_manager', 'it-manager']]) {
             const url = new URL(route.request().url());
             const send = json => route.fulfill({ json });
             if (url.pathname.endsWith('/auth/me')) return send({ user, passwordChangeRequired: false });
-            if (url.pathname.endsWith('/dashboards/' + slug)) return send({ user, capabilities: [] });
+            if (url.pathname.endsWith('/dashboards/' + slug)) return send({ user, capabilities: staffDashboardGrants[user.role] });
             if (url.pathname.endsWith('/notifications')) return send({ items: [], unreadCount: 0, availableTypes: [],
                 configuration: { paymentReminderConfigured: false, unusedCapacityConfigured: false, missing: [] },
                 pagination: { page: 1, pageSize: 5, total: 0, totalPages: 1 } });

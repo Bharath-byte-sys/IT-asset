@@ -2,7 +2,6 @@ import { dashboardSlugs } from '../../api/dashboard.api.js';
 
 const cohortFields = ['buhId', 'divisionId', 'departmentId', 'vendorId'];
 const dashboardFields = ['financialYear', 'calendarYear', 'month', ...cohortFields, 'status'];
-
 export function dashboardQuery(values) {
     const params = new URLSearchParams();
     for (const key of dashboardFields) {
@@ -38,6 +37,7 @@ export function getDashboardDestinations(role, filters, capabilities) {
         }, hasSubscriptions),
         subscriptions: filters.status && filters.status !== 'active' ? null
             : destination('/subscriptions', { ...cohort, status: 'active' }, hasSubscriptions),
+        draftSubscriptions: destination('/subscriptions', { ...cohort, status: 'draft' }, isAdmin),
         pools: destination('/licenses/pools', { ...subscriptionFilters, eligibility: 'operational' }, hasLicenses),
         allocations: destination('/licenses/allocations', { ...subscriptionFilters, status: 'allocated', portfolio: true }, hasLicenses),
         renewals: filters.status && filters.status !== 'active' ? null

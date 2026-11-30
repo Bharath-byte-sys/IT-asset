@@ -144,7 +144,7 @@ test('isolated renewal workflows preserve previous finance, protect occupied cap
         }, actor), { code: 'RENEWAL_CONFLICT' });
         await assert.rejects(operator.decide(main.termId, {
           revision: reviewed.revision, decision: 'renewal_approved', reason: 'Unauthorized attempt',
-        }, actor), { code: 'RENEWAL_APPROVAL_REQUIRED' });
+        }, approver, adminUser), { code: 'RENEWAL_APPROVAL_REQUIRED' });
         assert.equal((await operator.detail(main.termId)).renewalStatus, 'review_required');
         await assert.rejects(operator.submit(main.termId, { revision: reviewed.revision }, actor),
           error => error.status === 409 && /configur/i.test(error.message));
@@ -170,7 +170,10 @@ test('isolated renewal workflows preserve previous finance, protect occupied cap
         }, actor), { code: 'RENEWAL_APPROVAL_PENDING' });
         await assert.rejects(operator.decide(main.termId, {
           revision: reviewed.revision, decision: 'cancelled', reason: 'Try cancel through legacy route',
-        }, actor), { code: 'RENEWAL_APPROVAL_PENDING' });
+        }, approver, adminUser), { code: 'RENEWAL_APPROVAL_PENDING' });
+        await assert.rejects(operator.decide(main.termId, {
+          revision: reviewed.revision, decision: 'cancelled', reason: 'Manager cannot cancel',
+        }, actor, requester), { code: 'FORBIDDEN' });
         assert.throws(() => approvals.decide(requester, queued.approvalRequestId, 'approve', { remarks: null }),
           error => error.status === 403);
 
@@ -257,7 +260,7 @@ test('isolated renewal workflows preserve previous finance, protect occupied cap
           reason: 'Verified hypothetical renewal', autoRenewal: true, renewalNoticeDays: 20,
           purchaseOrderNumber: 'SUCCESSOR-PO', maximumAllowedUsers: 5,
         };
-        await assert.rejects(operator.complete(main.termId, request, actor), { code: 'RENEWAL_APPROVAL_REQUIRED' });
+        await assert.rejects(operator.complete(main.termId, request, actor), { code: 'FORBIDDEN' });
         await assert.rejects(operator.complete(main.termId, { ...request, maximumAllowedUsers: 3 }, approver),
           { code: 'INVALID_RENEWAL_INPUT' });
         await assert.rejects(operator.complete(main.termId, { ...request, unitPrice: '13.00' }, approver),

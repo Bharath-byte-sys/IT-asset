@@ -33,6 +33,7 @@ export function EmployeeEditorDialog({ employee, departments, defaultDepartmentI
     const division = employee?.division ?? department?.division;
     const buh = employee?.buh ?? department?.buh;
     const editing = Boolean(employee);
+    const canEditEmail = employee?.actions?.editWorkEmail !== false;
 
     useLayoutEffect(() => {
         const dialog = dialogRef.current;
@@ -62,7 +63,7 @@ export function EmployeeEditorDialog({ employee, departments, defaultDepartmentI
             setError('Enter the required employee information and choose a department.');
             return;
         }
-        if (editing && !payload.workEmail) delete payload.workEmail;
+        if (editing && (!canEditEmail || !payload.workEmail)) delete payload.workEmail;
         pending.current = true;
         setSaving(true);
         setError('');
@@ -97,7 +98,7 @@ export function EmployeeEditorDialog({ employee, departments, defaultDepartmentI
                     </label>
                     <label className="organization-field">Official Email
                         <input name="workEmail" type="email" maxLength={254} defaultValue={employee?.workEmail ?? ''}
-                            required={!editing || Boolean(employee?.workEmail)}/>
+                            readOnly={!canEditEmail} required={canEditEmail && (!editing || Boolean(employee?.workEmail))}/>
                     </label>
                     {!editing && <label className="organization-field">Department
                         <select value={departmentId} required disabled={!departments.length} onChange={event => setDepartmentId(event.target.value)}>

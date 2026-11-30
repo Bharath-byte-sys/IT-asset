@@ -108,6 +108,10 @@ async function fixture(t, poolId) {
       controls.changes.push({ action: 'createType', input: body, actorId, audit });
       return type;
     },
+    async updateType(id, input, actorId, audit) {
+      controls.changes.push({ action: 'updateType', id, input, actorId, audit });
+      return { ...type, ...input };
+    },
     async createPool(body, actorId, audit) {
       controls.changes.push({ action: 'createPool', input: body, actorId, audit });
       return { id: 9 };
@@ -342,6 +346,34 @@ test('license setup requires Admin view access and settings permission, with CSR
   assert.deepEqual(controls.changes, [
     { action: 'createType', input: writes[0][1], actorId: '1', audit: { ipAddress: '127.0.0.1' } },
     { action: 'createPool', input: writes[1][1], actorId: '1', audit: { ipAddress: '127.0.0.1' } },
+  ]);
+});
+
+test('license type edits require a signed-in Admin with read/setup grants and CSRF', async t => {
+  const { controls, permissions, request, issueCsrf } = await fixture(t);
+  const csrf = await issueCsrf();
+  const admin = permissions.get('admin');
+  const manager = permissions.get('it_manager');
+  const input = { name: 'Updated Fixture Type', description: null, status: 'inactive' };
+  const edit = (role, validCsrf = csrf) => request('/licenses/types/3', role,
+    { method: 'PATCH', body: input, csrf: validCsrf });
+
+  await expectError(await edit(), 401, 'UNAUTHENTICATED');
+  await expectError(await edit('admin'), 403, 'FORBIDDEN');
+  admin.add('licenses.view');
+  await expectError(await edit('admin'), 403, 'FORBIDDEN');
+  manager.add('settings.manage');
+  await expectError(await edit('it_manager'), 403, 'FORBIDDEN');
+  await expectError(await edit('business_user'), 403, 'FORBIDDEN');
+  admin.add('settings.manage');
+  await expectError(await edit('admin', null), 403, 'CSRF_REJECTED');
+  assert.deepEqual(controls.changes, []);
+
+  const saved = await edit('admin');
+  assert.equal(saved.status, 200);
+  assert.deepEqual(await saved.json(), { item: { ...type, ...input } });
+  assert.deepEqual(controls.changes, [
+    { action: 'updateType', id: '3', input, actorId: '1', audit: { ipAddress: '127.0.0.1' } },
   ]);
 });
 

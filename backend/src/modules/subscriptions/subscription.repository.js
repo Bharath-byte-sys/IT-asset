@@ -4,6 +4,7 @@ const { getDatabase } = require('../../config/database.js');
 const { filterDashboardSubscriptions } = require('../dashboard/it-dashboard-scope.js');
 const { AuthError } = require('../auth/auth.service.js');
 const { writeAuditEvent } = require('../audit/audit.service.js');
+const { readPolicy } = require('../approvals/approvals.repository.js');
 const { currentFinancialRecord } = require('./subscription-financial.repository.js');
 const { readLookups } = require('./subscription-lookups.repository.js');
 const { occupiedLicenseSeats } = require('../licenses/license-operational-metrics.js');
@@ -13,9 +14,9 @@ const {
 } = require('./subscription-draft.validation.js');
 
 const scopeLinks = {
-  buh: ['buh_master', 'buh_id'],
+  buh: ['buh_master', 'buh_id', 'Active'],
   division: ['divisions', 'division_id'],
-  department: ['departments', 'department_id'],
+  department: ['departments', 'department_id', 'active'],
 };
 
 const savedFields = [
@@ -82,7 +83,7 @@ function toSubscription(row, { includeSourceIdentifier = false, includeInternalN
     ...(Object.hasOwn(subscription, 'autoRenewal') && {
       autoRenewal: subscription.autoRenewal == null ? null : Boolean(subscription.autoRenewal),
     }),
-    ...(!domainOnly && includeInternalNotes && { internalNotes: original ?? null }),
+    ...(includeInternalNotes && { internalNotes: original ?? null }),
     ...(!domainOnly && { costCenterId: costCenterId ?? null, costCenterCode: costCenterCode ?? null,
       costCenterName: costCenterName ?? null, costCenterStatus: costCenterStatus ?? null }),
     ...(isDemoLicenseReference(subscription.subscriptionReferenceId) && { isDemoLicense: true }),
@@ -407,7 +408,8 @@ async function readRegisterPage(db, { q, page: requested, pageSize, sort, direct
 }
 
 async function readItem(db, id, options) {
-  const query = scopeCategory(subscriptions(db, options?.hideEmployeeBuhCodes, !options?.domainOnly), options);
+  const query = scopeCategory(subscriptions(db, options?.hideEmployeeBuhCodes, !options?.domainOnly), options)
+    .select(...commercialFields, ...termSelections(db, 't.'));
   if (!options?.domainOnly) {
     const singleType = db('subscription_license_pools as pool').whereColumn('pool.subscription_id', 's.id')
       .whereRaw("pool.status = 'active'").min('pool.license_type_id').havingRaw('COUNT(*) = 1');
@@ -415,8 +417,7 @@ async function readItem(db, id, options) {
       .leftJoin('employees as manager_employee', 'manager_employee.id', 'manager.employee_id')
       .leftJoin('users as creator', 'creator.id', 's.created_by')
       .leftJoin('employees as creator_employee', 'creator_employee.id', 'creator.employee_id')
-      .select(...commercialFields, ...termSelections(db, 't.'),
-        'manager_employee.full_name as responsibleManagerName', 's.created_by as createdBy',
+      .select('manager_employee.full_name as responsibleManagerName', 's.created_by as createdBy',
         'creator_employee.full_name as createdByName', 's.created_at as createdAt',
         'p.default_license_type_id as defaultLicenseTypeId', singleType.as('licenseTypeId'));
   }
@@ -454,10 +455,10 @@ async function checkScope(transaction, draft, previousScope, expectedDivisionId)
   const link = scopeLinks[draft.scopeType];
   const fields = { buh_id: null, division_id: null, department_id: null };
   if (link) {
-    const [table, column] = link;
+    const [table, column, activeStatus] = link;
     const scope = await transaction(table).where('id', draft.scopeId).first().forShare();
     const sameScope = previousScope?.scopeType === draft.scopeType && previousScope.scopeId === draft.scopeId;
-    if (!scope || (draft.scopeType === 'buh' && !sameScope && scope.status !== 'Active')) {
+    if (!scope || (!sameScope && activeStatus && scope.status !== activeStatus)) {
       throw new AuthError(400, 'INVALID_SUBSCRIPTION_SCOPE', 'Select an available ' + draft.scopeType + '.');
     }
     const matchedDivisionId = draft.scopeType === 'division' ? scope.id : scope.division_id;
@@ -649,6 +650,15 @@ function createSubscriptionRepository(database = getDatabase) {
     catalog: options => readCatalog(database(), options),
     catalogChoices: (criteria, options) => readCatalogChoices(database(), criteria, options),
     domainCatalog: () => readCatalog(database(), { domainOnly: true }),
+    async purchaseApprovalMode() {
+      try {
+        return (await readPolicy(database()))?.mode ?? null;
+      } catch (error) {
+        // Keep the register readable while every purchase path fails closed on invalid policy.
+        if (error.code === 'APPROVAL_POLICY_INVALID') return 'unavailable';
+        throw error;
+      }
+    },
     lookups: (kind, filters) => readLookups(database(), kind, filters),
     get(id, options) {
       return readItem(database(), id, { ...options, includeSourceIdentifier: true });
@@ -726,7 +736,8 @@ function createSubscriptionRepository(database = getDatabase) {
     },
     updateMetadata(id, input, options = {}) {
       return database().transaction(async db => {
-        const record = await scopeCategory(linkedCatalog(db), { nonDomainOnly: true }).where('s.id', id)
+        const category = options.domainOnly ? { domainOnly: true } : { nonDomainOnly: true };
+        const record = await scopeCategory(linkedCatalog(db), category).where('s.id', id)
           .first(...savedFields, ...commercialFields).forUpdate();
         if (!record) throw new AuthError(404, 'SUBSCRIPTION_NOT_FOUND', 'The subscription could not be found.');
         if (record.status !== 'active' || isDemoLicenseReference(record.subscriptionReferenceId)) {

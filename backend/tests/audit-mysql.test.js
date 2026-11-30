@@ -134,6 +134,57 @@ async function verifyLicenseSetupAudit(db, auditService, draft, userId) {
   ]);
   assert.ok(items.every(item => item.userId === String(userId) && item.userName === 'Audit Admin'
     && item.ipAddress === audit.ipAddress && Number.isFinite(Date.parse(item.occurredAt))));
+  await verifyLicenseTypeMaintenance(db, auditService, type, otherTypeId, userId, audit);
+}
+
+async function verifyLicenseTypeMaintenance(db, auditService, usedType, unusedTypeId, userId, audit) {
+  const setup = createLicenseSetupService(() => db);
+  const canEdit = (await setup.list({ canCreate: true })).types;
+  const existing = canEdit.find(row => row.id === usedType.id);
+  const available = canEdit.find(row => row.id === unusedTypeId);
+  assert.deepEqual([existing.editable, existing.canRename, existing.canDeactivate], [true, false, false]);
+  assert.deepEqual([available.editable, available.canRename, available.canDeactivate], [true, true, true]);
+  const viewer = await setup.list({ canCreate: false });
+  assert.equal(viewer.actions.editType, false);
+  assert.equal(viewer.types.some(row => Object.hasOwn(row, 'editable')), false);
+
+  await assert.rejects(setup.updateType(usedType.id, { name: 'Changed historical label' }, userId, audit),
+    { code: 'LICENSE_TYPE_NAME_IN_USE' });
+  await assert.rejects(setup.updateType(usedType.id, { status: 'inactive' }, userId, audit),
+    { code: 'LICENSE_TYPE_ACTIVE_POOLS' });
+  assert.throws(() => setup.updateType(usedType.id, { code: 'CHANGE', isExclusive: false }, userId, audit),
+    { code: 'INVALID_LICENSE_SETUP' });
+  assert.throws(() => setup.updateType(usedType.id, { status: 'deleted' }, userId, audit),
+    { code: 'INVALID_LICENSE_SETUP' });
+
+  const [demoType] = await db('license_types').insert({
+    code: 'DEMO-AUDIT', name: 'Reserved fixture type', is_exclusive: false,
+  });
+  await assert.rejects(setup.updateType(demoType, { status: 'inactive' }, userId, audit), { code: 'LICENSE_TYPE_PROTECTED' });
+  await assert.rejects(setup.updateType(unusedTypeId, { name: usedType.name }, userId, audit), { code: 'LICENSE_SETUP_DUPLICATE' });
+  await assert.rejects(setup.updateType(unusedTypeId, { status: 'inactive' }, userId + 1000, audit),
+    { code: 'ER_NO_REFERENCED_ROW_2' });
+  assert.equal((await db('license_types').where({ id: unusedTypeId }).first('status')).status, 'active');
+
+  const updated = await setup.updateType(usedType.id, { description: 'Updated operational instructions' }, userId, audit);
+  assert.equal(updated.name, usedType.name);
+  assert.equal(updated.isExclusive, usedType.isExclusive);
+  assert.equal(updated.description, 'Updated operational instructions');
+
+  const patch = { name: 'Unused revised type', status: 'inactive' };
+  const inactive = await setup.updateType(unusedTypeId, patch, userId, audit);
+  await setup.updateType(unusedTypeId, patch, userId, audit);
+  const reactivated = await setup.updateType(unusedTypeId, { status: 'active' }, userId, audit);
+  assert.deepEqual([inactive.status, reactivated.status], ['inactive', 'active']);
+
+  const { items } = await auditService.list({
+    module: 'licenses', action: 'license_type_modified', userId: String(userId), sort: 'id', direction: 'asc',
+  });
+  assert.deepEqual(items.map(row => [row.recordId, row.previousValues, row.newValues]), [
+    [String(usedType.id), { description: usedType.description }, { description: updated.description }],
+    [String(unusedTypeId), { name: available.name, status: 'active' }, patch],
+    [String(unusedTypeId), { status: 'inactive' }, { status: 'active' }],
+  ]);
 }
 
 test('isolated MySQL central audit writes are redacted, filterable and append-only', {

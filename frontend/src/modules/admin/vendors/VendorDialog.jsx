@@ -61,8 +61,15 @@ function VendorDetails({ vendor }) {
     </div>;
 }
 
-function initialFields(vendor) {
-    const contact = preferredContact(vendor?.contacts);
+function contactInputs(contact) {
+    return {
+        contactName: contact?.contactName ?? '',
+        contactEmail: contact?.contactEmail ?? '',
+        contactPhone: contact?.contactPhone ?? '',
+    };
+}
+
+function initialFields(vendor, contact) {
     return {
         vendorName: vendor?.vendorName ?? '',
         vendorCode: vendor ? vendor.vendorCode ?? '' : null,
@@ -73,15 +80,14 @@ function initialFields(vendor) {
         notes: vendor?.notes ?? '',
         status: vendor?.status ?? 'active',
         reason: '',
-        contactName: contact?.contactName ?? '',
-        contactEmail: contact?.contactEmail ?? '',
-        contactPhone: contact?.contactPhone ?? '',
+        ...contactInputs(contact),
     };
 }
 
 function VendorEditor({ vendor, saving, save, close, setError }) {
-    const [fields, setFields] = useState(() => initialFields(vendor));
-    const contact = preferredContact(vendor?.contacts);
+    const [contactId, setContactId] = useState(() => String(preferredContact(vendor?.contacts)?.id ?? ''));
+    const contact = vendor?.contacts.find(item => String(item.id) === contactId);
+    const [fields, setFields] = useState(() => initialFields(vendor, contact));
     const contactFields = ['contactName', 'contactEmail', 'contactPhone'];
     const update = ({ target }) => setFields(current => ({ ...current, [target.name]: target.value }));
     const optional = value => value.trim() || null;
@@ -89,6 +95,14 @@ function VendorEditor({ vendor, saving, save, close, setError }) {
         .replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '').slice(0, 50);
     const statusChanged = vendor && fields.status !== vendor.status;
     const contactChanged = contactFields.some(field => fields[field].trim() !== (contact?.[field] ?? '').trim());
+
+    function selectContact(event) {
+        const id = event.target.value;
+        const nextContact = vendor.contacts.find(item => String(item.id) === id);
+        setContactId(id);
+        setFields(current => ({ ...current, ...contactInputs(nextContact) }));
+        setError('');
+    }
 
     function submit(event) {
         event.preventDefault();
@@ -126,6 +140,14 @@ function VendorEditor({ vendor, saving, save, close, setError }) {
                 readOnly={Boolean(vendor)} maxLength={50}/></label>
             <label>Vendor Category<input name="vendorCategory" value={fields.vendorCategory} onChange={update} maxLength={100}/></label>
             <label>Website<input name="website" type="url" value={fields.website} onChange={update} maxLength={255}/></label>
+            {vendor?.contacts.length > 0 && <label>Vendor contact
+                <select value={contactId} onChange={selectContact}>
+                    <option value="">New contact</option>
+                    {vendor.contacts.map(item => <option key={item.id} value={item.id}>
+                        {item.contactName} ({item.contactEmail})
+                    </option>)}
+                </select>
+            </label>}
             <label>Contact Person<input name="contactName" value={fields.contactName} onChange={update} maxLength={255}/></label>
             <label>Contact Email<input name="contactEmail" type="email" value={fields.contactEmail} onChange={update} maxLength={255}/></label>
             <label>Contact Number<input name="contactPhone" type="tel" value={fields.contactPhone} onChange={update} maxLength={30}/></label>

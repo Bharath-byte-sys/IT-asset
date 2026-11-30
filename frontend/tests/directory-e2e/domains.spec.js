@@ -95,7 +95,7 @@ async function useDomainResponses(page) {
         const send = (data, status = 200) => route.fulfill({ status, json: data });
         const actions = { create: state.canEdit, edit: state.canEdit };
         if (endpoint === '/auth/me') return send({ user, passwordChangeRequired: false });
-        if (endpoint === '/dashboards/admin') return send({ user, role: 'admin', capabilities: ['dashboard.admin.view'] });
+        if (endpoint === '/dashboards/admin') return send({ user, role: 'admin', capabilities: ['dashboard.admin.view', 'requests.monitor'] });
         if (endpoint === '/auth/csrf') return send({ csrfToken: 'domains-test-csrf' });
         if (endpoint === '/notifications') return send({ items: [], unreadCount: 0, availableTypes: [],
             configuration: { paymentReminderConfigured: false, unusedCapacityConfigured: false, missing: [] },
@@ -115,6 +115,18 @@ async function useDomainResponses(page) {
             state.reads.push(query);
             if (state.unavailable) return send({ error: { code: 'UNAVAILABLE', message: 'Domains are temporarily unavailable.' } }, 503);
             return send({ ...directory(records(), query), actions });
+        }
+        const lifecycle = /^\/subscriptions\/(\d+)\/(lifecycle|cancel)$/.exec(endpoint);
+        if (lifecycle) {
+            const item = state.domains.find(record => record.id === Number(lifecycle[1]));
+            if (lifecycle[2] === 'cancel') {
+                expect(method).toBe('POST');
+                expect(request.headers()['x-csrf-token']).toBe('domains-test-csrf');
+                state.writes.push({ method, action: 'cancel', id: item.id, body: request.postDataJSON() });
+                item.status = 'cancelled';
+            }
+            return send({ status: item.status, actions: { cancel: item.status === 'active' },
+                impact: { cancellationDate: nextRenewal, financialThroughDate: nextRenewal } });
         }
         const id = endpoint.startsWith(root + '/') ? Number(endpoint.slice(root.length + 1)) : null;
         const current = state.domains.find(item => item.id === id);
@@ -281,6 +293,25 @@ test('Add, View and Edit use a domain-only catalog and scoped mutations while Al
     await expect(all.getByRole('cell', { name: 'Website fixture', exact: true })).toBeVisible();
     await expect(all.getByRole('cell', { name: 'Software fixture', exact: true })).toBeVisible();
     await expect(all.getByRole('cell', { name: 'aa-renamed-domain.example', exact: true })).toHaveCount(0);
+});
+
+test('Admin cancels an active domain through the shared lifecycle transition', async ({ page }) => {
+    const state = await useDomainResponses(page);
+    await page.goto(domainsUrl);
+    await page.getByRole('searchbox').fill('g-d-24');
+    await page.getByRole('button', { name: 'Search', exact: true }).click();
+    await page.getByRole('button', { name: 'View g-d-24.example' }).click();
+    const dialog = page.getByRole('dialog', { name: 'g-d-24.example' });
+    await dialog.getByRole('tab', { name: 'Lifecycle' }).click();
+    await dialog.getByRole('button', { name: 'Cancel domain', exact: true }).click();
+    await dialog.getByRole('checkbox', { name: 'I reviewed the financial impact.' }).check();
+    await dialog.getByRole('textbox', { name: 'Reason' }).fill('Retire an unused registration');
+    await dialog.getByRole('button', { name: 'Confirm cancel domain' }).click();
+    await expect(dialog.getByText('Subscription status saved as Cancelled.')).toBeVisible();
+    await dialog.getByRole('button', { name: 'Close', exact: true }).click();
+    await expect(tableOf(page).getByRole('cell', { name: 'Cancelled', exact: true })).toBeVisible();
+    expect(state.writes).toEqual([{ method: 'POST', action: 'cancel', id: 123,
+        body: { confirmed: true, reason: 'Retire an unused registration', cancellationDate: nextRenewal } }]);
 });
 
 test('All Subscriptions paginates and filters the non-domain collection', async ({ page }) => {

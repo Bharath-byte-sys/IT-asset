@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const { randomBytes } = require('node:crypto');
 const { once } = require('node:events');
 const { readdirSync } = require('node:fs');
+const { mkdir, writeFile } = require('node:fs/promises');
 const path = require('node:path');
 const test = require('node:test');
 const express = require('express');
@@ -19,6 +20,7 @@ const { createAuthRepository } = require('../src/modules/auth/auth.repository.js
 const { createAuthService, hashPassword } = require('../src/modules/auth/auth.service.js');
 const { createCostAllocationService } = require('../src/modules/cost-allocation/cost-allocation.service.js');
 const { createBusinessDashboardService } = require('../src/modules/dashboard/business-dashboard.service.js');
+const { createItDashboardService } = require('../src/modules/dashboard/it-dashboard.service.js');
 const { createLicenseAllocationRepository } = require('../src/modules/licenses/license-allocation.repository.js');
 const { createLicenseAllocationRoutes } = require('../src/modules/licenses/license-allocation.routes.js');
 const { createLicenseAllocationService } = require('../src/modules/licenses/license-allocation.service.js');
@@ -44,7 +46,8 @@ const fixturePassword = 'Phase one fixture use only!';
 const origin = 'http://localhost:5173';
 const roles = {
   admin: ['settings.manage', 'requests.monitor', 'dashboard.admin.view', 'licenses.view', 'licenses.allocate', 'licenses.revoke'],
-  it_manager: ['requests.submit', 'subscriptions.view', 'subscriptions.update', 'licenses.view'],
+  it_manager: ['requests.submit', 'subscriptions.view', 'subscriptions.update', 'licenses.view',
+    'dashboard.it_manager.view', 'reports.view'],
   business_user: ['organization.finance.view'],
 };
 
@@ -182,6 +185,102 @@ async function verifyCategoryAudit(db, admin) {
   ]);
 }
 
+const officialExpenditureReports = [
+  ['monthly', 'monthly-cost-trends', 'month'],
+  ['buhs', 'buh-expenditure', 'buhId'],
+  ['divisions', 'division-expenditure', 'divisionId'],
+  ['departments', 'department-expenditure', 'departmentId'],
+  ['vendors', 'vendor-expenditure', 'vendorId'],
+  ['categories', 'category-expenditure', 'categoryId'],
+];
+
+function fixtureDashboardReader(db, admin, manager) {
+  const loadPermissions = (id, role, codes) => db('users as u').join('roles as r', 'r.id', 'u.role_id')
+    .join('role_permissions as rp', 'rp.role_id', 'r.id').join('permissions as p', 'p.id', 'rp.permission_id')
+    .where({ 'u.id': id, 'u.status': 'active', 'r.code': role }).whereIn('p.code', codes).pluck('p.code');
+  const service = createItDashboardService({ database: () => db, loadPermissions });
+  return async query => ({
+    admin: await service.getOverview({ user: admin }, 'admin', query),
+    manager: await service.getOverview({ user: manager }, 'it_manager', query),
+  });
+}
+
+function expenditureValues(rows, group) {
+  return rows.map(row => [row[group], row.currency, row.amount]).sort();
+}
+
+async function verifyOfficialReportExport(reports, definition, filters, rows) {
+  const amountColumn = definition.columns.findIndex(column => column.key === 'amount') + 1;
+  const expectedAmounts = rows.map(row => row.currency + ' ' + row.amount);
+  const excel = await reports.exportData(definition, { ...filters, format: 'xlsx' });
+  assert.deepEqual(excel.rows, rows);
+  const workbook = new ExcelJS.Workbook();
+  await workbook.xlsx.load((await exportReport(excel)).buffer);
+  const sheet = workbook.getWorksheet('Report');
+  assert.equal(sheet.actualRowCount, rows.length + 1);
+  assert.deepEqual(expectedAmounts, expectedAmounts.map((_amount, index) => sheet.getRow(index + 2).getCell(amountColumn).value));
+  const pdf = await reports.exportData(definition, { ...filters, format: 'pdf' });
+  assert.deepEqual(pdf.rows, rows);
+  const drawText = test.mock.method(PDFDocument.prototype, 'text');
+  try {
+    const { buffer } = await exportReport(pdf);
+    assert.equal(buffer.subarray(0, 5).toString(), '%PDF-');
+    const tableCells = drawText.mock.calls.filter(call => call.arguments[3]?.paragraphGap === 0)
+      .map(call => call.arguments[0]).slice(definition.columns.length);
+    assert.deepEqual(expectedAmounts, expectedAmounts.map((_amount, index) =>
+      tableCells[index * definition.columns.length + amountColumn - 1]));
+  } finally {
+    drawText.mock.restore();
+  }
+}
+
+async function verifyOfficialDashboard({ readDashboards, reports, query, reportFilters, northDepartmentId, empty, unpriced }) {
+  const filteredQuery = { ...query, departmentId: String(northDepartmentId) };
+  const populated = await readDashboards(query);
+  const filtered = await readDashboards(filteredQuery);
+  assert.deepEqual(populated.admin.charts.expenditure, populated.manager.charts.expenditure);
+  assert.deepEqual(filtered.admin.charts.expenditure, filtered.manager.charts.expenditure);
+  for (const role of ['admin', 'manager']) {
+    assert.equal(empty[role].charts.expenditure.emptyReason, 'no_approved_postings');
+    assert.equal(unpriced[role].charts.expenditure.emptyReason, 'no_financial_history');
+    assert.equal(populated[role].charts.expenditure.status, 'ready');
+    assert.equal(populated[role].charts.expenditure.emptyReason, undefined);
+  }
+
+  const selectedReports = {};
+  const scopedReports = {};
+  const breakdown = populated.admin.charts.expenditure;
+  const scopedBreakdown = filtered.admin.charts.expenditure;
+  for (const [chart, type, group] of officialExpenditureReports) {
+    const definition = getReportDefinition(type);
+    const response = await reports.report(definition, reportFilters);
+    const scoped = await reports.report(definition, { ...reportFilters, departmentId: filteredQuery.departmentId });
+    assert.deepEqual(expenditureValues(response.rows, group), expenditureValues(breakdown[chart], chart === 'monthly' ? 'month' : 'id'), type);
+    assert.deepEqual(expenditureValues(scoped.rows, group),
+      expenditureValues(scopedBreakdown[chart], chart === 'monthly' ? 'month' : 'id'), type + ' scoped');
+    await verifyOfficialReportExport(reports, definition, reportFilters, response.rows);
+    selectedReports[type] = response;
+    scopedReports[type] = scoped;
+  }
+  assert.deepEqual(selectedReports['monthly-cost-trends'].summary.byCurrency, [
+    { currency: 'INR', amount: '10.00', allocatedAmount: '10.00', pendingAmount: '0.00', unusedAmount: '0.00', unattributedAmount: '0.00' },
+    { currency: 'USD', amount: '10000.00', allocatedAmount: '1000.00', pendingAmount: '0.00', unusedAmount: '9000.00', unattributedAmount: '0.00' },
+  ]);
+  assert.deepEqual(scopedBreakdown.monthly, [{ month: '2026-12', currency: 'USD', amount: '500.00' }]);
+
+  if (process.env.PHASE1_WORKFLOW_CAPTURE_DASHBOARD === '1') {
+    const directory = path.resolve(__dirname, '../../artifacts.local');
+    await mkdir(directory, { recursive: true });
+    const catalog = await reports.catalog(officialExpenditureReports.map(([, type]) => getReportDefinition(type)));
+    const snapshot = { query, filteredQuery, unpricedQuery: { ...query, month: '11' },
+      reportCatalog: catalog, reports: selectedReports, filteredReports: scopedReports };
+    for (const role of ['admin', 'manager']) {
+      snapshot[role] = { populated: populated[role], empty: empty[role], filtered: filtered[role], unpriced: unpriced[role] };
+    }
+    await writeFile(path.join(directory, 'expenditure-workflow-dashboard.json'), JSON.stringify(snapshot, null, 2) + '\n');
+  }
+}
+
 async function verifyWorkflow(db, fixture) {
   const { admin, manager, buh, departmentHead, North, South } = fixture;
   const database = () => db;
@@ -222,7 +321,7 @@ async function verifyWorkflow(db, fixture) {
   const extraType = await setup.createType({ code: 'PHASE1-EXTRA', name: 'Fixture Additional Seat', isExclusive: false });
   await approvals.saveSettings(admin, { mode: 'always_required', approverUserIds: [admin.id], expectedRevision: null });
 
-  async function approvePurchase(name, purchasedQuantity, unitPrice, departmentId = null) {
+  async function approvePurchase(name, purchasedQuantity, unitPrice, departmentId = null, currency = 'USD') {
     const options = { userId: manager.id, nonDomainOnly: true };
     const draft = await subscriptions.createDraft({ subscriptionName: name, vendorId: vendor.id, productId: product.id,
       billingCycle: 'monthly', scopeType: departmentId ? 'department' : 'organization', scopeId: departmentId }, options);
@@ -232,7 +331,7 @@ async function verifyWorkflow(db, fixture) {
     const saved = await subscriptions.get(draft.id, options);
     const planName = `${name} plan`;
     const pending = await approvals.submitSubscription(manager, draft.id, { revision: saved.revision, planName,
-      licenseTypeId: type.id, purchasedQuantity, currency: 'USD', billingCycle: 'monthly', effectiveFrom: start,
+      licenseTypeId: type.id, purchasedQuantity, currency, billingCycle: 'monthly', effectiveFrom: start,
       renewalDate: renewalDay, unitPrice, verified: true, reason: 'Fixture only' });
     assert.equal(pending.subscriptionStatus, 'pending_approval');
     assert.equal(await db('subscription_license_pools').where('subscription_id', draft.id).first('id'), undefined);
@@ -253,7 +352,7 @@ async function verifyWorkflow(db, fixture) {
 
   const main = await approvePurchase('Fixture shared purchase', 20, '500');
   assert.equal(main.period.total_amount, '10000.00');
-  const secondary = await approvePurchase('Fixture secondary purchase', 1, '10', South.departmentId);
+  const secondary = await approvePurchase('Fixture secondary purchase', 1, '10', South.departmentId, 'INR');
   assert.equal(secondary.period.total_amount, '10.00');
   assert.deepEqual(await db('subscriptions').where('product_id', product.id).orderBy('id').pluck('id'),
     [main.subscription.id, secondary.subscription.id]);
@@ -287,6 +386,10 @@ async function verifyWorkflow(db, fixture) {
   const reportFilters = { from: start, to: '2026-12-31', vendorId: String(vendor.id) };
   assert.equal((await report('department-expenditure', reportFilters)).pagination.total, 0);
   await assert.rejects(unapprovedCosts.post(main.subscription.id, december, admin.id), { code: 'ACCOUNTING_POLICY_APPROVAL_REQUIRED' });
+  const readDashboards = fixtureDashboardReader(db, admin, manager);
+  const dashboardQuery = { calendarYear: '2026', month: '12', vendorId: String(vendor.id) };
+  const emptyDashboards = await readDashboards(dashboardQuery);
+  const unpricedDashboards = await readDashboards({ ...dashboardQuery, month: '11' });
   const approvedFixtureCosts = createCostAllocationService({ database,
     approvedPolicy: async () => ({ ...preview.assumptions, closingMethod: 'completed_month', approvalReference: 'Isolated fixture' }),
   });
@@ -350,6 +453,16 @@ async function verifyWorkflow(db, fixture) {
     drawText.mock.restore();
   }
 
+  await unapprovedCosts.addRule(secondary.subscription.id, { method: 'dedicated', effectiveFrom: start, targets: [] }, admin.id);
+  const secondPreview = await unapprovedCosts.preview(secondary.subscription.id, { ...december, recognitionMethod: 'calendar_days' });
+  assert.deepEqual(secondPreview.issues, []);
+  assert.deepEqual(secondPreview.totals, [{ currency: 'INR', recognizedAmount: '10.00', allocatedAmount: '10.00',
+    unusedAmount: '0.00', pendingAmount: '0.00', unattributedAmount: '0.00', reconciled: true }]);
+  assert.equal((await approvedFixtureCosts.post(secondary.subscription.id, december, admin.id)).status, 'posted');
+  await verifyOfficialDashboard({ readDashboards, reports, query: dashboardQuery, reportFilters,
+    northDepartmentId: North.departmentId, empty: emptyDashboards, unpriced: unpricedDashboards });
+  const postedDepartmentRows = (await report('department-expenditure', reportFilters)).rows;
+
   await runNotificationJobs(db, { asOf: '2027-01-12', jobs: [jobKeys.renewal], force: true });
   assert.ok(await db('notification_logs').where({ notification_type: 'renewal_due', source_record_id: main.term.id }).first('id'));
   await setClock(db, renewalDay);
@@ -372,7 +485,7 @@ async function verifyWorkflow(db, fixture) {
     { quantity: 25, total_amount: '13750.00', lastDay: '2027-01-26' },
     { quantity: 30, total_amount: '18000.00', lastDay: null },
   ]);
-  assert.deepEqual((await report('department-expenditure', reportFilters)).rows, departmentRows);
+  assert.deepEqual((await report('department-expenditure', reportFilters)).rows, postedDepartmentRows);
 
   const secondAssignment = await allocations.allocate({ poolId: secondary.pool.id, employeeId: workers.Replacement,
     effectiveDate: renewalDay, reason: 'Fixture second assignment before exit' }, manager.id);

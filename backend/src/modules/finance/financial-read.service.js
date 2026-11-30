@@ -1,12 +1,14 @@
 'use strict';
 
 const { getDatabase } = require('../../config/database.js');
+const { dashboardFinanceFixtureEnabled, fixtureFinancialReason, fixtureNotice } = require('../../config/dashboard-finance-fixture.js');
+const { verifiedDashboardFixturePeriods } = require('./dashboard-fixture-finance.js');
 const { AuthError } = require('../auth/auth.service.js');
 const { readId: readPoolId } = require('../licenses/license-allocation.validation.js');
 const { occupiedLicenseSeats } = require('../licenses/license-operational-metrics.js');
 const { readSubscriptionId } = require('../subscriptions/subscription-draft.validation.js');
 const {
-  calculatePeriodMetrics, calculateRecognitionPreview, convertMoney, sumMoney,
+  calculatePeriodMetrics, calculateRecognitionPreview, calculateRecordedRecurringCosts, convertMoney, sumMoney,
 } = require('./cost-calculation.service.js');
 
 const demoReferencePrefix = 'DEMO-LICENSE-';
@@ -31,8 +33,8 @@ function demoCondition(db, { indexBySubscription = false } = {}) {
     "(COALESCE(CAST(s.subscription_reference_id AS BINARY) LIKE ?, FALSE) OR EXISTS (" +
     "SELECT 1 FROM subscription_terms AS dt " + history + " " +
     "ON df.subscription_term_id = dt.id WHERE dt.subscription_id = s.id " +
-    "AND CAST(df.change_reason AS BINARY) LIKE ?))",
-    [demoReferencePrefix + '%', demoReasonPrefix + '%'],
+    "AND (CAST(df.change_reason AS BINARY) LIKE ? OR CAST(df.change_reason AS BINARY) LIKE ?)))",
+    [demoReferencePrefix + '%', demoReasonPrefix + '%', fixtureFinancialReason + '%'],
   );
 }
 
@@ -204,84 +206,72 @@ function createFinancialReadService(database = getDatabase) {
   };
 }
 
-function groupAmounts(lines, key) {
-  const currencies = new Map();
-  for (const row of lines) {
-    if (row[key] == null) continue;
-    if (!currencies.has(row.currency)) currencies.set(row.currency, []);
-    currencies.get(row.currency).push(row[key]);
-  }
-  return [...currencies.keys()].sort().map(currency => ({ currency, amount: sumMoney(currencies.get(currency)) }));
-}
-
-async function readDashboardPortfolioFinancials(db, { asOf, subscriptionIds, invoicePeriod, licenseItems = [] }) {
-  const restrictPortfolio = query => {
-    if (subscriptionIds) query.whereIn('s.id', subscriptionIds);
-  };
-  const active = await subscriptionScope(db).where('s.status', 'active').modify(restrictPortfolio)
-    .select('s.id', 's.pricing_model as pricingModel', db.raw('?? AS isDemo', [demoCondition(db)]));
-  const genuine = active.filter(row => !Number(row.isDemo));
-  const periods = await periodRows(db, genuine.map(row => row.id)).whereRaw(currentTermCondition);
-  const bySubscription = new Map(genuine.map(row => [Number(row.id), []]));
+async function readDashboardRecurringCosts(db, { asOf, subscriptionIds, fixtureFinance = false }) {
+  const active = await subscriptionScope(db).where('s.status', 'active')
+    .modify(query => { if (subscriptionIds) query.whereIn('s.id', subscriptionIds); })
+    .select('s.id', db.raw('?? AS isDemo', [demoCondition(db)]));
+  const fixturePeriods = fixtureFinance ? await verifiedDashboardFixturePeriods(db)
+    .select('fp.id', 'fs.id as subscriptionId') : [];
+  const fixtureIds = new Set(fixturePeriods.map(row => Number(row.id)));
+  const fixtureSubscriptions = new Set(fixturePeriods.map(row => Number(row.subscriptionId)));
+  const candidates = active.filter(row => !Number(row.isDemo) || fixtureSubscriptions.has(Number(row.id)));
+  const periods = await periodRows(db, candidates.map(row => row.id)).whereRaw(currentTermCondition);
+  const bySubscription = new Map(candidates.map(row => [Number(row.id), []]));
   for (const period of periods) bySubscription.get(Number(period.subscriptionId)).push(period);
-  const usage = new Map(licenseItems.map(item => [item.subscriptionId, item]));
 
-  const lines = [];
+  const byCurrency = new Map();
+  let excludedDemoCount = active.length - candidates.length;
+  let includedFixtureCount = 0;
   let missingPeriodCount = 0;
-  for (const contract of genuine) {
-    const id = Number(contract.id);
-    const period = currentPeriod(bySubscription.get(id), asOf);
-    if (!period || (period.billingCycle !== 'one_time' && period.monthlyEquivalent == null)) missingPeriodCount += 1;
-    if (!period) continue;
-    const seats = usage.get(id);
-    // Match the financial quote to the entire set of eligible pools for this contract.
-    const compatible = seats != null && period.quantity != null && seats.purchased === Number(period.quantity);
-    lines.push({
-      currency: period.currency.trim().toUpperCase(),
-      ...calculatePeriodMetrics({
-        ...period, pricingModel: period.pricingModel ?? contract.pricingModel,
-        purchasedQuantity: period.quantity, allocatedQuantity: compatible ? seats.assigned : null,
-        availableQuantity: compatible ? seats.available : null,
-      }),
-    });
-  }
-
-  const invoices = subscriptionScope(db).innerJoin('subscription_invoices as i', 'i.subscription_id', 's.id')
-    .modify(restrictPortfolio).whereRaw('NOT ??', [demoCondition(db)])
-    .whereBetween('i.invoice_date', [invoicePeriod.from, invoicePeriod.to]).where('i.invoice_date', '<=', asOf);
-  const recurring = ['monthlyEquivalentCost', 'annualizedRecurringCost', 'contractualRecurringCost'];
-  const metrics = new Map();
-  for (const key of recurring) {
-    for (const { currency, amount } of groupAmounts(lines, key)) {
-      const record = metrics.get(currency) ?? { currency, monthlyEquivalentCost: null, annualizedRecurringCost: null,
-        contractualRecurringCost: null };
-      record[key] = amount;
-      metrics.set(currency, record);
+  let oneTimeCount = 0;
+  for (const contract of candidates) {
+    const period = currentPeriod(bySubscription.get(Number(contract.id)), asOf);
+    if (Number(contract.isDemo)) {
+      if (!fixtureIds.has(Number(period?.id))) {
+        excludedDemoCount += 1;
+        continue;
+      }
+      includedFixtureCount += 1;
     }
+    if (period?.billingCycle === 'one_time') {
+      oneTimeCount += 1;
+      continue;
+    }
+    const currency = period?.currency.trim().toUpperCase() ?? '';
+    const recurring = period && calculateRecordedRecurringCosts(period);
+    if (!recurring || !/^[A-Z]{3}$/u.test(currency)) {
+      missingPeriodCount += 1;
+      continue;
+    }
+    const { monthlyEquivalentCost, annualizedRecurringCost } = recurring;
+    const amounts = byCurrency.get(currency) ?? { monthly: [], annual: [] };
+    amounts.monthly.push(monthlyEquivalentCost);
+    amounts.annual.push(annualizedRecurringCost);
+    byCurrency.set(currency, amounts);
   }
-  return {
-    asOf, recurringByCurrency: [...metrics.keys()].sort().map(currency => metrics.get(currency)),
-    invoiceByCurrency: await invoiceTotals(invoices, db), invoicePeriod,
-    oneTimeByCurrency: groupAmounts(lines, 'oneTimeAmount'),
-    unusedLicenseByCurrency: groupAmounts(lines, 'unusedLicenseCost'),
-    missingPeriodCount, excludedDemoCount: active.length - genuine.length,
-  };
+  const recurringByCurrency = [...byCurrency.keys()].sort().map(currency => {
+    const { monthly, annual } = byCurrency.get(currency);
+    return { currency, monthlyEquivalentCost: sumMoney(monthly), annualizedRecurringCost: sumMoney(annual) };
+  });
+  return { recurringByCurrency, missingPeriodCount, oneTimeCount, eligibleActiveCount: active.length - excludedDemoCount,
+    excludedDemoCount, ...(fixtureFinance && { includedFixtureCount }) };
 }
 
 async function readDashboardFinancialSummary(database) {
   return database.transaction(async db => {
     const asOf = await readAsOf(db);
-    const { recurringByCurrency, invoiceByCurrency, missingPeriodCount, excludedDemoCount } =
-      await readDashboardPortfolioFinancials(db, { asOf, invoicePeriod: { from: asOf.slice(0, 7) + '-01', to: asOf } });
-    return {
-      asOf, invoiceByCurrency, missingPeriodCount, excludedDemoCount,
-      recurringByCurrency: recurringByCurrency.filter(row => row.monthlyEquivalentCost != null)
-        .map(({ contractualRecurringCost: _contractCost, ...row }) => row),
-    };
+    const fixtureFinance = await dashboardFinanceFixtureEnabled(db);
+    const invoices = subscriptionScope(db).innerJoin('subscription_invoices as i', 'i.subscription_id', 's.id')
+      .whereRaw('NOT ??', [demoCondition(db)]).whereBetween('i.invoice_date', [asOf.slice(0, 7) + '-01', asOf]);
+    const [{ recurringByCurrency, missingPeriodCount, excludedDemoCount }, invoiceByCurrency] = await Promise.all([
+      readDashboardRecurringCosts(db, { asOf, fixtureFinance }), invoiceTotals(invoices, db),
+    ]);
+    return { asOf, invoiceByCurrency, recurringByCurrency, missingPeriodCount, excludedDemoCount,
+      ...(fixtureFinance && { environmentNotice: fixtureNotice }) };
   }, { readOnly: true });
 }
 
 module.exports = {
   createFinancialReadService, dateColumn, demoCondition, periodRows, readDashboardFinancialSummary,
-  readDashboardPortfolioFinancials, subscriptionScope,
+  readDashboardRecurringCosts, subscriptionScope,
 };

@@ -1,6 +1,7 @@
 'use strict';
 
 const { getDatabase } = require('../../config/database.js');
+const { fixturePresets: manifest } = require('../../config/dashboard-finance-fixture.js');
 const { AuthError } = require('../auth/auth.service.js');
 const {
   calculatePeriodMetrics, calculatePurchaseAmounts, decimalText, readMoney, roundDivide, sumMoney,
@@ -17,17 +18,6 @@ const methods = Object.freeze(['dedicated', 'seat_based', 'equal', 'license_base
 const notice = 'DEMO \u2014 Not Actual Company Expenditure';
 const currency = 'INR';
 const defaultRule = Object.freeze({ method: 'seat_based', targets: Object.freeze([]) });
-const manifest = [
-  [48, 3, 15, 'Microsoft 365', '12000.00'],
-  [41, 11, 2, 'Slack', '6000.00'],
-  [49, 8, 16, 'Cursor', '12000.00'],
-  [40, 4, 7, 'Claude Code', '10000.00'],
-  [44, 17, 11, 'DocuSign', '7500.00'],
-  [46, 19, 13, 'Keka', '5000.00'],
-].map(([id, vendorId, productId, productName, defaultMonthlyCost]) => ({
-  id, vendorId, productId, productName, defaultMonthlyCost,
-}));
-
 function invalid(message) {
   return new AuthError(400, 'INVALID_COST_ALLOCATION_DEMO', message);
 }

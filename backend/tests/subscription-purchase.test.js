@@ -53,11 +53,16 @@ function fixture(t, options = {}) {
     }
     if (sql.includes('from `products`')) {
       assert.deepEqual(bindings, [subscription.productId, subscription.vendorId, 'active', 'active', 1]);
-      return options.inactiveCatalog ? undefined : { name: 'Engineering Software' };
+      return options.inactiveCatalog ? undefined : { name: options.category ?? 'Engineering Software' };
     }
     if (sql.includes('from `subscription_terms`')) {
       assert.match(sql, /for update$/u);
       return term;
+    }
+    if (sql.includes('from `app_settings`')) {
+      assert.match(sql, /for update$/u);
+      assert.deepEqual(bindings, ['purchase_approval', 1]);
+      return options.policy && { setting_value: { basis: 'contract_total', ...options.policy }, revision: 1 };
     }
     if (sql.includes('from `subscription_financial_history`')) return options.postedFinance;
     if (sql.includes('from `subscription_cost_allocation_rules`')) return options.costRules;
@@ -123,6 +128,41 @@ test('opening purchase posts derived financial amounts and a matching pool befor
   assert.ok(auditEntries[0].bindings.includes('Verified contract'));
   await assert.rejects(service.activate('4', body, '7'), { code: 'LICENSE_PURCHASE_CONFLICT' });
   assert.equal(state.writes.length, 5);
+});
+
+test('a configured approval rule blocks Admin opening purchase before any record is written', async t => {
+  for (const policy of [
+    { mode: 'always_required' },
+    { mode: 'threshold', thresholdAmount: '35.41', currency: 'INR' },
+    { mode: 'threshold', thresholdAmount: '99.00', currency: 'EUR' },
+  ]) {
+    const { body, service, state, auditEntries } = fixture(t, { policy });
+    const code = policy.currency === 'EUR' ? 'APPROVAL_CURRENCY_MISMATCH' : 'PURCHASE_APPROVAL_REQUIRED';
+    await assert.rejects(service.activate(4, body, 7), { status: 409, code });
+    assert.deepEqual(state.writes, []);
+    assert.deepEqual(auditEntries, []);
+  }
+  const { body, service } = fixture(t, { policy: { mode: 'threshold', thresholdAmount: '35.42', currency: 'INR' } });
+  assert.equal((await service.activate(4, body, 7)).status, 'active');
+});
+
+test('only Domain Registration can post a fixed-price opening without a license pool', async t => {
+  const domain = fixture(t, { category: 'Domain Registration' });
+  const fixed = { ...domain.body, purchasedQuantity: 0, licenseTypeId: null, pricingModel: 'fixed',
+    unitPrice: undefined, fixedPrice: '120.00', discountAmount: '0', taxPercentage: '0' };
+  await assert.rejects(domain.service.activate(4, domain.body, 7), { status: 409, code: 'LICENSE_PURCHASE_CONFLICT' });
+  assert.deepEqual(domain.state.writes, []);
+  const result = await domain.service.activate(4, fixed, 7);
+  assert.equal(result.status, 'active');
+  assert.equal(result.poolId, null);
+  assert.equal(result.purchasedQuantity, 0);
+  assert.deepEqual(domain.state.writes.map(([action]) => action),
+    ['createTerm', 'postFinancialPeriod', 'updateStatus', 'updateStatus']);
+  assert.ok(domain.state.writes[1][1].includes('40.00'));
+
+  const regular = fixture(t);
+  await assert.rejects(regular.service.activate(4, fixed, 7), { status: 409, code: 'LICENSE_PURCHASE_CONFLICT' });
+  assert.deepEqual(regular.state.writes, []);
 });
 
 test('fixed purchase stores its recorded duration and exchange quote and skips default seat attribution', async t => {

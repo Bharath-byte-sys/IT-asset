@@ -405,6 +405,7 @@ export function ReportsPage() {
     const datesValid = !from || !to || from <= to;
     const initialFilters = { ...emptyFilters, ...scope, ...(datesValid && { from, to }) };
     return <div className="admin-tools">
+        {current?.data?.environmentNotice && <p className="admin-tools__inline-notice" role="note">{current.data.environmentNotice}</p>}
         {initialReport ? <ReportsWorkspace key={params.toString()} catalog={current.data} handleSessionError={handleSessionError}
             initialReport={initialReport} initialFilters={initialFilters}/>
             : <section className="admin-tools__panel" aria-labelledby={heading}>

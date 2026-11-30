@@ -15,6 +15,7 @@ const permissionModules = {
   'dashboard.business_user.view': ['Dashboard'],
   'organization.finance.view': ['Dashboard'],
   'employees.view': ['Organization Master', 'Employees'],
+  'org.manage': ['Organization Master', 'Employees'],
   'licenses.view': ['License Management', 'Reports and Exports'],
   'licenses.allocate': ['License Management'],
   'licenses.revoke': ['License Management'],
@@ -33,9 +34,7 @@ const permissionModules = {
 };
 const supportedGrants = Object.fromEntries(ROLES.map(code => [code, new Set(getDashboardPolicy(code).allowedPermissions)]));
 supportedGrants.business_user.add('organization.finance.view');
-// The existing scoped BUH policy owns this grant if it is present in the catalog.
-supportedGrants.business_user.add('requests.decide');
-const protectedAdminPermissions = new Set(['dashboard.admin.view', 'users.manage', 'roles.manage', 'settings.manage']);
+const protectedAdminPermissions = new Set(['dashboard.admin.view', 'users.manage', 'roles.manage', 'settings.manage', 'employees.view']);
 const scopeTargets = { buh: 'buh_id', division: 'division_id', department: 'department_id' };
 
 function badInput(message) {
@@ -234,7 +233,7 @@ function createAccessGrantsService({ database = getDatabase } = {}) {
         if (catalog.length !== changed.length) throw badInput('Select existing permissions.');
         const added = catalog.filter(({ id: key }) => permissionIds.includes(key));
         const removed = catalog.filter(({ id: key }) => !permissionIds.includes(key));
-        if (catalog.some(({ code }) => !supportedGrants[role.code].has(code))) {
+        if (added.some(({ code }) => !supportedGrants[role.code].has(code))) {
           throw new AuthError(409, 'PERMISSION_ROLE_RESTRICTED', 'One or more permissions cannot be changed for this role.');
         }
         if (role.code === 'admin' && removed.some(({ code }) => protectedAdminPermissions.has(code))) {

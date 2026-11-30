@@ -53,7 +53,7 @@ export const organizationPages = {
     departments: {
         heading: 'Department directory',
         description: 'Review departments and their parent divisions.',
-        columns: ['Department Name', 'Division', 'Parent BUH', 'Actions'],
+        columns: ['Department Name', 'Division', 'Parent BUH', 'Status', 'Actions'],
         empty: 'No departments found.',
         primaryAction: 'Add Department',
     },

@@ -8,11 +8,33 @@ export async function getDashboard(role, signal) {
     return (await apiClient.get('/dashboards/' + dashboardSlugs[role], { signal, params: { view: 'access' } })).data;
 }
 
+const expenditureSeries = ['monthly', 'buhs', 'divisions', 'departments', 'vendors', 'categories'];
+const isCurrency = value => typeof value === 'string' && /^[A-Z]{3}$/u.test(value);
+const isMoney = value => typeof value === 'string' && /^-?\d+(?:\.\d{1,2})?$/u.test(value);
+
+function validExpenditureSeries(rows, series) {
+    return Array.isArray(rows) && rows.every(row => {
+        if (!isCurrency(row?.currency) || !isMoney(row.amount)) return false;
+        if (series === 'monthly') return typeof row.month === 'string' && /^\d{4}-(?:0[1-9]|1[0-2])$/u.test(row.month);
+        if (row.id != null) return row.name == null || typeof row.name === 'string';
+        return ['buhs', 'divisions'].includes(series) && typeof row.name === 'string' && Boolean(row.name.trim());
+    });
+}
+
+function validExpenditure(expenditure) {
+    return ['ready', 'empty', 'forbidden'].includes(expenditure?.status)
+        && expenditureSeries.every(key => validExpenditureSeries(expenditure[key], key));
+}
+
 export async function getStaffDashboardOverview(role, search, signal) {
     const path = '/dashboards/' + dashboardSlugs[role] + '/overview';
     const { data } = await apiClient.get(search ? path + '?' + search : path, { signal });
     if (!data?.asOf || !data.filterOptions || !data.filters || !data.operational || !data.financial || !data.charts) {
         throw new Error('The API returned an invalid staff dashboard.');
+    }
+    const expenditure = data.charts.expenditure;
+    if (!validExpenditure(expenditure)) {
+        throw new Error('The API returned invalid approved expenditure data.');
     }
     return data;
 }

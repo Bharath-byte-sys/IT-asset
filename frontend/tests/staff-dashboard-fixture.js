@@ -1,3 +1,11 @@
+export const staffDashboardGrants = {
+    admin: ['dashboard.admin.view', 'users.manage', 'roles.manage', 'settings.manage', 'employees.view',
+        'requests.monitor', 'licenses.view', 'licenses.allocate', 'licenses.revoke'],
+    it_manager: ['dashboard.it_manager.view', 'subscriptions.view', 'subscriptions.create', 'subscriptions.update',
+        'requests.submit', 'licenses.view', 'licenses.allocate', 'licenses.revoke', 'reports.view'],
+    business_user: ['dashboard.business_user.view'],
+};
+
 const liveLicense = {
     status: 'ready', activePools: 2, purchased: 14, assigned: 9, pending: 2, occupied: 11, available: 3,
     utilization: 64.29, unallocatedPercentage: 21.43,

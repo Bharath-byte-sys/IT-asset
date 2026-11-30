@@ -123,6 +123,8 @@ test('each dashboard requires a full session, its own role, and its own permissi
         return fetch(base + dashboardPath + path, { method, headers });
     }
     const businessPath = dashboards[2].path;
+    assert.equal((await request('/admin/overview/demo-preview', accounts[0].token)).status, 404);
+    assert.equal((await request('/it-manager/overview/demo-preview', accounts[1].token)).status, 404);
     const preflight = await request(businessPath, undefined, origin, 'OPTIONS');
     assert.equal(preflight.status, 204);
     assert.equal(preflight.headers.get('Access-Control-Allow-Origin'), origin);

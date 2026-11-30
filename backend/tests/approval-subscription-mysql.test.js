@@ -148,6 +148,51 @@ test('isolated MySQL protects staged purchases and posts one exact opening perio
     const exempted = await db.transaction(applyExemption, txOptions);
     assert.equal(exempted.status, 'active');
     assert.equal((await db('subscription_financial_history').where('id', exempted.financialPeriodId).first('changed_by')).changed_by, manager);
+
+    const [domainCategory] = await db('product_categories').insert({ category_name: 'Domain Registration' });
+    const [domainProduct] = await db('products').insert({ vendor_id: vendorId, category_id: domainCategory, product_name: 'Domain registration' });
+    const domainOptions = { userId: manager, domainOnly: true };
+    const domainDraft = await subscriptions.createDraft({
+      subscriptionName: 'approval-fixture.example.test', vendorId, productId: domainProduct, billingCycle: 'quarterly',
+      scopeType: 'department', scopeId: departmentId,
+    }, domainOptions);
+    const domainPurchase = {
+      revision: domainDraft.revision, planName: 'Quarterly registration', licenseTypeId: null, purchasedQuantity: 0,
+      currency: 'USD', billingCycle: 'quarterly', effectiveFrom: dates.today, renewalDate: dates.renewalDate,
+      pricingModel: 'fixed', fixedPrice: '120.00', verified: true, reason: 'Verified domain contract evidence',
+    };
+    const domainRequest = await db.transaction(async tx => {
+      const prepared = await prepareSubscriptionSubmission(tx, domainDraft.id, domainPurchase, manager);
+      const request = { ...prepared, id: 18, subscriptionId: domainDraft.id, renewalId: null, requesterId: manager, status: 'pending' };
+      await markSubscriptionPending(tx, request);
+      return request;
+    }, txOptions);
+    assert.equal(domainRequest.snapshot.licenseTypeId, null);
+    assert.equal(domainRequest.snapshot.licenseTypeName, null);
+    assert.equal(domainRequest.snapshot.purchasedQuantity, 0);
+    assert.equal(domainRequest.snapshot.monthlyEquivalent, '40.00');
+    assert.equal(await db('subscription_license_pools').where('subscription_id', domainDraft.id).first('id'), undefined);
+    assert.equal(await db('subscription_financial_history').join('subscription_terms', 'subscription_terms.id',
+      'subscription_financial_history.subscription_term_id').where('subscription_terms.subscription_id', domainDraft.id)
+      .first('subscription_financial_history.id'), undefined);
+    const domainActivated = await db.transaction(tx => activateSubmittedSubscription(tx, domainRequest, approver), txOptions);
+    assert.equal(domainActivated.status, 'active');
+    assert.equal(domainActivated.poolId, null);
+    assert.equal(await db('subscription_license_pools').where('subscription_id', domainDraft.id).first('id'), undefined);
+    const domainFinancial = await db('subscription_financial_history').where('id', domainActivated.financialPeriodId)
+      .first('quantity', 'pricing_model', 'total_amount', 'monthly_equivalent');
+    assert.deepEqual(domainFinancial, { quantity: 0, pricing_model: 'fixed', total_amount: '120.00', monthly_equivalent: '40.00' });
+    const domainActive = await subscriptions.get(domainDraft.id, domainOptions);
+    assert.equal(domainActive.planName, 'Quarterly registration');
+    const updated = await subscriptions.updateMetadata(domainDraft.id, {
+      revision: domainActive.revision, description: 'Verified contact details',
+    }, domainOptions);
+    assert.equal(updated.description, 'Verified contact details');
+    assert.throws(() => subscriptions.updateMetadata(domainDraft.id, {
+      revision: updated.revision, unitPrice: '0.00',
+    }, domainOptions), { status: 400 });
+    assert.deepEqual(await db('subscription_financial_history').where('id', domainActivated.financialPeriodId)
+      .first('quantity', 'pricing_model', 'total_amount', 'monthly_equivalent'), domainFinancial);
   } finally {
     await db.destroy();
     if (created) await admin.raw('DROP DATABASE ??', [schema]);

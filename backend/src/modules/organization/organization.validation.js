@@ -58,17 +58,23 @@ function readDivisionCreate(body) {
 }
 
 function readDivisionBuh(body) {
-  expectFields(body, ['buhId', 'expectedImpact']);
-  const buhId = readId(body.buhId, 'BUH', true);
-  if (!Object.hasOwn(body, 'expectedImpact')) return { buhId };
+  expectFields(body, ['buhId', 'expectedImpact', 'divisionName']);
+  if (!Object.hasOwn(body, 'divisionName') && !Object.hasOwn(body, 'buhId')) {
+    throw invalid('Provide a division name or BUH assignment.');
+  }
+  const update = {
+    ...(Object.hasOwn(body, 'divisionName') && { divisionName: readText(body.divisionName, 'Division name', 150) }),
+    ...(Object.hasOwn(body, 'buhId') && { buhId: readId(body.buhId, 'BUH', true) }),
+  };
+  if (!Object.hasOwn(body, 'expectedImpact')) return update;
   const { expectedImpact } = body;
   expectFields(expectedImpact, ['departmentCount', 'employeeCount']);
   const { departmentCount, employeeCount } = expectedImpact;
-  if (buhId === null || ![departmentCount, employeeCount].every(count =>
+  if (!update.buhId || ![departmentCount, employeeCount].every(count =>
     Number.isInteger(count) && count >= 0 && count <= MAX_ID)) {
     throw invalid('A confirmed assignment requires valid department and employee counts.');
   }
-  return { buhId, expectedImpact: { departmentCount, employeeCount } };
+  return { ...update, expectedImpact: { departmentCount, employeeCount } };
 }
 
 function readDepartment(body, existing = false) {
@@ -77,6 +83,14 @@ function readDepartment(body, existing = false) {
     divisionId: readId(body.divisionId, 'Division', existing),
     departmentName: readText(body.departmentName, 'Department name', 150),
   };
+}
+
+function readDepartmentStatusChange(body) {
+  expectFields(body, ['status', 'reason']);
+  const status = readCostCenterStatus(body.status);
+  const reason = status === 'inactive' || Object.hasOwn(body, 'reason')
+    ? readText(body.reason, 'Status change reason', 255) : null;
+  return { status, reason };
 }
 
 function readEmployeeDepartment(body) {
@@ -252,7 +266,7 @@ function readEmployeeActivation(body) {
 
 module.exports = {
   invalid, readId, readBuh, readDivisionCreate, readDivisionBuh, readDepartment, readEmployeeDepartment, readEmployeeTransfer, readFilters,
-  readCostCenter, readCostCenterFilters, readCostCenterStatusChange,
+  readCostCenter, readCostCenterFilters, readCostCenterStatusChange, readDepartmentStatusChange,
   readEmployeeDirectoryFilters, readEmployeeManagerFilters, readEmployeeCreate, readEmployeeEdit,
   readEmployeeDeactivation, readEmployeeActivation,
 };

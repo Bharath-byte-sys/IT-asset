@@ -6,25 +6,9 @@ const { authenticate } = require('../../middleware/authenticate.js');
 const { authorize } = require('../../middleware/authorize.js');
 const { authOrigin, cookieSettings, requireCsrf } = require('../auth/auth.http.js');
 const { AuthError } = require('../auth/auth.service.js');
+const { developmentDemoAvailable } = require('./cost-allocation-demo-access.js');
 const { createCostAllocationDemoService } = require('./cost-allocation-demo.service.js');
 const { createCostAllocationService } = require('./cost-allocation.service.js');
-
-const loopback = new Set(['localhost', '127.0.0.1', '::1']);
-const mainOrigins = new Set(['http://localhost:5173', 'http://127.0.0.1:5173']);
-
-function developmentDemoAvailable(request, environment, origin) {
-  if (environment.NODE_ENV !== 'development' || environment.DB_NAME !== 'it_asset_management'
-      || !loopback.has(environment.DB_HOST) || !mainOrigins.has(origin)
-      || (environment.FRONTEND_ORIGIN ?? 'http://localhost:5173') !== origin
-      || request.app.enabled('trust proxy')) return false;
-  const { localAddress, localPort, remoteAddress } = request.socket;
-  if (!['127.0.0.1', '::1'].includes(localAddress) || remoteAddress !== localAddress) return false;
-  const localHost = localAddress === '::1' ? '[::1]' : localAddress;
-  const host = request.get('Host');
-  if (![new URL(origin).host, 'localhost:' + localPort, localHost + ':' + localPort].includes(host)) return false;
-  return !Object.keys(request.headers).some(name =>
-    /^(?:forwarded$|via$|x-forwarded(?:-|$)|x-real-ip$|x-original(?:-|$)|x-proxy(?:-|$)|cf-connecting-ip$|true-client-ip$|x-client-ip$|proxy-connection$)/u.test(name));
-}
 
 function requireDemoBody(body) {
   if (body == null || typeof body !== 'object' || Array.isArray(body)) {
@@ -90,10 +74,10 @@ function createCostAllocationRoutes(auth, loadPermissions, service = createCostA
     response.json(await service.ledger(request.params.id, request.query));
   });
   router.route('/subscriptions/:id/ledger/post').options(writeOrigin).post(writeOrigin, ...write, async (request, response) => {
-    response.status(201).json(await service.post(request.params.id, request.body, user(response).id));
+    response.status(201).json(await service.post(request.params.id, request.body, user(response).id, { ipAddress: request.ip }));
   });
   router.route('/subscriptions/:id/ledger/close').options(writeOrigin).post(writeOrigin, ...write, async (request, response) => {
-    response.json(await service.close(request.params.id, request.body, user(response).id));
+    response.json(await service.close(request.params.id, request.body, user(response).id, { ipAddress: request.ip }));
   });
   return router;
 }

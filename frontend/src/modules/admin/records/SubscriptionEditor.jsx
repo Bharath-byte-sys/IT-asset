@@ -168,7 +168,7 @@ function DraftFields({ item, domain, saving, setSaving, onClose, onSaved, handle
     const [error, setError] = useState('');
     const pending = useRef(false);
     const { vendorId, productId, scopeType, buhId, divisionId, departmentId, costCenterId } = fields;
-    const metadataOnly = !domain && item?.status === 'active';
+    const metadataOnly = item?.status === 'active';
     const depth = metadataOnly ? 0 : scopeDepth[scopeType] ?? 0;
     const scopeId = [null, buhId, divisionId, departmentId][depth];
     // Preserve an existing leaf without a parent so old drafts still open and save.
@@ -187,7 +187,9 @@ function DraftFields({ item, domain, saving, setSaving, onClose, onSaved, handle
     const eligibleDivisions = (divisions.items ?? []).filter(division => idText(division.buh?.id) === buhId
         && (buhId || idText(division.id) === divisionId));
     const eligibleDepartments = (departments.items ?? []).filter(department => idText(department.buh?.id) === buhId
-        && idText(department.division?.id) === divisionId && (buhId || idText(department.id) === departmentId));
+        && idText(department.division?.id) === divisionId && (buhId || idText(department.id) === departmentId)
+        && (department.status == null || isActive(department)
+            || (item?.scopeType === 'department' && idText(department.id) === idText(item.departmentId ?? item.scopeId))));
     const buhValid = savedUnownedScope || hasId(eligibleBuhs, buhId);
     const divisionValid = savedOrphanDepartment || hasId(eligibleDivisions, divisionId);
     const canChooseCostCenter = !domain && depth === 3 && hasId(eligibleDepartments, departmentId);
@@ -245,7 +247,7 @@ function DraftFields({ item, domain, saving, setSaving, onClose, onSaved, handle
             setError('Enter a three-letter currency and monthly amount. An optional equivalent needs a different currency and amount.');
             return;
         }
-        const commercial = domain ? {} : commercialPayload(fields, item, !metadataOnly);
+        const commercial = !domain || metadataOnly ? commercialPayload(fields, item, !metadataOnly) : {};
         if (metadataOnly && !Object.keys(commercial).length) {
             onClose();
             return;
@@ -276,7 +278,7 @@ function DraftFields({ item, domain, saving, setSaving, onClose, onSaved, handle
 
     return <form className="subscription-form" onSubmit={submit}>
         <fieldset className="subscription-form-fields" disabled={saving}>
-            {!domain && <p>Status: {statusLabel(item?.status ?? 'draft')}</p>}
+            {(!domain || metadataOnly) && <p>Status: {statusLabel(item?.status ?? 'draft')}</p>}
             {!metadataOnly && <>
             <label>{domain ? 'Domain name' : 'Subscription name'}
                 <input autoFocus required maxLength={255} value={fields.subscriptionName}
@@ -292,14 +294,14 @@ function DraftFields({ item, domain, saving, setSaving, onClose, onSaved, handle
                     optionLabel={option => option.productName} handleSessionError={handleSessionError}/>
             </div>
             </>}
-            {!domain && <fieldset className="subscription-cost-fields">
+            {(!domain || metadataOnly) && <fieldset className="subscription-cost-fields">
                 <legend>General information</legend>
                 {field('description')}
                 <div className="subscription-form-row">
                     {field('subscriptionReferenceId')}{field('externalVendorAccountId')}
                 </div>
                 <div className="subscription-form-row">
-                    {contactFields.map(([key, label, kind]) => <CatalogSelect key={key} api={api} kind={kind}
+                    {contactFields.map(([key, label, kind]) => <CatalogSelect key={key} api={subscriptionApi} kind={kind}
                         label={label} selected={fields[key + 'Choice']} onChange={option => selectChoice(key, option)}
                         optionLabel={option => option.fullName} placeholder="Unassigned" handleSessionError={handleSessionError}/>)}
                 </div>
@@ -393,7 +395,7 @@ function DraftFields({ item, domain, saving, setSaving, onClose, onSaved, handle
                 </div>
             </fieldset>
             </>}
-            {!domain && <fieldset className="subscription-cost-fields">
+            {(!domain || metadataOnly) && <fieldset className="subscription-cost-fields">
                 <legend>Additional information</legend>
                 {field('vendorPortalUrl')}{field('internalNotes')}
                 {item?.createdAt && <p>Created {item.createdAt}{item.createdByName ? ' by ' + item.createdByName : ''}</p>}
@@ -418,8 +420,8 @@ export function SubscriptionEditor({
     const load = domain ? getDomainDraft : getDraft;
     const detail = useChoices(record ? load : null, record?.id, handleSessionError);
     const purchase = activation || submission;
-    const canSavePurchase = purchase && !domain && detail.items?.actions?.[submission ? 'submit' : 'activate'] === true;
-    const types = useChoices(canSavePurchase ? loadActiveTypes : null, undefined, handleSessionError);
+    const canSavePurchase = purchase && detail.items?.actions?.[submission ? 'submit' : 'activate'] === true;
+    const types = useChoices(canSavePurchase && !domain ? loadActiveTypes : null, undefined, handleSessionError);
     useLayoutEffect(() => {
         const element = dialog.current;
         element.showModal();
@@ -436,8 +438,8 @@ export function SubscriptionEditor({
             <button type="button" aria-label="Close editor" className="admin-records-dialog-dismiss" disabled={saving} onClick={close}>
                 <X size={20} aria-hidden="true"/>
             </button>
-            <h2 id={title}>{submission ? 'Submit subscription for approval' : activation ? 'Save & Activate Subscription'
-                : (record ? 'Edit ' : 'Add ') + (domain ? 'Domain' : 'Subscription')}</h2>
+            <h2 id={title}>{submission ? 'Submit ' + (domain ? 'domain' : 'subscription') + ' for approval'
+                : (activation ? 'Save & Activate ' : record ? 'Edit ' : 'Add ') + (domain ? 'Domain' : 'Subscription')}</h2>
             {detail.loading && <p role="status">Loading subscription details…</p>}
             <ChoiceError choice={detail} label="Subscription details"/>
             {purchase && detail.items && !canSavePurchase && <p role="alert">
@@ -445,7 +447,7 @@ export function SubscriptionEditor({
             </p>}
             {canSavePurchase && <>
                 <ChoiceError choice={types} label="License types"/>
-                <SubscriptionOpeningPurchase item={detail.items.item} types={types} saving={saving} setSaving={setSaving} submission={submission}
+                <SubscriptionOpeningPurchase item={detail.items.item} types={types} saving={saving} setSaving={setSaving} submission={submission} domain={domain}
                     onClose={close} onReload={detail.retry} onSaved={onSaved} handleSessionError={handleSessionError}/>
             </>}
             {!purchase && record && detail.items && !detail.items.actions?.edit &&
