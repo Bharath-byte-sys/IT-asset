@@ -18,7 +18,7 @@ class AccountSyncError extends Error {}
 
 function fixtureAccountEnvironment(environment) {
   if (environment.DB_NAME !== sourceDatabaseName || environment.DASHBOARD_FINANCE_FIXTURE === '1'
-      || (environment.FRONTEND_ORIGIN && environment.FRONTEND_ORIGIN !== fixtureFrontendOrigin)) {
+      || (environment.FRONTEND_ORIGIN && environment.FRONTEND_ORIGIN !== 'http://localhost:5173')) {
     throw new AccountSyncError('Account sync requires the original local development profile as its read-only source.');
   }
   const fixture = { ...environment, DB_NAME: fixtureDatabaseName, FRONTEND_ORIGIN: fixtureFrontendOrigin,

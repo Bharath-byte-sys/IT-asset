@@ -1,5 +1,5 @@
 export function headEmployeeLabel(head) {
-    if (!head) return 'Unassigned';
+    if (!head) return '—';
     return head.employeeCode ? head.fullName + ' (' + head.employeeCode + ')' : head.fullName;
 }
 
@@ -19,19 +19,19 @@ export function employeeCodeLabel(code, developmentPreview, employeeCodesHidden)
 
 // The configured BUH Name (`name`) is the preferred label wherever it has been entered.
 export function buhLabel(buh) {
-    if (!buh) return 'Unassigned';
+    if (!buh) return '—';
     return buh.name ?? buh.buhCode ?? buh.buhName ?? buh.displayLabel ?? 'Business unit';
 }
 
 export function buhNameLabel(buh) {
-    if (!buh) return 'Unassigned';
+    if (!buh) return '—';
     return buh.name ?? buh.buhName ?? buh.displayLabel ?? 'Name unavailable';
 }
 
 export const buhHeadEmployeeCodeHeading = 'BUH Head Employee Code';
 
 export function buhHeadEmployeeCodeLabel(headEmployee) {
-    return headEmployee ? employeeCodeText(headEmployee.employeeCode) ?? 'Not available' : 'Unassigned';
+    return headEmployee ? employeeCodeText(headEmployee.employeeCode) ?? 'Not available' : '—';
 }
 
 export const organizationPages = {
@@ -39,7 +39,7 @@ export const organizationPages = {
         heading: 'BUH directory',
         description: 'View BUH heads and their employment divisions.',
         helper: 'Head’s Division shows the employee’s department-linked division.',
-        columns: ['BUH Name', buhHeadEmployeeCodeHeading, 'Assigned BUH Head', 'Head’s Division', 'Status', 'Actions'],
+        columns: [buhHeadEmployeeCodeHeading, 'Assigned BUH Head', 'Head’s Division', 'Status', 'Actions'],
         empty: 'No BUHs configured yet.',
         primaryAction: 'Add BUH',
     },
@@ -54,7 +54,7 @@ export const organizationPages = {
     departments: {
         heading: 'Department directory',
         description: 'Review departments and their parent divisions.',
-        columns: ['Department Name', 'Division', 'Parent BUH', 'Status', 'Actions'],
+        columns: ['Department Name', 'Division', 'Parent BUH', 'BUH Head', 'Status', 'Actions'],
         empty: 'No departments found.',
         primaryAction: 'Add Department',
     },

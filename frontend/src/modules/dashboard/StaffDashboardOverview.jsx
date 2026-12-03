@@ -134,8 +134,8 @@ function OverviewData({ overview, role, capabilities }) {
             {financial.draftCount > 0 && <li>
                 {formatDashboardCount(financial.draftCount)} {financial.draftCount === 1 ? 'draft subscription is' : 'draft subscriptions are'} excluded.
                 {' '}{destinations.draftSubscriptions
-                    ? <>In <Link to={destinations.draftSubscriptions}>All Subscriptions</Link>, review verified pricing in Opening Purchase and confirm the required approval before activation.</>
-                    : 'Coordinate verified pricing with an IT Admin before submitting an Opening Purchase for approval.'}
+                    ? <>In <Link to={destinations.draftSubscriptions}>All Subscriptions</Link>, open Edit to review verified pricing in the Opening purchase section and confirm the required approval before activation.</>
+                    : 'Coordinate verified pricing with an IT Admin before submitting the opening purchase for approval from Edit Subscription.'}
             </li>}
         </ul>}
         <div className="admin-overview__hero admin-overview__period">

@@ -7,8 +7,6 @@ export const allocationMethods = {
     manual: 'Fixed shared manual',
 };
 
-export const allocationDemoNotice = 'DEMO \u2014 Not Actual Company Expenditure';
-
 export const targetMethods = new Set(['equal', 'license_based', 'percentage', 'manual']);
 
 export function subscriptionLabel(subscription) {
@@ -20,9 +18,11 @@ export function departmentLabel(department) {
 }
 
 export function availableMethods(subscription) {
-    const { departmentId, pricingModel } = subscription;
+    const { departmentId, pricingModel, seatlessPurchase } = subscription;
     return Object.keys(allocationMethods).filter(method => {
         if (method === 'dedicated') return departmentId != null;
+        if (seatlessPurchase) return method === 'equal' || method === 'percentage' || (method === 'manual' && pricingModel === 'fixed');
+        if (!pricingModel) return false;
         if (method === 'seat_based') return pricingModel !== 'fixed';
         return pricingModel !== 'per_seat';
     });

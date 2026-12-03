@@ -492,3 +492,116 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+.admin-records-table.product-table th:nth-child(1) { width: 26%; }
+.admin-records-table.product-table th:nth-child(2) { width: 22%; }
+.admin-records-table.product-table th:nth-child(3) { width: 20%; }
+.admin-records-table.product-table th:nth-child(4) { width: 12%; }
+.admin-records-table.product-table th:nth-child(5) { width: 8%; }
+.admin-records-table.product-table th:last-child { width: 1%; white-space: nowrap; }
+
+.admin-records-column-options {
+  margin: 0;
+}
+
+.admin-records-column-options legend {
+  padding: 0;
+  margin-block-end: 4px;
+  font-size: .875rem;
+  font-weight: 650;
+}
+
+.admin-records-column-options label {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  font-weight: 500;
+}
+
+/* Subscription register: keep the 12 default columns compact to limit horizontal scrolling. */
+.admin-records-table.subscription-register-table :is(th, td) {
+  padding-inline: 10px;
+}
+
+.admin-records-table.subscription-register-table th {
+  min-inline-size: 0;
+}
+
+.admin-records-table.subscription-register-table td {
+  overflow-wrap: break-word;
+}
+
+.admin-records-table.subscription-register-table th:last-child,
+.admin-records-table.subscription-register-table td:last-child {
+  width: 1%;
+  white-space: nowrap;
+}
+
+/* Add/Edit Subscription: consistent controls, aligned rows, collapsed optional sections, reachable actions. */
+.subscription-editor {
+  width: min(680px, calc(100% - 24px));
+}
+
+.subscription-form .subscription-form-row {
+  gap: 12px;
+  align-items: start;
+}
+
+.subscription-form :is(input:not([type="checkbox"]), select) {
+  box-sizing: border-box;
+  height: 38px;
+  min-height: 38px;
+}
+
+.subscription-form .subscription-form-status {
+  margin: 0;
+  color: var(--ui-muted);
+  font-size: .875rem;
+}
+
+.subscription-form-section {
+  border: 1px solid var(--ui-border);
+  border-radius: var(--ui-radius-sm);
+}
+
+.subscription-form-section > summary {
+  padding: 9px 12px;
+  color: var(--ui-text);
+  font-size: .875rem;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.subscription-form-section-fields {
+  display: grid;
+  gap: 12px;
+  padding: 0 12px 12px;
+}
+
+.subscription-form-section-fields p {
+  margin: 0;
+  color: var(--ui-muted);
+  font-size: .8125rem;
+}
+
+.subscription-form .subscription-form-actions {
+  position: sticky;
+  bottom: -20px;
+  z-index: 2;
+  margin: 0 -20px -20px;
+  padding: 12px 20px;
+  border-top: 1px solid var(--ui-border);
+  background: var(--ui-elevated, var(--ui-surface));
+}
+
+.subscription-currency {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+.subscription-form .subscription-form-hint {
+  margin: -4px 0 0;
+  color: var(--ui-muted);
+  font-size: .8125rem;
+}

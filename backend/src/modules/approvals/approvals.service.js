@@ -45,7 +45,13 @@ async function requirePurchasePolicy(db) {
   return policy;
 }
 
-function requiresApproval(policy, amount, currency) {
+function requiresApproval(policy, amount, currency, { importedPurchase = false } = {}) {
+  if (importedPurchase) {
+    if (policy.mode === 'disabled') {
+      throw conflict('APPROVAL_POLICY_UNCONFIGURED', 'Enable purchase approval before submitting an imported purchase.');
+    }
+    return true;
+  }
   if (policy.mode !== 'threshold') return policy.mode === 'always_required';
   if (currency !== policy.currency) {
     throw conflict('APPROVAL_CURRENCY_MISMATCH', 'The contract currency differs from the approved threshold currency. Ask the configuration owner to review the policy.');
@@ -259,11 +265,11 @@ function createApprovalsService({ database = getDatabase } = {}) {
           await requireGrant(db, actor, permission);
         }
         const { prepareSubscriptionSubmission, markSubscriptionPending, activateSubmittedSubscription } = require('./approval-subscription.service.js');
-        const prepared = await prepareSubscriptionSubmission(db, id, body, actor.id);
+        const { importedPurchase, ...prepared } = await prepareSubscriptionSubmission(db, id, body, actor.id);
         const policy = await requirePurchasePolicy(db);
         const request = { id: null, requestType: 'subscription', subscriptionId: id, renewalId: null, termId: null,
           requesterId: actor.id, ...prepared };
-        if (!requiresApproval(policy, request.requestedAmount, request.currency)) {
+        if (!requiresApproval(policy, request.requestedAmount, request.currency, { importedPurchase })) {
           await activateSubmittedSubscription(db, request, actor.id);
           await writeAudit(db, {
             actorId: actor.id, moduleName: 'subscriptions', action: 'activated_by_approval_policy', recordId: id,

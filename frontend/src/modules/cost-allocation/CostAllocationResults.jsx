@@ -4,7 +4,8 @@ import {
 import { useEffect, useId, useState } from 'react';
 import { costAllocationApi } from '../../api/cost-allocation.api.js';
 import { AdminDataTable } from '../admin/records/AdminDataTable.jsx';
-import { formatFinanceAmount, formatFinanceMoney } from '../finance/finance-presentation.js';
+import { formatSubscriptionMoney, subscriptionBillingLabel } from '../admin/records/subscriptionPresentation.js';
+import { formatFinanceMoney } from '../finance/finance-presentation.js';
 import { allocationMethods, subscriptionLabel } from './allocation-presentation.js';
 
 const buckets = {
@@ -15,10 +16,7 @@ const buckets = {
 };
 const columns = ['Department', 'Division', 'BUH', 'Allocation method', 'Cost component', 'Amount'];
 const columnsWithCostCenters = [...columns.slice(0, 3), 'Cost Center', ...columns.slice(3)];
-const demoColumns = ['BUH', 'Division', 'Department', 'Cost Center', 'Seats', 'Allocation percentage',
-    'Allocation method', 'Cost component', 'Amount', 'Currency'];
 const rollupColumns = ['Organization', 'Allocated expenditure'];
-const demoRollupColumns = ['Organization', 'Simulated allocated cost'];
 const organizationLevels = [['departments', 'Department'], ['divisions', 'Division'], ['buhs', 'BUH'], ['costCenters', 'Cost Center']];
 const ledgerStatuses = { unposted: 'Unposted', posted: 'Posted', closed: 'Closed and locked' };
 const amountCards = [
@@ -78,12 +76,10 @@ export function AllocationRequestError({ error, retry, subject }) {
     </div>;
 }
 
-function AllocationLines({ rows, headingId, caption, paginationKey, demo = false }) {
-    const withCostCenters = !demo && rows.some(line => line.costCenterId != null || line.costCenterCode || line.costCenterName);
-    const headings = demo ? demoColumns : withCostCenters ? columnsWithCostCenters : columns;
-    return <AdminDataTable headingId={headingId} columns={headings}
-        className={demo ? 'allocation-demo-line-table' : 'allocation-line-table'}
-        caption={caption} paginationKey={paginationKey}>
+function AllocationLines({ rows, headingId, caption, paginationKey }) {
+    const withCostCenters = rows.some(line => line.costCenterId != null || line.costCenterCode || line.costCenterName);
+    return <AdminDataTable headingId={headingId} columns={withCostCenters ? columnsWithCostCenters : columns}
+        className="allocation-line-table" caption={caption} paginationKey={paginationKey}>
         {rows.map((line, index) => {
             const department = optionalName(line.departmentName, line.departmentId, 'Department');
             const division = optionalName(line.divisionName, line.divisionId, 'Division');
@@ -92,41 +88,33 @@ function AllocationLines({ rows, headingId, caption, paginationKey, demo = false
                 [line.costCenterName, line.costCenterCode].filter(Boolean).join(' / '), line.costCenterId, 'Cost Center',
             );
             return <tr key={line.id ?? index}>
-                {demo ? <>
-                    <td>{buh}</td><td>{division}</td><td>{department}</td><td>{center}</td>
-                    <td>{line.seatCount ?? unavailable}</td>
-                    <td>{line.allocationPercentage != null ? line.allocationPercentage + '%' : unavailable}</td>
-                </> : <>
-                    <td>{department}</td><td>{division}</td><td>{buh}</td>
-                    {withCostCenters && <td>{center}</td>}
-                </>}
+                <td>{department}</td><td>{division}</td><td>{buh}</td>
+                {withCostCenters && <td>{center}</td>}
                 <td>{allocationMethods[line.method] ?? unavailable}</td>
                 <td>{buckets[line.bucket] ?? 'Unavailable'}</td>
-                <td>{demo ? formatFinanceAmount(line.amount) ?? 'Unavailable' : money(line.currency, line.amount)}</td>
-                {demo && <td>{line.currency ?? unavailable}</td>}
+                <td>{money(line.currency, line.amount)}</td>
             </tr>;
         })}
     </AdminDataTable>;
 }
 
-function OrganizationRollup({ label, rows, period, demo }) {
+function OrganizationRollup({ label, rows, period }) {
     const heading = useId();
     return <details className="allocation-rollups">
         <summary id={heading}>{label} cost distribution</summary>
-        {rows.length > 0 ? <AdminDataTable headingId={heading} columns={demo ? demoRollupColumns : rollupColumns}
+        <AdminDataTable headingId={heading} columns={rollupColumns}
             className="allocation-rollup-table" paginationKey={period}>
             {rows.map(({ id, name, currency, amount }) => <tr key={id + '-' + currency}>
                 <td>{optionalName(name, id, label)}</td><td>{money(currency, amount)}</td>
             </tr>)}
-        </AdminDataTable> : <p className="allocation-card-body">No simulated allocated cost for this level.</p>}
+        </AdminDataTable>
     </details>;
 }
 
-function OrganizationRollups({ rollups, period, demo }) {
+function OrganizationRollups({ rollups, period }) {
     return organizationLevels.map(([key, label]) => {
         const rows = rollups?.[key] ?? [];
-        if (!rows.length && (!demo || key === 'costCenters')) return null;
-        return <OrganizationRollup key={key} label={label} rows={rows} period={period} demo={demo}/>;
+        return rows.length > 0 ? <OrganizationRollup key={key} label={label} rows={rows} period={period}/> : null;
     });
 }
 
@@ -137,10 +125,9 @@ function AllocationStat({ label, value, icon: Icon }) {
     </div>;
 }
 
-function SeatSummary({ snapshot, demo }) {
+function SeatSummary({ snapshot }) {
     const metrics = { ...snapshot, assigned: snapshot?.allocated };
-    return <dl className="allocation-stats allocation-seats"
-        aria-label={demo ? 'Current license snapshot' : 'Recorded license snapshot'}>
+    return <dl className="allocation-stats allocation-seats" aria-label="Recorded license snapshot">
         {seatCards.map(([key, label, icon]) => <AllocationStat key={key} label={label} icon={icon}
             value={seatNumber(metrics[key], 'Unavailable')}/>)}
     </dl>;
@@ -179,21 +166,11 @@ function ExpenditureCharts({ rollups }) {
     </div>;
 }
 
-function DemoFinancialMetrics({ data }) {
-    const currency = data.totals[0]?.currency;
-    return <dl className="admin-records-details allocation-totals" aria-label="Simulated cost details">
-        {data.metrics.monthlyCostPerSeat != null && <div>
-            <dt>Monthly cost per purchased seat</dt><dd>{money(currency, data.metrics.monthlyCostPerSeat)}</dd>
-        </div>}
-        <div><dt>Annualized recurring cost</dt><dd>{money(currency, data.metrics.annualizedRecurringCost)}</dd></div>
-    </dl>;
-}
-
-function CostSummary({ total, demo }) {
+function CostSummary({ total }) {
     return <section className="allocation-currency" aria-label={total.currency ? total.currency + ' totals' : 'Cost totals'}>
         <dl className="allocation-stats allocation-costs">
             {amountCards.map(([key, label, icon]) => <AllocationStat key={key}
-                label={demo && key === 'recognizedAmount' ? 'Simulated Monthly Cost' : label}
+                label={label}
                 icon={icon} value={money(total.currency, total[key])}/>)}
         </dl>
         <dl className="allocation-cost-status">
@@ -217,18 +194,18 @@ function PoolSeatCells({ metrics }) {
     </>;
 }
 
-function PoolFinancialInfo({ financial, demo }) {
+function PoolFinancialInfo({ financial }) {
     if (!financial) return <span className="allocation-muted">No verified pool-level price</span>;
     return <div className="allocation-pool-finance">
         {financial.monthlyEquivalent != null && <strong>{money(financial.currency, financial.monthlyEquivalent)} monthly equivalent</strong>}
         {financial.monthlyCostPerSeat != null && <span>{money(financial.currency, financial.monthlyCostPerSeat)} per priced seat</span>}
         {financial.pricedQuantity != null && <span>{seatNumber(financial.pricedQuantity)} priced seats</span>}
-        {demo ? <small>Simulated</small> : <small>
+        <small>
             {financial.periodId != null && <>Financial period #{financial.periodId}</>}
             {financial.periodId != null && financial.effectiveFrom && <> · </>}
             {financial.effectiveFrom}
             {financial.effectiveFrom && financial.effectiveTo && <> – {financial.effectiveTo}</>}
-        </small>}
+        </small>
     </div>;
 }
 
@@ -243,15 +220,13 @@ function seatReconciliation(snapshot, total, pools) {
     return reconciled ? 'Reconciled' : 'Does not reconcile';
 }
 
-function PoolBreakdown({ snapshot, demo }) {
+function PoolBreakdown({ snapshot }) {
     const heading = useId();
     const evidence = useId();
     const pools = snapshot?.pools ?? [];
     const total = { ...snapshot, assigned: snapshot?.allocated };
-    const unavailableMessage = demo ? 'Current pool capacity is unavailable.' : 'Recorded pool capacity for this date is unavailable.';
-    const description = snapshot?.asOf
-        ? (demo ? 'Current seat counts as of ' : 'Recorded seat counts as of ') + snapshot.asOf + ' UTC.'
-        : unavailableMessage;
+    const description = snapshot?.asOf ? 'Recorded seat counts as of ' + snapshot.asOf + ' UTC.'
+        : 'Recorded pool capacity for this date is unavailable.';
     return <section className="allocation-pool-breakdown" aria-labelledby={heading}>
         <div className="allocation-pool-heading">
             <h3 id={heading}>License Pool Breakdown</h3>
@@ -264,7 +239,7 @@ function PoolBreakdown({ snapshot, demo }) {
                     <th scope="row">#{pool.poolId}</th>
                     <td>{pool.licenseType ?? unavailable}{pool.status === 'unverified' && <small>Pool status unverified</small>}</td>
                     <PoolSeatCells metrics={pool}/>
-                    <td><PoolFinancialInfo financial={pool.financial} demo={demo}/></td>
+                    <td><PoolFinancialInfo financial={pool.financial}/></td>
                 </tr>) : <tr><td colSpan={poolColumns.length}>
                     {snapshot?.poolCount === 0 ? 'No license pools apply on this date.' : 'No pool details are available.'}
                 </td></tr>}</tbody>
@@ -280,22 +255,21 @@ function PoolBreakdown({ snapshot, demo }) {
     </section>;
 }
 
-export function AllocationPreviewContent({ data, subscription, headingId }) {
+function AllocationPreviewContent({ data, subscription, headingId }) {
     const linesId = useId();
-    const demo = data.mode === 'demo_snapshot';
-    const month = data.month ?? data.asOf?.slice(0, 7);
+    const { month } = data;
     const snapshot = Array.isArray(data.seatSnapshot?.pools) ? data.seatSnapshot : null;
     const costTotals = data.totals.length ? data.totals : [{}];
     return <>
         <div className="allocation-preview-period">
             <p><strong>{subscriptionLabel(subscription)}</strong> &middot; <time dateTime={month}>{month}</time></p>
-            <span className="admin-records-status-badge">{demo ? 'Simulated \u00b7 Demo Preview' : 'Recorded Data'}</span>
-            {!demo && (data.isDemo || subscription.isDemo) && <span className="admin-records-status-badge">Demo purchase</span>}
+            <span className="admin-records-status-badge">Recorded Data</span>
+            {(data.isDemo || subscription.isDemo) && <span className="admin-records-status-badge">Demo purchase</span>}
         </div>
-        <SeatSummary snapshot={snapshot} demo={demo}/>
-        {costTotals.map(total => <CostSummary key={total.currency ?? 'unavailable'} total={total} demo={demo}/>)}
+        <SeatSummary snapshot={snapshot}/>
+        {costTotals.map(total => <CostSummary key={total.currency ?? 'unavailable'} total={total}/>)}
         {!data.totals.length && <p className="allocation-status">No recognized cost is available for this month.</p>}
-        <PoolBreakdown snapshot={snapshot} demo={demo}/>
+        <PoolBreakdown snapshot={snapshot}/>
         {(snapshot?.unattributed > 0 || snapshot?.unverified > 0 || data.issues.length > 0) && <div className="allocation-issues">
             {snapshot?.unattributed > 0 && <p>Assigned seats without verified organization: {seatNumber(snapshot.unattributed)}.</p>}
             {snapshot?.unverified > 0 && <p>Unverified occupied seats: {seatNumber(snapshot.unverified)}.</p>}
@@ -309,18 +283,40 @@ export function AllocationPreviewContent({ data, subscription, headingId }) {
         <ExpenditureCharts rollups={data.rollups}/>
         <details className="admin-records-card allocation-rollups">
             <summary id={linesId}>Allocation breakdown</summary>
-            <p className="allocation-card-body allocation-muted">{demo
-                ? 'Current license assignments are applied to a hypothetical full month.'
-                : 'Recurring costs use calendar days and pre-tax amounts in the recorded currency. One-time charges are excluded.'}</p>
-            {demo && data.metrics && <DemoFinancialMetrics data={data}/>}
+            <p className="allocation-card-body allocation-muted">
+                Recurring costs use calendar days and pre-tax amounts in the recorded currency. One-time charges are excluded.
+            </p>
             {data.lines.length
-                ? <AllocationLines rows={data.lines} headingId={linesId} paginationKey={data} demo={demo}
-                    caption={demo ? 'Simulated allocation by organization and cost component' : 'Preview allocation by organization and cost component'}/>
+                ? <AllocationLines rows={data.lines} headingId={linesId} paginationKey={data}
+                    caption="Preview allocation by organization and cost component"/>
                 : <p className="allocation-card-body" aria-describedby={headingId}>No allocation lines are available.</p>}
             {(data.rollups?.costCenters?.length ?? 0) > 0 && <OrganizationRollup label="Cost Center"
-                rows={data.rollups.costCenters} period={data} demo={demo}/>}
+                rows={data.rollups.costCenters} period={data}/>}
         </details>
     </>;
+}
+
+export function ImportedCostEstimate({ estimate }) {
+    const heading = useId();
+    return <section className="admin-records-card allocation-panel allocation-imported-estimate" aria-labelledby={heading}>
+        <div className="admin-records-header">
+            <h2 id={heading}>Imported cost estimate</h2>
+            <span className="admin-records-status-badge">Unverified planning data</span>
+        </div>
+        <p className="allocation-card-body">
+            These workbook amounts are for planning before adjustments. The monthly equivalent is independent of the selected
+            month. Official costs come from verified financial history.
+        </p>
+        <dl className="admin-records-details allocation-card-body allocation-totals">
+            <div><dt>Imported purchase amount</dt><dd>{formatSubscriptionMoney(estimate.currency, estimate.amount, estimate.billingCycle)}</dd></div>
+            <div><dt>Billing cycle</dt><dd>{subscriptionBillingLabel(estimate.billingCycle)}</dd></div>
+            <div><dt>Monthly equivalent estimate</dt><dd>{formatSubscriptionMoney(estimate.currency, estimate.monthlyEquivalent, 'monthly')}</dd></div>
+            {(estimate.alternateAmounts ?? []).map(({ currency, amount, billingCycle }) =>
+                <div key={currency + billingCycle}>
+                    <dt>Original {currency} reference</dt><dd>{formatSubscriptionMoney(currency, amount, billingCycle)}</dd>
+                </div>)}
+        </dl>
+    </section>;
 }
 
 function ApprovalNotice({ month }) {
@@ -333,7 +329,7 @@ function ApprovalNotice({ month }) {
     </div>;
 }
 
-export function AllocationLedger({ query, handleSessionError, demo = false }) {
+export function AllocationLedger({ query, handleSessionError }) {
     const ledgerHeading = useId();
     const [attempt, setAttempt] = useState(0);
     const [result, setResult] = useState(null);
@@ -358,7 +354,6 @@ export function AllocationLedger({ query, handleSessionError, demo = false }) {
             {ledger?.data && <span className="admin-records-status-badge">{ledgerStatuses[ledger.data.status]}</span>}
         </div>
         {!query && <ApprovalNotice/>}
-        {demo && query && <p className="allocation-card-body allocation-muted">Recorded entries for the selected month.</p>}
         {query && !ledger && <p className="allocation-status" role="status">Loading official ledger&hellip;</p>}
         {ledger?.error && <AllocationRequestError error={ledger.error} subject="the monthly ledger"
             retry={() => setAttempt(value => value + 1)}/>}

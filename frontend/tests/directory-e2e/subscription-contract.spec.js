@@ -153,7 +153,7 @@ test('Admin reviews cancellation impact, preserves seats until revocation, and a
     await details.getByRole('button', { name: 'Confirm reactivate' }).click();
     await details.getByRole('button', { name: 'Cancel subscription', exact: true }).click();
     await expect(details.getByLabel('Cancellation date (UTC)')).toHaveValue(cancellationDate);
-    await expect(details.getByText('USD 40.00', { exact: true })).toBeVisible();
+    await expect(details.getByText('$40.00 / month', { exact: true })).toBeVisible();
     await details.getByLabel('Reason', { exact: true }).fill('Contract ended by mutual agreement');
     await details.getByRole('button', { name: 'Confirm cancel subscription' }).click();
     expect(state.status).toBe('active');

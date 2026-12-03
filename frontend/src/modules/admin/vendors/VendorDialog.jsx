@@ -1,7 +1,8 @@
-import { X } from 'lucide-react';
+import { ChevronDown, X } from 'lucide-react';
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { vendorApi } from '../../../api/vendor.api.js';
-import { amountText, monthlyCostText, preferredContact, statusLabel, vendorText } from './vendorValues.js';
+import { MonthlyCost } from './MonthlyCost.jsx';
+import { amountText, preferredContact, statusLabel, suggestVendorCode, vendorCategories, vendorText } from './vendorValues.js';
 
 function DetailFields({ entries }) {
     return <dl className="admin-records-details">
@@ -23,7 +24,7 @@ function VendorDetails({ vendor }) {
         <DetailFields entries={[
             ['Vendor ID', vendor.id], ['Vendor Name', vendor.vendorName], ['Vendor Code', vendor.vendorCode],
             ['Vendor Category', vendor.vendorCategory], ['Website', vendor.website], ['Status', statusLabel(vendor.status)],
-            ['Number of Subscriptions', vendor.subscriptionCount], ['Total Monthly Cost', monthlyCostText(vendor.monthlyCost)],
+            ['Number of Subscriptions', vendor.subscriptionCount], ['Total Monthly Cost', <MonthlyCost key="cost" vendor={vendor} showNote/>],
             ['Address', vendor.address], ['GST Number', vendor.gstNumber], ['Notes', vendor.notes],
         ]}/>
         <section>
@@ -61,6 +62,83 @@ function VendorDetails({ vendor }) {
     </div>;
 }
 
+function VendorCategoryPicker({ value, legacyCategory, onChange, disabled }) {
+    const id = useId();
+    const listId = id + '-options';
+    const input = useRef(null);
+    const activeOption = useRef(null);
+    const [search, setSearch] = useState(null);
+    const [activeIndex, setActiveIndex] = useState(-1);
+    const open = search !== null && !disabled;
+    const term = search?.trim().toLocaleLowerCase() ?? '';
+    const options = [...vendorCategories];
+    if (legacyCategory && !options.includes(legacyCategory)) options.push(legacyCategory);
+    options.push('');
+    const label = option => option || 'No category';
+    const matches = options.filter(option => label(option).toLocaleLowerCase().includes(term));
+    const active = open ? matches[activeIndex] : undefined;
+
+    useEffect(() => {
+        activeOption.current?.scrollIntoView({ block: 'nearest' });
+    }, [active]);
+
+    function close() {
+        setSearch(null);
+        setActiveIndex(-1);
+    }
+
+    function choose(option) {
+        onChange(option);
+        close();
+    }
+
+    function handleKeys(event) {
+        if (open && event.key === 'Escape') {
+            event.preventDefault();
+            event.stopPropagation();
+            close();
+        } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+            event.preventDefault();
+            if (!open) setSearch('');
+            if (matches.length) {
+                setActiveIndex(index => event.key === 'ArrowDown'
+                    ? Math.min(index + 1, matches.length - 1)
+                    : index < 0 ? matches.length - 1 : Math.max(index - 1, 0));
+            }
+        } else if (open && event.key === 'Enter') {
+            event.preventDefault();
+            if (active !== undefined) choose(active);
+        }
+    }
+
+    return <div className="vendor-category-picker">
+        <label htmlFor={id}>Vendor Category</label>
+        <div className="vendor-category-control">
+            <input id={id} ref={input} role="combobox" aria-autocomplete="list" autoComplete="off"
+                aria-expanded={open} aria-controls={open ? listId : undefined}
+                aria-activedescendant={active === undefined ? undefined : listId + '-' + activeIndex}
+                placeholder="Search categories" value={open ? search : value} disabled={disabled}
+                onFocus={event => event.currentTarget.select()} onBlur={close} onKeyDown={handleKeys}
+                onClick={() => { if (!open) setSearch(''); }}
+                onChange={event => { setSearch(event.target.value); setActiveIndex(0); }}/>
+            <button type="button" tabIndex={-1} disabled={disabled} aria-label={open ? 'Hide vendor categories' : 'Show vendor categories'}
+                onMouseDown={event => event.preventDefault()} onClick={() => {
+                    input.current?.focus();
+                    if (open) close();
+                    else setSearch('');
+                }}><ChevronDown size={16} aria-hidden="true"/></button>
+            {open && <div className="vendor-category-menu">
+                <ul id={listId} role="listbox" aria-label="Vendor Category">
+                    {matches.map((option, index) => <li key={option} id={listId + '-' + index}
+                        role="option" aria-selected={value === option} data-active={index === activeIndex || undefined}
+                        ref={index === activeIndex ? activeOption : undefined}
+                        onMouseDown={event => event.preventDefault()} onClick={() => choose(option)}>{label(option)}</li>)}
+                </ul>
+                {!matches.length && <p role="status">No categories match your search.</p>}
+            </div>}
+        </div>
+    </div>;
+}
 function contactInputs(contact) {
     return {
         contactName: contact?.contactName ?? '',
@@ -84,15 +162,28 @@ function initialFields(vendor, contact) {
     };
 }
 
-function VendorEditor({ vendor, saving, save, close, setError }) {
+function VendorEditor({ vendor, directoryVendors, saving, save, close, setError, handleSessionError }) {
     const [contactId, setContactId] = useState(() => String(preferredContact(vendor?.contacts)?.id ?? ''));
     const contact = vendor?.contacts.find(item => String(item.id) === contactId);
     const [fields, setFields] = useState(() => initialFields(vendor, contact));
+    const [knownVendors, setKnownVendors] = useState(directoryVendors);
     const contactFields = ['contactName', 'contactEmail', 'contactPhone'];
     const update = ({ target }) => setFields(current => ({ ...current, [target.name]: target.value }));
     const optional = value => value.trim() || null;
-    const vendorCode = fields.vendorCode ?? fields.vendorName.trim().toUpperCase()
-        .replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '').slice(0, 50);
+    const vendorCode = fields.vendorCode ?? (knownVendors ? suggestVendorCode(fields.vendorName, knownVendors) : '');
+
+    useEffect(() => {
+        if (vendor || directoryVendors) return;
+        const controller = new AbortController();
+        void vendorApi.listVendors(controller.signal).then(items => {
+            if (!controller.signal.aborted) setKnownVendors(items);
+        }, error => {
+            if (!controller.signal.aborted && !handleSessionError(error)) {
+                setError('Could not check existing vendor codes. Enter a vendor code to continue.');
+            }
+        });
+        return () => controller.abort();
+    }, [vendor, directoryVendors, setError, handleSessionError]);
     const statusChanged = vendor && fields.status !== vendor.status;
     const contactChanged = contactFields.some(field => fields[field].trim() !== (contact?.[field] ?? '').trim());
 
@@ -112,13 +203,14 @@ function VendorEditor({ vendor, saving, save, close, setError }) {
             return;
         }
         const payload = {
-            vendorName, vendorCategory: optional(fields.vendorCategory),
-            website: optional(fields.website), address: optional(fields.address), gstNumber: optional(fields.gstNumber),
-            notes: optional(fields.notes),
+            vendorName,
             ...(!vendor && { vendorCode: optional(vendorCode) }),
             ...((!vendor || statusChanged) && { status: fields.status }),
             ...(statusChanged && { reason: fields.reason.trim() }),
         };
+        for (const field of ['vendorCategory', 'website', 'address', 'gstNumber', 'notes']) {
+            if (!vendor || fields[field] !== (vendor[field] ?? '')) payload[field] = optional(fields[field]);
+        }
         if (contactChanged) {
             if (!fields.contactName.trim() || !fields.contactEmail.trim()) {
                 setError('Enter the contact name and email.');
@@ -130,16 +222,34 @@ function VendorEditor({ vendor, saving, save, close, setError }) {
                 contactPhone: optional(fields.contactPhone),
             };
         }
-        void save(() => vendor ? vendorApi.updateVendor(vendor.id, payload) : vendorApi.addVendor(payload), 'Vendor saved.');
+        void save(async () => {
+            if (vendor) return vendorApi.updateVendor(vendor.id, payload);
+            try {
+                return await vendorApi.addVendor(payload);
+            } catch (error) {
+                if (fields.vendorCode === null && error.code === 'VENDOR_DUPLICATE') {
+                    const items = await vendorApi.listVendors().catch(() => null);
+                    if (items) setKnownVendors(items);
+                }
+                throw error;
+            }
+        }, 'Vendor saved.');
     }
 
-    return <form className="vendor-editor" onSubmit={submit}>
+    return <form className="vendor-editor" onSubmit={submit} onInvalidCapture={event => {
+        const section = event.target.closest('details');
+        if (section) section.open = true;
+    }}>
         <fieldset className="vendor-editor-fields" disabled={saving}>
             <label>Vendor Name<input name="vendorName" value={fields.vendorName} onChange={update} required maxLength={255}/></label>
             <label>Vendor Code<input name="vendorCode" value={vendorCode} onChange={update}
-                readOnly={Boolean(vendor)} maxLength={50}/></label>
-            <label>Vendor Category<input name="vendorCategory" value={fields.vendorCategory} onChange={update} maxLength={100}/></label>
-            <label>Website<input name="website" type="url" value={fields.website} onChange={update} maxLength={255}/></label>
+                placeholder={vendor ? undefined : 'Auto-suggested'} readOnly={Boolean(vendor)} maxLength={50}/></label>
+            <VendorCategoryPicker value={fields.vendorCategory} legacyCategory={vendor?.vendorCategory} disabled={saving}
+                onChange={vendorCategory => setFields(current => ({ ...current, vendorCategory }))}/>
+            <label>Status<select name="status" value={fields.status} onChange={update}>
+                <option value="active">Active</option>
+                <option value="inactive">Inactive</option>
+            </select></label>
             {vendor?.contacts.length > 0 && <label>Vendor contact
                 <select value={contactId} onChange={selectContact}>
                     <option value="">New contact</option>
@@ -151,37 +261,41 @@ function VendorEditor({ vendor, saving, save, close, setError }) {
             <label>Contact Person<input name="contactName" value={fields.contactName} onChange={update} maxLength={255}/></label>
             <label>Contact Email<input name="contactEmail" type="email" value={fields.contactEmail} onChange={update} maxLength={255}/></label>
             <label>Contact Number<input name="contactPhone" type="tel" value={fields.contactPhone} onChange={update} maxLength={30}/></label>
-            <label>GST Number<input name="gstNumber" value={fields.gstNumber} onChange={update} maxLength={15}/></label>
-            <label>Status<select name="status" value={fields.status} onChange={update}>
-                <option value="active">Active</option>
-                <option value="inactive">Inactive</option>
-            </select></label>
-            {statusChanged && <label className="vendor-editor-notes">Status change reason<input name="reason"
+            {statusChanged && <label className="vendor-editor-wide">Status change reason<input name="reason"
                 value={fields.reason} onChange={update} maxLength={255} required/></label>}
-            <label className="vendor-editor-notes">Address<textarea name="address" value={fields.address}
-                onChange={update} rows={2} maxLength={1000}/></label>
-            <label className="vendor-editor-notes">Notes<textarea name="notes" value={fields.notes} onChange={update} rows={3}/></label>
+            <details className="vendor-additional-details vendor-editor-wide">
+                <summary>Additional Details</summary>
+                <div className="vendor-additional-fields">
+                    <label>Website<input name="website" type="url" value={fields.website} onChange={update} maxLength={255}/></label>
+                    <label>GST Number<input name="gstNumber" value={fields.gstNumber} onChange={update} maxLength={15}/></label>
+                    <label>Address<textarea name="address" value={fields.address} onChange={update} rows={2} maxLength={1000}/></label>
+                    <label>Notes<textarea name="notes" value={fields.notes} onChange={update} rows={2} maxLength={3000}/></label>
+                </div>
+            </details>
         </fieldset>
-        <div className="admin-records-actions">
-            <button className="admin-records-button admin-records-primary" type="submit" disabled={saving}>
-                {saving ? 'Saving…' : 'Save Vendor'}
-            </button>
+        <div className="admin-records-actions vendor-editor-actions">
             <button className="admin-records-button" type="button" disabled={saving} onClick={close}>Cancel</button>
+            <button className="admin-records-button admin-records-primary" type="submit"
+                disabled={saving || (!knownVendors && fields.vendorCode === null)}>
+                {saving ? 'Saving\u2026' : 'Save Vendor'}
+            </button>
         </div>
     </form>;
 }
 
-export function VendorDialog({ mode, vendor, onClose, onSaved, handleSessionError }) {
+export function VendorDialog({ mode, vendor, directoryVendors, onClose, onSaved, handleSessionError }) {
     const dialogRef = useRef(null);
     const pending = useRef(false);
     const titleId = useId();
+    const nextStatus = vendor?.status === 'active' ? 'inactive' : 'active';
+    const [status, setStatus] = useState(nextStatus);
     const [detail, setDetail] = useState(null);
     const [attempt, setAttempt] = useState(0);
     const [reason, setReason] = useState('');
     const [saving, setSaving] = useState(false);
     const [error, setError] = useState('');
     const statusAction = mode === 'status';
-    const nextStatus = vendor?.status === 'active' ? 'inactive' : 'active';
+    const editor = mode === 'add' || mode === 'edit';
     const statusVerb = nextStatus === 'active' ? 'Activate' : 'Deactivate';
     const title = { add: 'Add Vendor', view: vendor?.vendorName, edit: 'Edit Vendor', status: statusVerb + ' Vendor' }[mode];
     const detailId = mode === 'view' || mode === 'edit' ? vendor.id : null;
@@ -223,8 +337,25 @@ export function VendorDialog({ mode, vendor, onClose, onSaved, handleSessionErro
         }
     }
 
+    function submitStatus(event) {
+        event.preventDefault();
+        const changeReason = reason.trim();
+        if (!changeReason) {
+            setError('Enter a reason for the status change.');
+            return;
+        }
+        if (status === vendor.status) {
+            setError('Choose a different status.');
+            return;
+        }
+        void save(async () => {
+            const saved = await vendorApi.updateVendorStatus(vendor.id, status, changeReason);
+            if (saved.status !== status) throw new Error('The API did not confirm the vendor status change.');
+        }, status === 'active' ? 'Vendor activated.' : 'Vendor deactivated.');
+    }
+
     const detailError = detailId != null && !detail && error;
-    return <dialog className="admin-records-dialog vendor-dialog" aria-labelledby={titleId} ref={dialogRef}
+    return <dialog className={`admin-records-dialog vendor-dialog${editor ? " vendor-editor-dialog" : ""}`} aria-labelledby={titleId} ref={dialogRef}
         aria-busy={saving || (detailId != null && !detail && !error) || undefined}
         onCancel={event => { event.preventDefault(); close(); }}>
         <div className="admin-records-dialog-content vendor-dialog-content">
@@ -243,20 +374,24 @@ export function VendorDialog({ mode, vendor, onClose, onSaved, handleSessionErro
             </>}
             {mode === 'edit' && detail && !detail.actions?.edit && <p role="status">Your access allows viewing this vendor.</p>}
             {(mode === 'add' || (mode === 'edit' && detail?.actions?.edit)) && <VendorEditor vendor={detail?.item}
-                saving={saving} save={save} setError={setError} close={close}/>}
-            {statusAction && <form className="vendor-editor" onSubmit={event => {
-                event.preventDefault();
-                void save(() => vendorApi.updateVendorStatus(vendor.id, nextStatus, reason.trim()),
-                    nextStatus === 'active' ? 'Vendor activated.' : 'Vendor deactivated.');
-            }}>
-                <p>{statusVerb} <strong>{vendor.vendorName}</strong>?</p>
+                directoryVendors={directoryVendors} saving={saving} save={save} setError={setError}
+                handleSessionError={handleSessionError} close={close}/>}
+            {statusAction && <form className="vendor-editor" onSubmit={submitStatus}>
+                <p>Change the status of <strong>{vendor.vendorName}</strong>?</p>
                 <fieldset className="vendor-editor-fields" disabled={saving}>
-                    <label className="vendor-editor-notes">Status change reason<input value={reason}
-                        onChange={event => setReason(event.target.value)} maxLength={255} required/></label>
+                    <label>Status
+                        <select value={status} onChange={event => setStatus(event.target.value)}>
+                            <option value="active">Active</option>
+                            <option value="inactive">Inactive</option>
+                        </select>
+                    </label>
+                    <label className="vendor-editor-wide">Reason for Status Change
+                        <input value={reason} onChange={event => setReason(event.target.value)} maxLength={255} required/>
+                    </label>
                 </fieldset>
                 <div className="admin-records-actions">
                     <button className="admin-records-button admin-records-primary" type="submit" disabled={saving}>
-                        {saving ? 'Saving…' : statusVerb + ' Vendor'}
+                        {saving ? 'Saving\u2026' : 'Save Status'}
                     </button>
                     <button className="admin-records-button" type="button" disabled={saving} onClick={close}>Cancel</button>
                 </div>

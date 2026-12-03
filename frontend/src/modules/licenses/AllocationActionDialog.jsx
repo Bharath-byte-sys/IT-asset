@@ -103,9 +103,9 @@ function AllocationLookup({ kind, label, selected, onSelect, excludeId, handleSe
             <div><dt>Employee Code</dt><dd>{selected.employeeCode || 'Unavailable'}</dd></div>
             <div><dt>Employee name</dt><dd>{selected.name}</dd></div>
             <div><dt>Official email</dt><dd>{selected.email || 'Unavailable'}</dd></div>
-            <div><dt>BUH</dt><dd>{selected.buhName || 'Unassigned'}</dd></div>
-            <div><dt>Division</dt><dd>{selected.divisionName || 'Unassigned'}</dd></div>
-            <div><dt>Department</dt><dd>{selected.departmentName || 'Unassigned'}</dd></div>
+            <div><dt>BUH</dt><dd>{selected.buhName || '—'}</dd></div>
+            <div><dt>Division</dt><dd>{selected.divisionName || '—'}</dd></div>
+            <div><dt>Department</dt><dd>{selected.departmentName || '—'}</dd></div>
         </dl>)}
     </div>;
 }

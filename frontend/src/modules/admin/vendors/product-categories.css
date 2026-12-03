@@ -6,8 +6,19 @@
   min-width: 46rem;
 }
 
-.product-category-table :is(th, td):nth-child(4) {
+/* Category Name, Description, Products, Status, Actions */
+.product-category-table th:nth-child(1) { width: 26%; }
+.product-category-table th:nth-child(2) { width: 44%; }
+.product-category-table th:nth-child(3) { width: 10%; }
+.product-category-table th:nth-child(4) { width: 10%; }
+.product-category-table th:last-child { width: 1%; white-space: nowrap; }
+
+.product-category-table :is(th, td):is(:nth-child(3), :nth-child(4), :last-child) {
   text-align: center;
+}
+
+.product-category-table td:last-child .admin-records-actions {
+  justify-content: center;
 }
 
 .product-category-dialog .admin-records-dialog-content {

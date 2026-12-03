@@ -1,4 +1,4 @@
-import { ChevronDown, Eye, Filter, FolderOpen, LoaderCircle, Pencil, Plus, Search, X } from 'lucide-react';
+import { ChevronDown, Columns3, Eye, Filter, FolderOpen, LoaderCircle, Pencil, Plus, Search, X } from 'lucide-react';
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { subscriptionApi } from '../../../api/subscription.api.js';
@@ -13,14 +13,19 @@ import { SubscriptionEditor } from './SubscriptionEditor.jsx';
 import { SubscriptionDetailDialog } from './SubscriptionDetailDialog.jsx';
 import { SubscriptionRegisterFilters } from './SubscriptionRegisterFilters.jsx';
 import { SubscriptionSourceEntries } from './SubscriptionSourceEntries.jsx';
-import { displayedValue, statusLabel, subscriptionValues } from './subscriptionPresentation.js';
+import { displayedValue, statusLabel, subscriptionBillingLabel, subscriptionValues } from './subscriptionPresentation.js';
 import './records.css';
+
+function productBillingType(product) {
+    return subscriptionBillingLabel(product.defaultBillingType)
+        ?? (product.billingCycles?.length > 1 ? 'Multiple billing cycles' : 'Not provided');
+}
 
 const connectedPages = {
     products: {
         load: vendorApi.listProducts,
         productEditor: true,
-        values: product => [String(product.id), product.productName, product.vendorName, product.categoryName, product.defaultBillingType],
+        values: product => [product.productName, product.vendorName, product.categoryName, productBillingType(product)],
     },
 
 };
@@ -173,7 +178,32 @@ export function FilterControls({ filter, value, onChange, children }) {
       </div>
     </div>);
 }
-export function RecordActions({ name, canEdit, onView, onEdit, showEdit = true, onActivate, onSubmit }) {
+function ColumnVisibility({ columns, shown, onChange }) {
+    const [open, setOpen] = useState(false);
+    const id = useId();
+    const buttonRef = useRef(null);
+    return <div className="admin-records-filter" onKeyDown={event => {
+            if (!open || event.key !== 'Escape') return;
+            event.preventDefault();
+            event.stopPropagation();
+            setOpen(false);
+            buttonRef.current?.focus();
+        }}>
+      <button ref={buttonRef} className="admin-records-button" type="button" aria-expanded={open} aria-controls={id}
+          onClick={() => setOpen(current => !current)}>
+        <Columns3 size={16} aria-hidden="true"/> Columns
+      </button>
+      <fieldset id={id} className="admin-records-filter-fields admin-records-column-options" hidden={!open}>
+        <legend>Show more columns</legend>
+        {open && columns.map(column => <label key={column}>
+          <input type="checkbox" checked={shown.includes(column)}
+              onChange={event => onChange(event.target.checked ? [...shown, column] : shown.filter(item => item !== column))}/>
+          {column}
+        </label>)}
+      </fieldset>
+    </div>;
+}
+export function RecordActions({ name, canEdit, onView, onEdit, showEdit = true, onActivate, onSubmit, onPrepare }) {
     return <div className="admin-records-actions admin-records-nowrap-actions">
         <button className="admin-records-button" type="button" aria-haspopup="dialog" aria-label={'View ' + name} onClick={onView}>
             <Eye size={16} aria-hidden="true"/> View
@@ -182,6 +212,8 @@ export function RecordActions({ name, canEdit, onView, onEdit, showEdit = true, 
             aria-haspopup={canEdit ? 'dialog' : undefined} disabled={!canEdit} onClick={onEdit}>
             <Pencil size={16} aria-hidden="true"/> Edit
         </button>}
+        {onPrepare && <button className="admin-records-button" type="button" aria-haspopup="dialog"
+            aria-label={'Opening Purchase for ' + name} onClick={onPrepare}>Opening Purchase</button>}
         {onActivate && <button className="admin-records-button" type="button" aria-haspopup="dialog"
             aria-label={'Save & Activate ' + name} onClick={onActivate}>Save &amp; Activate</button>}
         {onSubmit && <button className="admin-records-button" type="button" aria-haspopup="dialog"
@@ -189,7 +221,7 @@ export function RecordActions({ name, canEdit, onView, onEdit, showEdit = true, 
     </div>;
 }
 
-function RecordRow({ columns, record, searchTerm, nameIndex, canEdit, canActivate, canSubmit, onView, onEdit, showEdit }) {
+function RecordRow({ columns, visibleIndexes, record, searchTerm, nameIndex, canEdit, onView, onEdit, showEdit }) {
     const { values, entries, autoExpand } = record;
     const name = values[nameIndex];
     const accountListId = useId();
@@ -198,7 +230,7 @@ function RecordRow({ columns, record, searchTerm, nameIndex, canEdit, canActivat
 
     return <>
         <tr>
-            {values.map((value, index) => <td key={columns[index]}>
+            {values.map((value, index) => visibleIndexes.includes(index) && <td key={columns[index]}>
                 {columns[index] === 'Status'
                     ? <span className="admin-records-status-badge">{displayedValue(value)}</span> : displayedValue(value)}
                 {index === nameIndex && entries.length > 0 && <button className="admin-records-button subscription-source-toggle"
@@ -210,12 +242,10 @@ function RecordRow({ columns, record, searchTerm, nameIndex, canEdit, canActivat
             </td>)}
             <td><RecordActions name={name} canEdit={canEdit} showEdit={showEdit}
                 onView={event => onView(name, event.currentTarget, values, record.item)}
-                onEdit={event => onEdit(event.currentTarget, record.item)}
-                onActivate={canActivate ? event => onEdit(event.currentTarget, record.item, 'activate') : undefined}
-                onSubmit={canSubmit ? event => onEdit(event.currentTarget, record.item, 'submit') : undefined}/></td>
+                onEdit={event => onEdit(event.currentTarget, record.item)}/></td>
         </tr>
         {expanded && <tr className="subscription-source-row">
-            <td colSpan={columns.length}><SubscriptionSourceEntries id={accountListId} entries={entries}/></td>
+            <td colSpan={visibleIndexes.length + 1}><SubscriptionSourceEntries id={accountListId} entries={entries}/></td>
         </tr>}
     </>;
 }
@@ -225,6 +255,7 @@ function RecordsPanel({ definition, loading, records, actions, error, retry, han
     const [input, setInput] = useState('');
     const [localQuery, setQuery] = useState('');
     const [localFilter, setFilter] = useState('');
+    const [billingFilter, setBillingFilter] = useState('');
     const query = register?.selection.q ?? localQuery;
     const filter = register?.selection.status ?? localFilter;
     const [action, setAction] = useState(null);
@@ -240,17 +271,25 @@ function RecordsPanel({ definition, loading, records, actions, error, retry, han
     const dialogTitleId = useId();
     const dialogBodyId = useId();
     const orderId = useId();
-    const { heading, subject, description, columns, primaryAction, previewAction, recordActions, draftEditor, nameIndex = 0 } = definition;
+    const billingFilterId = useId();
+    const { heading, subject, description, columns, primaryAction, previewAction, recordActions, draftEditor, nameIndex = 0, tableClassName = '', optionalColumns = [] } = definition;
+    const [shownOptional, setShownOptional] = useState([]);
+    const visibleIndexes = columns.flatMap((column, index) =>
+        column !== 'Actions' && (!optionalColumns.includes(column) || shownOptional.includes(column)) ? [index] : []);
+    const tableColumns = [...visibleIndexes.map(index => columns[index]), ...columns.filter(column => column === 'Actions')];
     const connected = records !== undefined;
     const managerCatalog = workspace === 'manager' && !draftEditor;
     const canEditProducts = productEditor && !managerCatalog && actions?.edit === true;
     const searchTerm = query.toLowerCase();
     const matchesSearch = value => value != null && String(value).toLowerCase().includes(searchTerm);
+    const billingTypes = productEditor ? [...new Set(records?.map(record => productBillingType(record.item)))].sort() : [];
     const visibleRecords = records?.flatMap(record => {
         if (!serverPagination && filter && record.values.at(-1) !== filter) return [];
+        if (billingFilter && productBillingType(record.item) !== billingFilter) return [];
         const entries = record.item.sourceEntries ?? [];
         const matchingEntries = searchTerm ? entries.filter(entry => Object.values(entry).some(matchesSearch)) : [];
-        if (!searchTerm || record.values.some(matchesSearch) || (serverPagination && !matchingEntries.length)) {
+        if (!searchTerm || record.values.some(matchesSearch) || (productEditor && (matchesSearch(record.item.defaultBillingType) || String(record.item.id) === searchTerm.trim()))
+            || (serverPagination && !matchingEntries.length)) {
             return [{ ...record, entries, autoExpand: matchingEntries.length > 0 }];
         }
         return matchingEntries.length > 0 ? [{ ...record, entries: matchingEntries, autoExpand: true }] : [];
@@ -258,7 +297,7 @@ function RecordsPanel({ definition, loading, records, actions, error, retry, han
     const hasCommercial = Object.values(register?.selection.commercial ?? {}).some(Boolean);
     const emptyTitle = loading ? 'Loading ' + subject + '\u2026'
         : !connected ? 'No data connected yet'
-        : query || filter || hasCommercial ? 'No records match your search or filters.'
+        : query || filter || billingFilter || hasCommercial ? 'No records match your search or filters.'
         : 'No ' + subject + ' found.';
     useLayoutEffect(() => {
         const dialog = dialogRef.current;
@@ -275,7 +314,8 @@ function RecordsPanel({ definition, loading, records, actions, error, retry, han
         const details = productEditor && item ? [
             ['Product ID', item.id], ['Vendor', item.vendorName], ['Product Category', item.categoryName],
             ['Description', item.description], ['Website', item.productWebsite],
-            ['Default Billing Type', item.defaultBillingType], ['Default License Type', item.defaultLicenseTypeName],
+            ['Default Billing Type', productBillingType(item)], ['Default License Type', item.defaultLicenseTypeName],
+            ...(item.billingCycles?.length > 1 ? [['Verified Subscription Cycles', item.billingCycles.map(subscriptionBillingLabel).join(', ')]] : []),
             ['Status', statusLabel(item.status)],
         ] : values?.flatMap((value, index) => index === nameIndex ? [] : [[columns[index], value]]);
         setAction({ label, details });
@@ -309,6 +349,7 @@ function RecordsPanel({ definition, loading, records, actions, error, retry, han
         else {
             setQuery('');
             setFilter('');
+            setBillingFilter('');
         }
         searchRef.current?.focus();
     }
@@ -329,6 +370,13 @@ function RecordsPanel({ definition, loading, records, actions, error, retry, han
         <SearchBar subject={subject} input={input} inputRef={searchRef} onInput={setInput} onSubmit={search} maxLength={register ? 255 : undefined}
           placeholder={draftEditor ? 'Name, vendor, or account identifier' : undefined}/>
         <FilterControls filter={definition.filter} value={filter} onChange={selectFilter}>
+          {productEditor && <>
+            <label htmlFor={billingFilterId}>Billing Type</label>
+            <select id={billingFilterId} value={billingFilter} onChange={event => setBillingFilter(event.target.value)}>
+              <option value="">All</option>
+              {billingTypes.map(type => <option key={type}>{type}</option>)}
+            </select>
+          </>}
           {register && <>
             <label htmlFor={orderId}>Sort by</label>
             <select id={orderId} value={register.selection.order} onChange={event => register.change('order', event.target.value)}>
@@ -339,28 +387,27 @@ function RecordsPanel({ definition, loading, records, actions, error, retry, han
                 handleSessionError={handleSessionError}/>
           </>}
         </FilterControls>
-        {(input || query || filter || hasCommercial || clearDashboard || (register && register.selection.order !== defaultRegisterOrder)) &&
+        {optionalColumns.length > 0 && <ColumnVisibility columns={optionalColumns} shown={shownOptional} onChange={setShownOptional}/>}
+        {(input || query || filter || billingFilter || hasCommercial || clearDashboard || (register && register.selection.order !== defaultRegisterOrder)) &&
           <button className="admin-records-clear" type="button" onClick={clear}>Clear search and filters</button>}
       </div>
       {clearDashboard && <p className="admin-records-save-status">Portfolio filters from the IT Dashboard are applied.</p>}
 
 
       {savedStatus && <p className="admin-records-save-status" role="status">{savedStatus}</p>}
-      <AdminDataTable headingId={headingId} columns={columns} loading={loading} serverPagination={serverPagination}
-          paginationKey={JSON.stringify([query, filter])}
-          descriptionId={visibleRecords.length ? undefined : statusId} className="admin-records-table" scrollClassName="admin-records-table-scroll">
+      <AdminDataTable headingId={headingId} columns={tableColumns} loading={loading} serverPagination={serverPagination}
+          paginationKey={JSON.stringify([query, filter, billingFilter])}
+          descriptionId={visibleRecords.length ? undefined : statusId} className={('admin-records-table ' + tableClassName).trim()} scrollClassName="admin-records-table-scroll">
         {visibleRecords.map(record => {
             const { status } = record.item;
             const isDemo = record.item.isDemo === true || record.item.isDemoLicense === true;
             const isDraft = status === 'draft';
             const canEdit = Boolean(canEditProducts || (draftEditor
                 && (isDraft ? actions?.edit === true : status === 'active' && !isDemo && actions?.editActive === true)));
-            const purchaseReady = draftEditor && isDraft && !isDemo;
-            return <RecordRow key={record.id} columns={columns} record={record}
+            // Opening purchase, submission and activation are actions inside Add/Edit Subscription (Design §7.4).
+            return <RecordRow key={record.id} columns={columns} visibleIndexes={visibleIndexes} record={record}
                 nameIndex={nameIndex} searchTerm={searchTerm} onView={showAction} onEdit={showEditor}
-                showEdit={productEditor || draftEditor ? canEdit : !managerCatalog} canEdit={canEdit}
-                canActivate={purchaseReady && workspace !== 'manager' && actions?.activate === true}
-                canSubmit={purchaseReady && actions?.submit === true}/>;
+                showEdit={productEditor || draftEditor ? canEdit : !managerCatalog} canEdit={canEdit}/>;
         })}
       </AdminDataTable>
       {error ? (
@@ -420,13 +467,13 @@ function RecordsPanel({ definition, loading, records, actions, error, retry, han
               setSavedStatus('Product saved.');
               closeEditor();
           }}/>}
-      {editor && draftEditor && <SubscriptionEditor record={editor.record} activation={editor.mode === 'activate'}
-          submission={editor.mode === 'submit'} onClose={closeEditor} handleSessionError={handleSessionError} workspace={workspace}
-          onSaved={item => {
-              if (editor.mode === 'activate') {
+      {editor && draftEditor && <SubscriptionEditor record={editor.record} onClose={closeEditor} handleSessionError={handleSessionError}
+          workspace={workspace} listActions={actions} onDraftPersisted={onDraftSaved}
+          onSaved={(item, intent) => {
+              if (intent === 'activate') {
                   retry();
                   setSavedStatus('Subscription activated and license pool created.');
-              } else if (editor.mode === 'submit') {
+              } else if (intent === 'submit') {
                   retry();
                   setSavedStatus(item.subscriptionStatus === 'active' ? 'Subscription activated under the configured policy.'
                       : 'Subscription submitted for approval.');

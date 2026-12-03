@@ -3,13 +3,14 @@ import { X } from 'lucide-react';
 import { organizationApi, subscriptionOrganizationApi } from '../../../api/organization.api.js';
 import { licenseSetupApi } from '../../../api/license-setup.api.js';
 import { domainsApi, subscriptionApi } from '../../../api/subscription.api.js';
-import { PagedSelect } from '../../../components/common/PagedSelect.jsx';
+import { SearchableSelect } from '../../../components/common/SearchableSelect.jsx';
 
-import { SubscriptionOpeningPurchase } from './SubscriptionOpeningPurchase.jsx';
-import { costCenterLabel, productBillingCycle, statusLabel, subscriptionCycles } from './subscriptionPresentation.js';
+import { SubscriptionMoneyInput, subscriptionAmountInputPattern } from './SubscriptionMoneyInput.jsx';
+import { OpeningPurchaseFields, SubscriptionOpeningPurchase, readOpeningPurchase } from './SubscriptionOpeningPurchase.jsx';
+import { costCenterLabel, productBillingCycle, statusLabel, subscriptionBillingOptions } from './subscriptionPresentation.js';
 
 const scopeOptions = [
-    ['unassigned', 'Unassigned'], ['organization', 'Organization-wide'],
+    ['unassigned', 'No organization scope'], ['organization', 'Organization-wide'],
     ['buh', 'BUH'], ['division', 'Division'], ['department', 'Department'],
 ];
 const scopeDepth = { buh: 1, division: 2, department: 3 };
@@ -108,7 +109,44 @@ function CatalogSelect({ api, kind, parentField, parentId, ...props }) {
     const load = useCallback((signal, criteria) => api.catalogChoices(signal, {
         ...criteria, kind, ...(parentField && { [parentField]: parentId }),
     }), [api, kind, parentField, parentId]);
-    return <PagedSelect {...props} load={load}/>;
+    return <SearchableSelect {...props} load={load}/>;
+}
+
+// Subscriptions group optional details into collapsed sections; domains keep their open fieldsets.
+function FormSection({ title, collapsible, children }) {
+    return collapsible
+        ? <details className="subscription-form-section">
+            <summary>{title}</summary>
+            <div className="subscription-form-section-fields">{children}</div>
+        </details>
+        : <fieldset className="subscription-cost-fields"><legend>{title}</legend>{children}</fieldset>;
+}
+
+// The API accepts any three-letter code; offer common ones and keep any other code reachable.
+const commonCurrencies = ['INR', 'USD'];
+const OTHER_CURRENCY = 'other';
+
+function CurrencySelect({ label, value, onChange }) {
+    const code = value.trim().toUpperCase();
+    const [other, setOther] = useState(() => code !== '' && !commonCurrencies.includes(code));
+    const choice = other ? OTHER_CURRENCY : code;
+    return <div className="subscription-currency">
+        <label>{label}
+            <select value={choice} onChange={event => {
+                const next = event.target.value;
+                setOther(next === OTHER_CURRENCY);
+                onChange(next === OTHER_CURRENCY ? (commonCurrencies.includes(code) ? '' : code) : next);
+            }}>
+                <option value="">Not set</option>
+                {commonCurrencies.map(currency => <option key={currency} value={currency}>{currency}</option>)}
+                <option value={OTHER_CURRENCY}>Other…</option>
+            </select>
+        </label>
+        {other && <label>Other currency code
+            <input value={value} maxLength={3} placeholder="e.g. NZD" autoComplete="off"
+                onChange={event => onChange(event.target.value.toUpperCase())}/>
+        </label>}
+    </div>;
 }
 
 function namedOption(id, field, value) {
@@ -157,16 +195,31 @@ function initialDraft(item) {
             status: item.costCenterStatus,
         },
         currency: cost?.currency ?? '',
-        monthlyAmount: cost?.monthlyAmount ?? '',
+        monthlyAmount: idText(cost?.monthlyAmount),
         equivalentCurrency: cost?.equivalentCurrency ?? '',
-        equivalentAmount: cost?.equivalentAmount ?? '',
+        equivalentAmount: idText(cost?.equivalentAmount),
     };
 }
 
-function DraftFields({ item, domain, saving, setSaving, onClose, onSaved, handleSessionError, workspace }) {
+function DraftFields({ item: loadedItem, domain, saving, setSaving, onClose, onSaved, onDraftPersisted, handleSessionError, workspace,
+    purchaseActions }) {
+    // After Submit or Activate saves the draft, later attempts update that saved draft instead of creating another.
+    const [persisted, setPersisted] = useState(null);
+    const item = persisted ?? loadedItem;
     const [fields, setFields] = useState(() => initialDraft(item));
     const [error, setError] = useState('');
+    const [busyIntent, setBusyIntent] = useState('');
     const pending = useRef(false);
+    // §7.4: one form saves the draft, submits it for approval or activates it, as status, role and policy allow.
+    const imported = item?.importedPurchase === true;
+    const purchasable = !domain && (item == null || item.status === 'draft') && item?.isDemo !== true && item?.isDemoLicense !== true;
+    // Imported drafts keep opening purchase preparation (workbook prices and cost preview) before approval is configured.
+    const canPrepare = purchasable && imported && purchaseActions?.preparePurchase === true;
+    const canSubmit = purchasable && purchaseActions?.submit === true && (!imported || canPrepare);
+    const canActivate = purchasable && !imported && workspace !== 'manager' && purchaseActions?.activate === true;
+    const showPurchase = canSubmit || canActivate || canPrepare;
+    const seatless = item?.seatlessPurchase === true;
+    const types = useChoices(showPurchase && !seatless ? loadActiveTypes : null, undefined, handleSessionError);
     const { vendorId, productId, scopeType, buhId, divisionId, departmentId, costCenterId } = fields;
     const metadataOnly = item?.status === 'active';
     const depth = metadataOnly ? 0 : scopeDepth[scopeType] ?? 0;
@@ -228,6 +281,8 @@ function DraftFields({ item, domain, saving, setSaving, onClose, onSaved, handle
     async function submit(event) {
         event.preventDefault();
         if (pending.current || !ready) return;
+        const intent = event.nativeEvent?.submitter?.value || 'draft';
+        if ((intent === 'submit' && !canSubmit) || (intent === 'activate' && !canActivate)) return;
         setError('');
         const subscriptionName = fields.subscriptionName.trim();
         const currency = fields.currency.trim().toUpperCase();
@@ -240,12 +295,27 @@ function DraftFields({ item, domain, saving, setSaving, onClose, onSaved, handle
         }
         const hasCost = [currency, monthlyAmount, equivalentCurrency, equivalentAmount].some(Boolean);
         const validCurrency = value => /^[A-Z]{3}$/.test(value);
-        const validAmount = value => /^(?:0|[1-9]\d{0,11})(?:\.\d{1,2})?$/.test(value);
-        if (!metadataOnly && hasCost && (!validCurrency(currency) || !validAmount(monthlyAmount)
+        if (!metadataOnly && hasCost && (!validCurrency(currency) || !subscriptionAmountInputPattern.test(monthlyAmount)
             || ((equivalentCurrency || equivalentAmount) && (!validCurrency(equivalentCurrency)
-                || equivalentCurrency === currency || !validAmount(equivalentAmount))))) {
+                || equivalentCurrency === currency || !subscriptionAmountInputPattern.test(equivalentAmount))))) {
             setError('Enter a three-letter currency and monthly amount. An optional equivalent needs a different currency and amount.');
             return;
+        }
+        let purchase = null;
+        if (intent !== 'draft') {
+            const values = new FormData(event.currentTarget);
+            const value = name => String(values.get(name) ?? '').trim();
+            const usingWorkbookPrice = Boolean(item?.openingPurchase) && event.currentTarget.querySelector('input[type="hidden"][name="fixedPrice"]');
+            const result = readOpeningPurchase(value, {
+                seatless, choices: types.items ?? [], has: name => values.has(name), planName: fields.planName.trim(),
+                billingCycle: usingWorkbookPrice ? item.openingPurchase.billingCycle : fields.billingCycle,
+                renewalDate: fields.renewalDate, maximumAllowedUsers: fields.maximumAllowedUsers.trim(), endDate: fields.endDate,
+            });
+            if (result.error) {
+                setError(result.error);
+                return;
+            }
+            purchase = result.purchase;
         }
         const commercial = !domain || metadataOnly ? commercialPayload(fields, item, !metadataOnly) : {};
         if (metadataOnly && !Object.keys(commercial).length) {
@@ -261,96 +331,111 @@ function DraftFields({ item, domain, saving, setSaving, onClose, onSaved, handle
         };
         pending.current = true;
         setSaving(true);
+        setBusyIntent(intent);
+        let saved = null;
         try {
-            const saved = metadataOnly ? await api.updateCommercialMetadata(item.id, payload)
+            saved = metadataOnly ? await api.updateCommercialMetadata(item.id, payload)
                 : item ? await api.updateDraft(item.id, payload) : await api.createDraft(payload);
-            onSaved(saved);
+            if (!purchase) {
+                onSaved(saved, 'draft');
+                return;
+            }
+            const draft = saved.item ?? saved;
+            setPersisted(draft);
+            const send = intent === 'activate' ? subscriptionApi.activateLicensePurchase : subscriptionApi.submitForApproval;
+            onSaved(await send(draft.id, { revision: draft.revision, ...purchase }), intent);
         } catch (failure) {
-            if (!handleSessionError(failure)) setError(failure.message || 'Could not save the subscription. Try again.');
+            if (saved && purchase) onDraftPersisted?.(saved);
+            if (!handleSessionError(failure)) {
+                const action = intent === 'activate' ? 'activated' : 'submitted for approval';
+                setError(saved && purchase ? 'The draft was saved but could not be ' + action + '. ' + (failure.message || 'Try again.')
+                    : failure.message || 'Could not save the subscription. Try again.');
+            }
         } finally {
             pending.current = false;
             setSaving(false);
+            setBusyIntent('');
         }
     }
 
     const field = (name, definitions = generalFields) => <CommercialInput key={name} name={name}
         definition={definitions[name]} fields={fields} update={update} savedValue={item?.[name]}/>;
+    const collapsible = !domain;
+    const billingCycleSelect = <label>Billing cycle
+        <select value={fields.billingCycle} onChange={event => update('billingCycle', event.target.value)}>
+            <option value="">Unknown</option>
+            {subscriptionBillingOptions.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+        </select>
+    </label>;
 
-    return <form className="subscription-form" onSubmit={submit}>
+    // A browser cannot show a validation message inside a closed section, so open it first.
+    function revealInvalid(event) {
+        const section = event.target.closest('details');
+        if (section && !section.open) section.open = true;
+    }
+
+    return <form className="subscription-form" onSubmit={submit} onInvalidCapture={revealInvalid}>
         <fieldset className="subscription-form-fields" disabled={saving}>
-            {(!domain || metadataOnly) && <p>Status: {statusLabel(item?.status ?? 'draft')}</p>}
+            {(!domain || metadataOnly) && <p className="subscription-form-status">Status: {statusLabel(item?.status ?? 'draft')}</p>}
             {!metadataOnly && <>
             <label>{domain ? 'Domain name' : 'Subscription name'}
                 <input autoFocus required maxLength={255} value={fields.subscriptionName}
                     onChange={event => update('subscriptionName', event.target.value)}/>
             </label>
             <div className="subscription-form-row">
-                <CatalogSelect api={api} kind="vendors" label="Vendor" placeholder="Select vendor" required
+                <CatalogSelect api={api} kind="vendors" label="Vendor" placeholder="Search and select vendor" required
                     selected={fields.vendorIdChoice} onChange={option => selectChoice('vendorId', option)}
                     optionLabel={option => option.vendorName} handleSessionError={handleSessionError}/>
                 <CatalogSelect key={vendorId} api={api} kind="products" parentField="vendorId" parentId={vendorId}
-                    label="Product" placeholder={vendorId ? 'Select product' : 'Select a vendor first'} disabled={!vendorId} required
+                    label="Product" placeholder={vendorId ? 'Search and select product' : 'Select a vendor first'} disabled={!vendorId} required
                     selected={fields.productIdChoice} onChange={option => selectChoice('productId', option)}
                     optionLabel={option => option.productName} handleSessionError={handleSessionError}/>
             </div>
-            </>}
-            {(!domain || metadataOnly) && <fieldset className="subscription-cost-fields">
-                <legend>General information</legend>
-                {field('description')}
-                <div className="subscription-form-row">
-                    {field('subscriptionReferenceId')}{field('externalVendorAccountId')}
-                </div>
-                <div className="subscription-form-row">
-                    {contactFields.map(([key, label, kind]) => <CatalogSelect key={key} api={subscriptionApi} kind={kind}
-                        label={label} selected={fields[key + 'Choice']} onChange={option => selectChoice(key, option)}
-                        optionLabel={option => option.fullName} placeholder="Unassigned" handleSessionError={handleSessionError}/>)}
-                </div>
-            </fieldset>}
-            {!metadataOnly && <>
-            {domain && <label>Billing cycle
-                <select value={fields.billingCycle} onChange={event => update('billingCycle', event.target.value)}>
-                    <option value="">Unknown</option>
-                    {subscriptionCycles.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-                </select>
-            </label>}
             <div className="subscription-form-row">
+                {billingCycleSelect}
                 <label>Organizational scope
                     <select value={scopeType} onChange={event => update('scopeType', event.target.value)}>
                         {scopeOptions.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
                     </select>
                 </label>
-                {depth >= 1 && <ScopeSelect label="BUH" value={buhId} onChange={value => update('buhId', value)}
+            </div>
+            {depth >= 1 && <div className="subscription-form-row">
+                <ScopeSelect label="BUH" value={buhId} onChange={value => update('buhId', value)}
                     choice={buhs} options={eligibleBuhs} required={!savedUnownedScope}
                     name={item => item.name || item.headEmployee?.fullName || item.buhName || item.buhCode || 'BUH ' + item.id}
-                    placeholder={savedUnownedScope ? 'No parent BUH' : 'Select a BUH'}/>}
-            </div>
-            {depth >= 2 && <div className="subscription-form-row">
-                <ScopeSelect label="Division" value={divisionId} onChange={value => update('divisionId', value)}
+                    placeholder={savedUnownedScope ? 'No parent BUH' : 'Select a BUH'}/>
+                {depth >= 2 && <ScopeSelect label="Division" value={divisionId} onChange={value => update('divisionId', value)}
                     choice={divisions} options={eligibleDivisions} required={!savedOrphanDepartment} enabled={buhValid}
                     name={item => item.divisionName} placeholder={savedOrphanDepartment ? 'No parent Division'
-                        : buhValid ? 'Select a Division' : 'Select a BUH first'}/>
-                {depth >= 3 && <ScopeSelect label="Department" value={departmentId} onChange={value => update('departmentId', value)}
+                        : buhValid ? 'Select a Division' : 'Select a BUH first'}/>}
+            </div>}
+            {depth >= 3 && <div className="subscription-form-row">
+                <ScopeSelect label="Department" value={departmentId} onChange={value => update('departmentId', value)}
                     choice={departments} options={eligibleDepartments} enabled={buhValid && divisionValid}
-                    name={item => item.departmentName} placeholder={divisionValid ? 'Select a Department' : 'Select a Division first'}/>}
+                    name={item => item.departmentName} placeholder={divisionValid ? 'Select a Department' : 'Select a Division first'}/>
             </div>}
             <ChoiceError choice={buhs} label="BUHs"/>
             <ChoiceError choice={divisions} label="Divisions"/>
             <ChoiceError choice={departments} label="Departments"/>
-            {!domain && <CatalogSelect key={departmentId} api={api} kind="costCenters" parentField="departmentId"
-                parentId={departmentId} label="Cost Center" disabled={!canChooseCostCenter}
-                selected={fields.costCenterIdChoice} onChange={option => selectChoice('costCenterId', option)}
-                optionLabel={costCenterLabel} handleSessionError={handleSessionError}
-                placeholder={canChooseCostCenter ? 'No Cost Center' : 'Select a Department first'}/>}
-            {!domain && <fieldset className="subscription-cost-fields">
-                <legend>Subscription configuration</legend>
+            {!domain && <>
+            <div className="subscription-form-row">
+                <CurrencySelect label="Currency" value={fields.currency} onChange={value => update('currency', value)}/>
+                <SubscriptionMoneyInput label="Monthly amount" currency={fields.currency} billingCycle="monthly"
+                    value={fields.monthlyAmount} onValueChange={value => update('monthlyAmount', value)}/>
+            </div>
+            <p className="subscription-form-hint">Optional unverified source amount saved with the draft. Verified contractual
+                amounts are recorded when the opening purchase is confirmed.</p>
+            </>}
+            </>}
+            {(!domain || metadataOnly) && <div className="subscription-form-row">
+                {contactFields.map(([key, label, kind]) => <CatalogSelect key={key} api={subscriptionApi} kind={kind}
+                    label={label} selected={fields[key + 'Choice']} onChange={option => selectChoice(key, option)}
+                    optionLabel={option => option.fullName} placeholder="None" handleSessionError={handleSessionError}/>)}
+            </div>}
+            {!metadataOnly && <>
+            {!domain && <FormSection title="Subscription configuration" collapsible={collapsible}>
                 <div className="subscription-form-row">
-                    {field('planName', termFields)}
-                    <label>Billing cycle
-                        <select value={fields.billingCycle} onChange={event => update('billingCycle', event.target.value)}>
-                            <option value="">Unknown</option>
-                            {subscriptionCycles.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-                        </select>
-                    </label>
+                    {field('planName', termFields)}{field('maximumAllowedUsers', termFields)}
                 </div>
                 <div className="subscription-form-row">
                     {field('startDate', termFields)}{field('endDate', termFields)}
@@ -367,61 +452,87 @@ function DraftFields({ item, domain, saving, setSaving, onClose, onSaved, handle
                     </label>
                     {field('renewalNoticeDays', termFields)}
                 </div>}
-                {field('maximumAllowedUsers', termFields)}
                 <p>Set the license type and purchased quantity when confirming the opening purchase.</p>
-            </fieldset>}
-            <fieldset className="subscription-cost-fields">
-                <legend>{domain ? 'Source cost information' : 'Financial information'}</legend>
+            </FormSection>}
+            <FormSection title={domain ? 'Source cost information' : 'Financial details'} collapsible={collapsible}>
                 {!domain && field('purchaseOrderNumber', termFields)}
+                {domain && <>
                 <p>Optional. These amounts are saved with the draft as unverified source information.</p>
                 <div className="subscription-form-row">
-                    <label>Currency
-                        <input value={fields.currency} maxLength={3} onChange={event => update('currency', event.target.value)}/>
-                    </label>
-                    <label>Monthly amount
-                        <input value={fields.monthlyAmount} inputMode="decimal" maxLength={15}
-                            onChange={event => update('monthlyAmount', event.target.value)}/>
-                    </label>
-                </div>
+                <CurrencySelect label="Currency" value={fields.currency} onChange={value => update('currency', value)}/>
+                <SubscriptionMoneyInput label="Monthly amount" currency={fields.currency} billingCycle="monthly"
+                    value={fields.monthlyAmount} onValueChange={value => update('monthlyAmount', value)}/>
+            </div>
+                </>}
                 <div className="subscription-form-row">
                     <label>Equivalent currency
                         <input value={fields.equivalentCurrency} maxLength={3}
                             onChange={event => update('equivalentCurrency', event.target.value)}/>
                     </label>
-                    <label>Equivalent amount
-                        <input value={fields.equivalentAmount} inputMode="decimal" maxLength={15}
-                            onChange={event => update('equivalentAmount', event.target.value)}/>
-                    </label>
+                    <SubscriptionMoneyInput label="Equivalent amount" currency={fields.equivalentCurrency}
+                        value={fields.equivalentAmount} onValueChange={value => update('equivalentAmount', value)}/>
                 </div>
-            </fieldset>
+            </FormSection>
+            {showPurchase && <FormSection title={imported ? 'Opening purchase' : 'Purchase and activation'} collapsible={collapsible}>
+                <p>Required for Submit for Approval{canActivate ? ' and Save & Activate' : ''}. Plan, billing cycle and renewal date
+                    come from Subscription configuration.</p>
+                <ChoiceError choice={types} label="License types"/>
+                <OpeningPurchaseFields embedded item={item} types={types} seatless={seatless} preparation={imported}
+                    submission={!canActivate} billingCycle={fields.billingCycle} defaultCurrency={fields.currency.trim().toUpperCase()}
+                    defaultLicenseTypeId={fields.productIdChoice?.defaultLicenseTypeId} handleSessionError={handleSessionError}
+                    disabled={saving}/>
+                {canPrepare && !canSubmit && <p role="status">Finance approval configuration and submission access are required.
+                    The subscription stays in Draft.</p>}
+            </FormSection>}
             </>}
-            {(!domain || metadataOnly) && <fieldset className="subscription-cost-fields">
-                <legend>Additional information</legend>
+            {metadataOnly && !domain && <p className="subscription-form-hint">Price and seat changes for an active subscription use
+                Revise capacity in License Pools.</p>}
+            {(!domain || metadataOnly) && <FormSection title="Additional details" collapsible={collapsible}>
+                {field('description')}
+                <div className="subscription-form-row">
+                    {field('subscriptionReferenceId')}{field('externalVendorAccountId')}
+                </div>
+                {!domain && !metadataOnly && <CatalogSelect key={departmentId} api={api} kind="costCenters" parentField="departmentId"
+                    parentId={departmentId} label="Cost Center" disabled={!canChooseCostCenter}
+                    selected={fields.costCenterIdChoice} onChange={option => selectChoice('costCenterId', option)}
+                    optionLabel={costCenterLabel} handleSessionError={handleSessionError}
+                    placeholder={canChooseCostCenter ? 'No Cost Center' : 'Select a Department first'}/>}
                 {field('vendorPortalUrl')}{field('internalNotes')}
                 {item?.createdAt && <p>Created {item.createdAt}{item.createdByName ? ' by ' + item.createdByName : ''}</p>}
-            </fieldset>}
+            </FormSection>}
         </fieldset>
         {error && <p className="subscription-form-error" role="alert">{error}</p>}
-        <div className="admin-records-actions">
-            <button type="submit" className="admin-records-button admin-records-primary" disabled={!ready || saving}>
-                {saving ? 'Saving…' : metadataOnly ? 'Save Changes' : 'Save Draft'}
+        <div className="admin-records-actions subscription-form-actions">
+            <button type="submit" name="intent" value="draft" className={'admin-records-button' + (showPurchase ? '' : ' admin-records-primary')}
+                disabled={!ready || saving}>
+                {busyIntent === 'draft' ? 'Saving…' : metadataOnly ? 'Save Changes' : domain ? 'Save Draft' : 'Save as Draft'}
             </button>
+            {(canSubmit || canPrepare) && <button type="submit" name="intent" value="submit" className="admin-records-button admin-records-primary"
+                disabled={!canSubmit || !ready || saving || (!seatless && !types.items?.length)}>
+                {busyIntent === 'submit' ? 'Submitting…' : 'Submit for Approval'}
+            </button>}
+            {canActivate && <button type="submit" name="intent" value="activate" className="admin-records-button admin-records-primary"
+                disabled={!ready || saving || (!seatless && !types.items?.length)}>
+                {busyIntent === 'activate' ? 'Activating…' : 'Save & Activate'}
+            </button>}
             <button type="button" className="admin-records-button" onClick={onClose} disabled={saving}>Cancel</button>
         </div>
     </form>;
 }
 
 export function SubscriptionEditor({
-    record, domain = false, activation = false, submission = false, onClose, onSaved, handleSessionError, workspace,
+    record, domain = false, activation = false, submission = false, preparation = false, onClose, onSaved, onDraftPersisted,
+    handleSessionError, workspace, listActions,
 }) {
     const dialog = useRef(null);
     const title = useId();
     const [saving, setSaving] = useState(false);
     const load = domain ? getDomainDraft : getDraft;
     const detail = useChoices(record ? load : null, record?.id, handleSessionError);
-    const purchase = activation || submission;
-    const canSavePurchase = purchase && detail.items?.actions?.[submission ? 'submit' : 'activate'] === true;
-    const types = useChoices(canSavePurchase && !domain ? loadActiveTypes : null, undefined, handleSessionError);
+    const purchase = activation || submission || preparation;
+    const canSavePurchase = purchase && detail.items?.actions?.[preparation ? 'preparePurchase' : submission ? 'submit' : 'activate'] === true;
+    const seatless = domain || detail.items?.item?.seatlessPurchase === true;
+    const types = useChoices(canSavePurchase && !seatless ? loadActiveTypes : null, undefined, handleSessionError);
     useLayoutEffect(() => {
         const element = dialog.current;
         element.showModal();
@@ -438,22 +549,29 @@ export function SubscriptionEditor({
             <button type="button" aria-label="Close editor" className="admin-records-dialog-dismiss" disabled={saving} onClick={close}>
                 <X size={20} aria-hidden="true"/>
             </button>
-            <h2 id={title}>{submission ? 'Submit ' + (domain ? 'domain' : 'subscription') + ' for approval'
+            <h2 id={title}>{preparation ? 'Opening Purchase' : submission ? 'Submit ' + (domain ? 'domain' : 'subscription') + ' for approval'
                 : (activation ? 'Save & Activate ' : record ? 'Edit ' : 'Add ') + (domain ? 'Domain' : 'Subscription')}</h2>
             {detail.loading && <p role="status">Loading subscription details…</p>}
             <ChoiceError choice={detail} label="Subscription details"/>
             {purchase && detail.items && !canSavePurchase && <p role="alert">
-                {submission ? 'This subscription is not eligible for submission.' : 'This subscription is not eligible for activation.'}
+                {preparation ? 'This subscription is not available for opening purchase preparation.'
+                    : submission ? 'This subscription is not eligible for submission.' : 'This subscription is not eligible for activation.'}
             </p>}
             {canSavePurchase && <>
                 <ChoiceError choice={types} label="License types"/>
-                <SubscriptionOpeningPurchase item={detail.items.item} types={types} saving={saving} setSaving={setSaving} submission={submission} domain={domain}
+                <SubscriptionOpeningPurchase item={detail.items.item} types={types} saving={saving} setSaving={setSaving}
+                    submission={submission || preparation} domain={domain} seatless={seatless} preparation={preparation}
+                    approvalAvailable={!preparation || detail.items.actions.submit === true}
                     onClose={close} onReload={detail.retry} onSaved={onSaved} handleSessionError={handleSessionError}/>
             </>}
-            {!purchase && record && detail.items && !detail.items.actions?.edit &&
-                <p role="alert">This subscription is unavailable for editing.</p>}
+            {!purchase && record && detail.items && !detail.items.actions?.edit && <p role="alert">
+                {detail.items.item?.status === 'pending_approval'
+                    ? 'This subscription is pending approval. It cannot be edited until the request is decided or withdrawn.'
+                    : 'This subscription is unavailable for editing.'}</p>}
             {!purchase && (!record || detail.items?.actions?.edit) && <DraftFields item={detail.items?.item} domain={domain} saving={saving}
-                setSaving={setSaving} onClose={close} onSaved={onSaved} handleSessionError={handleSessionError} workspace={workspace}/>}
+                setSaving={setSaving} onClose={close} onSaved={onSaved} onDraftPersisted={onDraftPersisted}
+                handleSessionError={handleSessionError} workspace={workspace}
+                purchaseActions={record ? detail.items?.actions : listActions}/>}
         </div>
     </dialog>;
 }

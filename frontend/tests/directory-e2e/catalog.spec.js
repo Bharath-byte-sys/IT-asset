@@ -8,13 +8,14 @@ const vendors = Array.from({ length: 16 }, (_, index) => ({
     vendorName: 'Synthetic Vendor ' + String(index + 1).padStart(2, '0'),
     vendorCode: null,
     vendorCategory: index === 0 ? 'Software' : null,
-    website: null,
+    website: index === 0 ? 'https://synthetic-vendor.example.test' : null,
     status: index === 15 ? 'inactive' : 'active',
     subscriptionCount: index === 0 ? 1 : 0,
     monthlyCost: index === 0 ? [{ currency: 'USD', amount: '14.50' }] : null,
     contacts: [
         {
-            id: index + 100, contactName: 'Synthetic Buyer ' + (index + 1), contactPhone: '+00 555 0100',
+            id: index + 100, contactName: 'Synthetic Buyer ' + (index + 1),
+            contactPhone: index === 0 ? '+00 555 0191' : '+00 555 0100',
             contactEmail: 'buyer' + (index + 1) + '@example.test', isPrimary: true, status: 'active',
         },
     ],
@@ -70,7 +71,9 @@ async function useCatalogResponses(page, productFailure, canEdit = true) {
                 url.searchParams.set('kind', 'vendors');
                 return route.fulfill({ json: catalogChoices(url.searchParams, { vendors: state.items }) });
             }
-            return route.fulfill({ json: { items: state.items, actions } });
+            const status = url.searchParams.get('status');
+            const items = status ? state.items.filter(item => item.status === status) : state.items;
+            return route.fulfill({ json: { items, actions } });
         }
         if (method === 'GET' && vendor && !match[2]) {
             const item = {
@@ -84,12 +87,15 @@ async function useCatalogResponses(page, productFailure, canEdit = true) {
             expect(request.headers()['x-csrf-token']).toBe('synthetic-catalog-token');
             const payload = request.postDataJSON();
             state.writes.push({ path, payload, method });
-            if (payload.vendorName === vendors[0].vendorName && !vendor) {
+            if (!vendor && state.items.some(item => item.vendorName === payload.vendorName
+                || (payload.vendorCode && item.vendorCode?.toLowerCase() === payload.vendorCode.toLowerCase()))) {
                 return route.fulfill({
-                    status: 409, json: { error: { code: 'DUPLICATE_VENDOR', message: 'That vendor already exists.' } },
+                    status: 409, json: { error: { code: 'VENDOR_DUPLICATE', message: 'That vendor already exists.' } },
                 });
             }
             if (match?.[2]) {
+                if (state.vendorStatusFailure) return route.fulfill({ status: 409,
+                    json: { error: { code: 'VENDOR_SAVE_CONFLICT', message: 'Vendor status changed elsewhere. Try again.' } } });
                 vendor.status = payload.status;
                 return route.fulfill({ json: { item: vendor } });
             }
@@ -152,20 +158,39 @@ async function useCatalogResponses(page, productFailure, canEdit = true) {
 
 test('catalog pages display API records with related names, vendor pagination, search, and status filter', async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
-    const { calls } = await useCatalogResponses(page);
+    const { calls, products: fixtureProducts, items: fixtureVendors } = await useCatalogResponses(page);
+    Object.assign(fixtureVendors[1], { subscriptionCount: 2, draftSubscriptionCount: 2, monthlyCost: null });
+    Object.assign(fixtureVendors[2], { id: 9001, subscriptionCount: 1, draftSubscriptionCount: 0, monthlyCost: [{ currency: 'INR', amount: '123456.5' }] });
+    fixtureProducts[0].defaultBillingType = 'monthly';
+    fixtureProducts[1].billingCycles = ['monthly', 'yearly'];
+    fixtureProducts.push({ ...fixtureProducts[1], id: 3, productName: 'Synthetic Spares', status: 'active', billingCycles: [] });
     await page.goto(home + 'vendors');
 
     const vendorTable = page.getByRole('table', { name: 'Vendor directory', exact: true });
     await expect(vendorTable.getByRole('columnheader')).toHaveText([
-        'Vendor ID', 'Vendor Name', 'Vendor Category', 'Website', 'Contact Person', 'Contact Email', 'Contact Number',
-        'Number of Subscriptions', 'Total Monthly Cost', 'Status', 'Actions',
+        'Vendor Name', 'Vendor Category', 'Contact Person', 'Contact Email',
+        'Subscriptions', 'Monthly Cost', 'Status', 'Actions',
     ]);
     await expect(vendorTable.locator('tbody tr')).toHaveCount(15);
     const first = vendorTable.locator('tbody tr').first();
     await expect(first.getByRole('cell')).toHaveText([
-        '1', vendors[0].vendorName, 'Software', 'Not provided', vendors[0].contacts[0].contactName,
-        vendors[0].contacts[0].contactEmail, '+00 555 0100', '1', 'USD 14.50', 'Active', /View\s*Edit\s*Deactivate/,
+        vendors[0].vendorName, 'Software', vendors[0].contacts[0].contactName,
+        vendors[0].contacts[0].contactEmail, '1', 'USD 14.50', 'Active', /View\s*Edit\s*Deactivate/,
     ]);
+    await expect(vendorTable.getByRole('columnheader', { name: 'Subscriptions', exact: true })).toHaveCSS('text-align', 'center');
+    await expect(vendorTable.getByRole('columnheader', { name: 'Monthly Cost', exact: true })).toHaveCSS('text-align', 'end');
+    await expect(first.getByRole('cell', { name: 'USD 14.50', exact: true })).toHaveCSS('text-align', 'end');
+    const draftOnly = vendorTable.locator('tbody tr').nth(1);
+    const pendingCost = draftOnly.locator('.vendor-cost-pending');
+    await expect(pendingCost).toHaveAttribute('title', 'Subscription not activated');
+    await expect(pendingCost.locator('[aria-hidden="true"]')).toHaveText('—');
+    await expect(draftOnly.getByRole('cell').nth(5)).toHaveText('—Subscription not activated');
+    await expect(vendorTable.locator('tbody tr').nth(2).getByRole('cell').nth(5)).toHaveText('₹1,23,456.50');
+    await expect(vendorTable.locator('tbody tr').nth(3).getByRole('cell').nth(5)).toHaveText('Not provided');
+    await draftOnly.getByRole('button', { name: 'View ' + vendors[1].vendorName, exact: true }).click();
+    await expect(page.getByRole('dialog', { name: vendors[1].vendorName, exact: true })
+        .locator('.vendor-cost-note')).toHaveText('Subscription not activated');
+    await page.keyboard.press('Escape');
     const view = first.getByRole('button', { name: 'View ' + vendors[0].vendorName, exact: true });
     const edit = first.getByRole('button', { name: 'Edit ' + vendors[0].vendorName, exact: true });
     await expect(view.locator('svg.lucide-eye')).toHaveAttribute('aria-hidden', 'true');
@@ -173,6 +198,8 @@ test('catalog pages display API records with related names, vendor pagination, s
     expect((await view.boundingBox()).y).toBe((await edit.boundingBox()).y);
     await view.click();
     const details = page.getByRole('dialog', { name: vendors[0].vendorName, exact: true });
+    await expect(details.getByText(vendors[0].website, { exact: true })).toBeVisible();
+    await expect(details.getByText(vendors[0].contacts[0].contactPhone, { exact: true })).toBeVisible();
     await expect(details.getByText(vendors[0].contacts[0].contactEmail)).toBeVisible();
     await expect(details.getByText(subscription.subscriptionName)).toBeVisible();
     await expect(details.getByText(products[0].productName, { exact: true }).first()).toBeVisible();
@@ -184,25 +211,81 @@ test('catalog pages display API records with related names, vendor pagination, s
     await expect(vendorTable.locator('tbody tr')).toHaveCount(1);
     await expect(vendorTable.getByRole('cell', { name: vendors[15].vendorName, exact: true })).toBeVisible();
     const search = page.getByRole('searchbox', { name: 'Search vendors', exact: true });
-    await search.fill(vendors[0].vendorName.toLowerCase());
+    for (const term of [vendors[0].vendorName.toLowerCase(), vendors[0].website, vendors[0].contacts[0].contactPhone]) {
+        await search.fill(term);
+        await page.getByRole('button', { name: 'Search', exact: true }).click();
+        await expect(vendorTable.locator('tbody tr')).toHaveCount(1);
+        await expect(vendorTable.getByRole('cell', { name: vendors[0].vendorName, exact: true })).toBeVisible();
+    }
+    await search.fill('9001');
     await page.getByRole('button', { name: 'Search', exact: true }).click();
     await expect(vendorTable.locator('tbody tr')).toHaveCount(1);
-    await expect(vendorTable.getByRole('cell', { name: vendors[0].vendorName, exact: true })).toBeVisible();
+    await expect(vendorTable.getByRole('cell', { name: vendors[2].vendorName, exact: true })).toBeVisible();
+    await expect(vendorTable.getByRole('cell', { name: '9001', exact: true })).toHaveCount(0);
     await page.getByRole('button', { name: 'Clear search and filters', exact: true }).click();
 
     await page.getByRole('button', { name: 'Filter', exact: true }).click();
     await page.getByRole('combobox', { name: 'Status', exact: true }).selectOption({ label: 'Inactive' });
     await expect(vendorTable.locator('tbody tr')).toHaveCount(1);
     await expect(vendorTable.getByRole('cell', { name: vendors[15].vendorName, exact: true })).toBeVisible();
+    await page.getByRole('combobox', { name: 'Status', exact: true }).selectOption({ label: 'All' });
+    const categoryFilter = page.getByRole('combobox', { name: 'Vendor Category', exact: true });
+    await expect(categoryFilter.locator('option')).toHaveText(['All', 'Software & SaaS', 'Cloud & Hosting',
+        'Domain Registration', 'Telecommunications', 'IT Hardware', 'IT Services', 'Other', 'Software', 'Not provided']);
+    await categoryFilter.selectOption({ label: 'Software' });
+    await expect(vendorTable.locator('tbody tr')).toHaveCount(1);
+    await expect(vendorTable.getByRole('cell', { name: vendors[0].vendorName, exact: true })).toBeVisible();
+    await categoryFilter.selectOption({ label: 'Not provided' });
+    await expect(vendorTable.locator('tbody tr')).toHaveCount(15);
+    await categoryFilter.selectOption({ label: 'Telecommunications' });
+    await expect(page.getByText('No records match your search or filters.')).toBeVisible();
+    await page.getByRole('button', { name: 'Clear search and filters', exact: true }).click();
+    await expect(vendorTable.locator('tbody tr')).toHaveCount(15);
 
     await page.getByRole('link', { name: 'Products', exact: true }).click();
     const productTable = page.getByRole('table', { name: 'Product catalog', exact: true });
     await expect(productTable.getByRole('columnheader')).toHaveText([
-        'Product ID', 'Product Name', 'Vendor Name', 'Product Category', 'Billing Type', 'Status', 'Actions',
+        'Product Name', 'Vendor Name', 'Product Category', 'Billing Type', 'Status', 'Actions',
     ]);
-    await expect(productTable.locator('tbody tr')).toHaveCount(2);
+    await expect(productTable.locator('tbody tr')).toHaveCount(3);
     const product = productTable.locator('tbody tr').filter({ hasText: products[0].productName });
-    await expect(product.getByRole('cell').first()).toHaveText('1');
+    await expect(product.getByRole('cell').first()).toHaveText(products[0].productName);
+    await expect(product.getByRole('cell', { name: 'Monthly', exact: true })).toBeVisible();
+    await expect(productTable.getByRole('cell', { name: 'Multiple billing cycles', exact: true })).toBeVisible();
+    await expect(productTable.getByRole('cell', { name: 'Not provided', exact: true })).toBeVisible();
+    await expect(productTable.locator('tbody tr').first().getByRole('cell')).toHaveCount(6);
+    const productSearch = page.getByRole('searchbox', { name: 'Search products', exact: true });
+    await productSearch.fill(products[0].categoryName);
+    await page.getByRole('button', { name: 'Search', exact: true }).click();
+    await expect(productTable.locator('tbody tr')).toHaveCount(1);
+    await productSearch.fill('3');
+    await page.getByRole('button', { name: 'Search', exact: true }).click();
+    await expect(productTable.locator('tbody tr')).toHaveCount(1);
+    await expect(productTable.locator('tbody tr').first().getByRole('cell').first()).toHaveText('Synthetic Spares');
+    await expect(productTable.locator('tbody tr').first().getByRole('cell', { name: 'Not provided', exact: true })).toBeVisible();
+    await page.getByRole('button', { name: 'Clear search and filters', exact: true }).click();
+    await expect(productTable.locator('tbody tr')).toHaveCount(3);
+    await page.getByRole('button', { name: 'Filter', exact: true }).click();
+    await page.getByRole('combobox', { name: 'Status', exact: true }).selectOption({ label: 'Inactive' });
+    await expect(productTable.locator('tbody tr')).toHaveCount(1);
+    await expect(productTable.locator('tbody tr').first().getByRole('cell').first()).toHaveText(products[1].productName);
+    const billingType = page.getByRole('combobox', { name: 'Billing Type', exact: true });
+    await billingType.selectOption('Monthly');
+    await expect(page.getByText('No records match your search or filters.')).toBeVisible();
+    await billingType.selectOption('Multiple billing cycles');
+    await expect(productTable.locator('tbody tr')).toHaveCount(1);
+    await page.getByRole('button', { name: 'View ' + products[1].productName, exact: true }).click();
+    const mixedProduct = page.getByRole('dialog', { name: products[1].productName });
+    await expect(mixedProduct.getByText('Multiple billing cycles', { exact: true })).toBeVisible();
+    await expect(mixedProduct.getByText('Monthly, Yearly', { exact: true })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await page.getByRole('combobox', { name: 'Status', exact: true }).selectOption({ label: 'All' });
+    await billingType.selectOption('Not provided');
+    await expect(productTable.locator('tbody tr')).toHaveCount(1);
+    await expect(productTable.getByRole('cell', { name: 'Synthetic Spares', exact: true })).toBeVisible();
+    await page.getByRole('button', { name: 'Clear search and filters', exact: true }).click();
+    await expect(billingType).toHaveValue('');
+    await expect(productTable.locator('tbody tr')).toHaveCount(3);
     await expect(product.getByRole('cell', { name: products[0].vendorName, exact: true })).toBeVisible();
     await expect(product.getByRole('cell', { name: products[0].categoryName, exact: true })).toBeVisible();
 
@@ -212,20 +295,21 @@ test('catalog pages display API records with related names, vendor pagination, s
     await expect(categoryTable.getByRole('cell', { name: categories[0].description, exact: true })).toBeVisible();
     await page.reload();
     await expect(categoryTable.getByRole('cell', { name: categories[0].categoryName, exact: true })).toBeVisible();
-    expect(new Set(calls)).toEqual(new Set(['/vendors', '/vendors/1', '/products', '/product-categories']));
+    expect(new Set(calls)).toEqual(new Set(['/vendors', '/vendors/1', '/vendors/2', '/products', '/product-categories']));
 });
 
 test('category and product forms refresh counts, retain inactive assignments, and protect domain classification', async ({ page }) => {
     const state = await useCatalogResponses(page);
     state.categories.push({ id: 3, categoryName: 'Domain Registration', status: 'active', isProtected: true });
-    state.products.push({ id: 3, vendorId: 1, categoryId: 3, productName: 'Synthetic Domain Product', status: 'active', hasSubscriptions: true });
+    state.products.push({ id: 3, vendorId: 1, categoryId: 3, productName: 'Synthetic Domain Product', status: 'active', hasSubscriptions: true,
+        billingCycles: ['yearly', 'two_year'] });
 
     await page.goto(home + 'product-categories');
     const table = page.getByRole('table', { name: 'Product category catalog' });
     const summary = page.getByLabel('Product category summary');
     await expect(summary.locator('dd')).toHaveText(['3', '2', '1']);
     await expect(table.getByRole('columnheader')).toHaveText([
-        'Category ID', 'Category Name', 'Description', 'Number of Products', 'Status', 'Actions',
+        'Category Name', 'Description', 'Products', 'Status', 'Actions',
     ]);
 
     const domain = table.getByRole('row').filter({ hasText: 'Domain Registration' });
@@ -247,16 +331,25 @@ test('category and product forms refresh counts, retain inactive assignments, an
     await expect(summary.locator('dd')).toHaveText(['4', '3', '1']);
 
     const created = table.getByRole('row').filter({ hasText: 'Fixture category' });
-    await expect(created.getByRole('cell').nth(3)).toHaveText('0');
+    await expect(created.getByRole('cell').nth(2)).toHaveText('0');
     await created.getByRole('button', { name: 'Edit Fixture category' }).click();
     await expect(edit.getByLabel('Description')).toHaveValue('A category for this test');
     await edit.getByLabel('Category Name').fill('Renamed fixture category');
     await edit.getByRole('button', { name: 'Save Category' }).click();
     const renamed = table.getByRole('row').filter({ hasText: 'Renamed fixture category' });
-    await expect(renamed.getByRole('cell').first()).toHaveText('4');
+    await expect(renamed.getByRole('cell').first()).toHaveText('Renamed fixture category');
+    await expect(table.getByRole('columnheader', { name: 'Products', exact: true })).toHaveCSS('text-align', 'center');
     await renamed.getByRole('button', { name: 'View Renamed fixture category' }).click();
-    await expect(page.getByRole('dialog', { name: 'View Category' }).getByText('A category for this test')).toBeVisible();
+    const categoryView = page.getByRole('dialog', { name: 'View Category' });
+    await expect(categoryView.getByText('A category for this test')).toBeVisible();
+    await expect(categoryView.getByText('Category ID', { exact: true })).toBeVisible();
     await page.keyboard.press('Escape');
+    const categorySearch = page.getByRole('searchbox', { name: 'Search product categories', exact: true });
+    await categorySearch.fill('4');
+    await page.getByRole('button', { name: 'Search', exact: true }).click();
+    await expect(table.locator('tbody tr')).toHaveCount(1);
+    await expect(renamed).toHaveCount(1);
+    await page.getByRole('button', { name: 'Clear search and filters', exact: true }).click();
 
     await page.getByRole('link', { name: 'Products', exact: true }).click();
     await page.getByRole('button', { name: 'Add Product', exact: true }).click();
@@ -264,10 +357,23 @@ test('category and product forms refresh counts, retain inactive assignments, an
     const select = addProduct.getByRole('combobox', { name: 'Product Category' });
     await expect(select.locator('option', { hasText: 'Renamed fixture category' })).toHaveCount(1);
     await expect(select.locator('option', { hasText: 'Synthetic Equipment' })).toHaveCount(0);
+    await expect(addProduct.getByRole('searchbox')).toHaveCount(0);
+    await expect(addProduct.getByLabel('Status')).toHaveValue('active');
+    await expect(addProduct.getByLabel('Default License Type')).toBeHidden();
     await addProduct.getByLabel('Product Name').fill('Fixture product');
-    await addProduct.getByRole('combobox', { name: 'Vendor', exact: true }).selectOption('1');
     await select.selectOption('4');
-    await addProduct.getByLabel('Default Billing Type').fill('monthly');
+    await addProduct.getByRole('button', { name: 'Save Product' }).click();
+    expect(await addProduct.getByRole('combobox', { name: 'Vendor', exact: true })
+        .evaluate(element => element.validationMessage)).toBe('Select a vendor.');
+    const vendorPicker = addProduct.getByRole('combobox', { name: 'Vendor', exact: true });
+    await vendorPicker.fill(vendors[0].vendorName);
+    await addProduct.getByRole('option', { name: vendors[0].vendorName, exact: true }).click();
+    await expect(vendorPicker).toHaveValue(vendors[0].vendorName);
+    const billing = addProduct.getByLabel('Default Billing Type');
+    await expect(billing.locator('option')).toHaveText(['Not set', 'Monthly', 'Quarterly', 'Half yearly', 'Yearly',
+        'Two year', 'Three year', 'Other multi-year', 'One time']);
+    await billing.selectOption('monthly');
+    await addProduct.getByText('Additional details', { exact: true }).click();
     await addProduct.getByLabel('Default License Type').selectOption('4');
     await addProduct.getByLabel('Website').fill('https://example.test/product');
     await addProduct.getByRole('button', { name: 'Save Product' }).click();
@@ -275,20 +381,21 @@ test('category and product forms refresh counts, retain inactive assignments, an
     expect(state.writes.at(-1)).toMatchObject({ method: 'POST', path: '/products', payload: { categoryId: 4, vendorId: 1, defaultLicenseTypeId: 4, defaultBillingType: 'monthly' } });
 
     await page.getByRole('link', { name: 'Product Categories', exact: true }).click();
-    await expect(renamed.getByRole('cell').nth(3)).toHaveText('1');
+    await expect(renamed.getByRole('cell').nth(2)).toHaveText('1');
     await renamed.getByRole('button', { name: 'Deactivate Renamed fixture category' }).click();
     await page.getByRole('dialog', { name: 'Deactivate Category' }).getByRole('button', { name: 'Deactivate Category' }).click();
     await expect(summary.locator('dd')).toHaveText(['4', '2', '2']);
     await page.reload();
-    await expect(renamed.getByRole('cell').nth(3)).toHaveText('1');
+    await expect(renamed.getByRole('cell').nth(2)).toHaveText('1');
 
     await page.getByRole('link', { name: 'Products', exact: true }).click();
     await page.getByRole('button', { name: 'Edit Fixture product' }).click();
     const editProduct = page.getByRole('dialog', { name: 'Edit Product' });
-    await expect(editProduct.getByRole('combobox', { name: 'Vendor', exact: true })).toHaveValue('1');
+    await expect(editProduct.getByRole('combobox', { name: 'Vendor', exact: true })).toHaveValue(vendors[0].vendorName);
     await expect(editProduct.getByLabel('Default Billing Type')).toHaveValue('monthly');
     await expect(editProduct.getByRole('combobox', { name: 'Product Category' }).locator('option:checked')).toHaveText('Renamed fixture category (Inactive)');
     await expect(editProduct.getByRole('combobox', { name: 'Product Category' }).locator('option', { hasText: 'Domain Registration' })).toHaveCount(1);
+    await editProduct.getByText('Additional details', { exact: true }).click();
     await expect(editProduct.getByLabel('Default License Type')).toHaveValue('4');
     await editProduct.getByLabel('Default License Type').selectOption('5');
     await editProduct.getByLabel('Description').fill('Updated without replacing the inactive category');
@@ -303,6 +410,7 @@ test('category and product forms refresh counts, retain inactive assignments, an
     await expect(productView.getByText('Fixture shared seat')).toBeVisible();
     await expect(productView.getByText('https://example.test/product')).toBeVisible();
     await expect(productView.getByText('Updated without replacing the inactive category')).toBeVisible();
+    await expect(productView.getByText('Product ID', { exact: true })).toBeVisible();
     await page.keyboard.press('Escape');
 
     await page.getByRole('button', { name: 'Edit Synthetic Subscription Tool' }).click();
@@ -311,6 +419,9 @@ test('category and product forms refresh counts, retain inactive assignments, an
 
     await page.getByRole('button', { name: 'Edit Synthetic Domain Product' }).click();
     await expect(editProduct.getByRole('combobox', { name: 'Product Category' })).toBeDisabled();
+    const mixedDefault = editProduct.getByLabel('Default Billing Type');
+    await expect(mixedDefault).toHaveValue('');
+    await expect(mixedDefault).toHaveAccessibleDescription('Verified subscription cycles are Yearly, 2 years.');
     await page.keyboard.press('Escape');
 
     await page.getByRole('link', { name: 'Product Categories', exact: true }).click();
@@ -322,29 +433,68 @@ test('category and product forms refresh counts, retain inactive assignments, an
 test('vendor forms save, retain values on a conflict, and reload the saved status', async ({ page }) => {
     await page.setViewportSize({ width: 375, height: 850 });
     const state = await useCatalogResponses(page);
+    state.items.at(-1).vendorCode = 'fixture-vendor';
     await page.goto(home + 'vendors');
     const region = page.getByRole('region', { name: 'Vendor directory', description: 'Scroll to see more columns' });
     expect(await region.evaluate(element => element.scrollWidth > element.clientWidth)).toBe(true);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     await page.getByRole('button', { name: 'Add Vendor', exact: true }).click();
     const add = page.getByRole('dialog', { name: 'Add Vendor' });
-    await add.getByLabel('Vendor Name').fill(vendors[0].vendorName);
-    await add.getByLabel('Vendor Category').fill('Equipment');
+    const name = add.getByLabel('Vendor Name');
+    const category = add.getByRole('combobox', { name: 'Vendor Category' });
+    const additional = add.getByText('Additional Details', { exact: true });
+    const website = add.getByLabel('Website');
+    const saveAdd = add.getByRole('button', { name: 'Save Vendor' });
+    await expect(website).toBeHidden();
+    await expect(add.getByLabel('Status')).toHaveValue('active');
+    await saveAdd.click();
+    await expect(name).toBeFocused();
+    expect(state.writes).toHaveLength(0);
+
+    await name.fill(vendors[0].vendorName);
+    await category.click();
+    await expect(add.getByRole('listbox', { name: 'Vendor Category' }).getByRole('option')).toHaveText([
+        'Software & SaaS', 'Cloud & Hosting', 'Domain Registration', 'Telecommunications',
+        'IT Hardware', 'IT Services', 'Other', 'No category',
+    ]);
+    await category.fill('hardware');
+    await expect(add.getByRole('listbox', { name: 'Vendor Category' }).getByRole('option')).toHaveText(['IT Hardware']);
+    await category.press('Enter');
+    await expect(category).toHaveValue('IT Hardware');
+
+    await additional.click();
+    await website.fill('invalid address');
+    await additional.click();
+    await saveAdd.click();
+    await expect(website).toBeVisible();
+    expect(state.writes).toHaveLength(0);
+    await website.fill('https://vendor.example.test');
     await add.getByRole('textbox', { name: 'Address', exact: true }).fill('Fixture first address');
     await add.getByLabel('GST Number').fill('27AAPFU0939F1ZV');
+    await add.getByLabel('Notes').fill('Preserve these notes');
+    await additional.click();
     await add.getByLabel('Contact Person').fill('Fixture Contact');
     await add.getByLabel('Contact Email').fill('fixture-contact@example.test');
-    await add.getByRole('button', { name: 'Save Vendor' }).click();
+    await add.getByLabel('Contact Number').fill('+00 555 0100');
+    await saveAdd.click();
     await expect(add.getByRole('alert')).toHaveText('That vendor already exists.');
-    await expect(add.getByLabel('Vendor Category')).toHaveValue('Equipment');
-    await add.getByLabel('Vendor Name').fill('Fixture Vendor');
-    await add.getByRole('button', { name: 'Save Vendor' }).click();
+    await expect(category).toHaveValue('IT Hardware');
+
+    await name.fill('Fixture Vendor');
+    await expect(add.getByLabel('Vendor Code')).toHaveValue('FIXTURE-VENDOR-2');
+    state.items[14].vendorCode = 'FIXTURE-VENDOR-2';
+    await saveAdd.click();
+    await expect(add.getByLabel('Vendor Code')).toHaveValue('FIXTURE-VENDOR-3');
+    await expect(add.getByRole('alert')).toHaveText('That vendor already exists.');
+    await saveAdd.click();
     await expect(add).toBeHidden();
     await expect(page.getByText('Vendor saved.', { exact: true })).toBeVisible();
     expect(state.writes.at(-1)).toMatchObject({
         path: '/vendors', method: 'POST',
-        payload: { vendorName: 'Fixture Vendor', vendorCode: 'FIXTURE-VENDOR', address: 'Fixture first address',
-            gstNumber: '27AAPFU0939F1ZV', contact: { contactName: 'Fixture Contact', contactEmail: 'fixture-contact@example.test' } },
+        payload: { vendorName: 'Fixture Vendor', vendorCode: 'FIXTURE-VENDOR-3', vendorCategory: 'IT Hardware',
+            website: 'https://vendor.example.test', address: 'Fixture first address', notes: 'Preserve these notes',
+            gstNumber: '27AAPFU0939F1ZV', status: 'active',
+            contact: { contactName: 'Fixture Contact', contactEmail: 'fixture-contact@example.test', contactPhone: '+00 555 0100' } },
     });
 
     const search = page.getByRole('searchbox', { name: 'Search vendors' });
@@ -354,21 +504,33 @@ test('vendor forms save, retain values on a conflict, and reload the saved statu
     await row.getByRole('button', { name: 'Edit Fixture Vendor' }).click();
     const edit = page.getByRole('dialog', { name: 'Edit Vendor' });
     await expect(edit.getByLabel('Contact Email')).toHaveValue('fixture-contact@example.test');
-    await expect(edit.getByLabel('Vendor Code')).toHaveValue('FIXTURE-VENDOR');
+    await expect(edit.getByLabel('Contact Number')).toHaveValue('+00 555 0100');
+    await expect(edit.getByLabel('Vendor Code')).toHaveValue('FIXTURE-VENDOR-3');
     await expect(edit.getByLabel('Vendor Code')).not.toBeEditable();
+    await expect(edit.getByLabel('GST Number')).toBeHidden();
+    await edit.getByText('Additional Details', { exact: true }).click();
+    await expect(edit.getByLabel('Website')).toHaveValue('https://vendor.example.test');
     await expect(edit.getByLabel('GST Number')).toHaveValue('27AAPFU0939F1ZV');
     await expect(edit.getByRole('textbox', { name: 'Address', exact: true })).toHaveValue('Fixture first address');
     await edit.getByRole('textbox', { name: 'Address', exact: true }).fill('Fixture second address');
+    await edit.getByText('Additional Details', { exact: true }).click();
+    const editCategory = edit.getByRole('combobox', { name: 'Vendor Category' });
+    await expect(editCategory).toHaveValue('IT Hardware');
+    await editCategory.fill('hosting');
+    await edit.getByRole('option', { name: 'Cloud & Hosting', exact: true }).click();
     await edit.getByLabel('Contact Number').fill('+00 555 0101');
+    await edit.getByRole('combobox', { name: 'Status', exact: true }).selectOption('inactive');
+    const reason = edit.getByLabel('Status change reason');
     await edit.getByRole('button', { name: 'Save Vendor' }).click();
-    await expect(row.getByRole('cell', { name: '+00 555 0101' })).toBeVisible();
-    expect(state.writes.at(-1)).toMatchObject({ path: '/vendors/17', method: 'PATCH', payload: { contact: { id: 200 } } });
-
-    await row.getByRole('button', { name: 'Deactivate Fixture Vendor' }).click();
-    const deactivate = page.getByRole('dialog', { name: 'Deactivate Vendor' });
-    await deactivate.getByLabel('Status change reason').fill('Fixture vendor review');
-    await deactivate.getByRole('button', { name: 'Deactivate Vendor' }).click();
+    await expect(reason).toBeFocused();
+    await reason.fill('Fixture vendor review');
+    await edit.getByRole('button', { name: 'Save Vendor' }).click();
     await expect(row.getByRole('cell', { name: 'Inactive', exact: true })).toBeVisible();
+    expect(state.writes.at(-1)).toMatchObject({ path: '/vendors/17', method: 'PATCH', payload: {
+        vendorCategory: 'Cloud & Hosting', address: 'Fixture second address', status: 'inactive',
+        reason: 'Fixture vendor review', contact: { id: 200, contactPhone: '+00 555 0101' },
+    } });
+    expect(state.writes.at(-1).payload).not.toHaveProperty('gstNumber');
     await page.reload();
     await search.fill('Fixture Vendor');
     await page.getByRole('button', { name: 'Search', exact: true }).click();
@@ -376,15 +538,64 @@ test('vendor forms save, retain values on a conflict, and reload the saved statu
 
     await row.getByRole('button', { name: 'View Fixture Vendor' }).click();
     const view = page.getByRole('dialog', { name: 'Fixture Vendor' });
+    await expect(view.getByText('https://vendor.example.test', { exact: true })).toBeVisible();
+    await expect(view.getByText('+00 555 0101', { exact: true })).toBeVisible();
     await expect(view.getByText('Fixture second address')).toBeVisible();
     await expect(view.getByText('27AAPFU0939F1ZV')).toBeVisible();
+    await expect(view.getByText('Preserve these notes')).toBeVisible();
     await page.keyboard.press('Escape');
     await row.getByRole('button', { name: 'Activate Fixture Vendor' }).click();
     const activate = page.getByRole('dialog', { name: 'Activate Vendor' });
-    await activate.getByLabel('Status change reason').fill('Fixture approved');
-    await activate.getByRole('button', { name: 'Activate Vendor' }).click();
+    await expect(activate.getByRole('combobox', { name: 'Status', exact: true })).toHaveValue('active');
+    await activate.getByLabel('Reason for Status Change').fill('Fixture approved');
+    await activate.getByRole('button', { name: 'Save Status' }).click();
     await expect(row.getByRole('cell', { name: 'Active', exact: true })).toBeVisible();
     expect(state.writes.at(-1)).toEqual({ path: '/vendors/17/status', method: 'PATCH', payload: { status: 'active', reason: 'Fixture approved' } });
+});
+
+test('vendor status confirmation validates the reason and refreshes only after the API confirms the change', async ({ page }) => {
+    const state = await useCatalogResponses(page);
+    const { vendorName, id } = state.items[0];
+    await page.goto(home + 'vendors');
+    const row = page.getByRole('row').filter({ has: page.getByRole('cell', { name: vendorName, exact: true }) });
+    const deactivate = row.getByRole('button', { name: 'Deactivate ' + vendorName });
+    const confirm = page.getByRole('dialog', { name: 'Deactivate Vendor' });
+    await deactivate.click();
+    await expect(confirm.getByText(vendorName, { exact: true })).toBeVisible();
+    const status = confirm.getByRole('combobox', { name: 'Status', exact: true });
+    await expect(status).toHaveValue('inactive');
+    await confirm.getByRole('button', { name: 'Cancel' }).click();
+    await expect(confirm).toBeHidden();
+    expect(state.writes).toHaveLength(0);
+
+    await deactivate.click();
+    const reason = confirm.getByLabel('Reason for Status Change');
+    const save = confirm.getByRole('button', { name: 'Save Status' });
+    await reason.fill('   ');
+    await save.click();
+    await expect(confirm.getByRole('alert')).toHaveText('Enter a reason for the status change.');
+    await reason.fill('  Contract ended.  ');
+    await status.selectOption('active');
+    await save.click();
+    await expect(confirm.getByRole('alert')).toHaveText('Choose a different status.');
+    expect(state.writes).toHaveLength(0);
+
+    await status.selectOption('inactive');
+    state.vendorStatusFailure = true;
+    await save.click();
+    await expect(confirm.getByRole('alert')).toHaveText('Vendor status changed elsewhere. Try again.');
+    await expect(reason).toHaveValue('  Contract ended.  ');
+    expect(state.items[0].status).toBe('active');
+
+    state.vendorStatusFailure = false;
+    await save.click();
+    await expect(confirm).toBeHidden();
+    await expect(page.getByRole('status').filter({ hasText: 'Vendor deactivated.' })).toBeVisible();
+    await expect(row.getByRole('cell', { name: 'Inactive', exact: true })).toBeVisible();
+    expect(state.writes.at(-1)).toEqual({ path: '/vendors/' + id + '/status', method: 'PATCH',
+        payload: { status: 'inactive', reason: 'Contract ended.' } });
+    await page.reload();
+    await expect(row.getByRole('cell', { name: 'Inactive', exact: true })).toBeVisible();
 });
 
 test('Admin can add and edit a secondary vendor contact without changing the original contact', async ({ page }) => {
@@ -395,6 +606,12 @@ test('Admin can add and edit a secondary vendor contact without changing the ori
     const editButton = page.getByRole('button', { name: 'Edit ' + vendor.vendorName, exact: true });
     const edit = page.getByRole('dialog', { name: 'Edit Vendor' });
     await editButton.click();
+    const category = edit.getByRole('combobox', { name: 'Vendor Category' });
+    await expect(category).toHaveValue('Software');
+    await category.click();
+    await expect(edit.getByRole('option', { name: 'Software', exact: true })).toBeVisible();
+    await category.press('Escape');
+    await expect(edit).toBeVisible();
     await edit.getByRole('combobox', { name: 'Vendor contact' }).selectOption('');
     await edit.getByLabel('Contact Person').fill('Alternate billing contact');
     await edit.getByLabel('Contact Email').fill('alternate@example.test');
@@ -403,6 +620,8 @@ test('Admin can add and edit a secondary vendor contact without changing the ori
     expect(state.writes.at(-1).payload.contact).toEqual({
         contactName: 'Alternate billing contact', contactEmail: 'alternate@example.test', contactPhone: null,
     });
+    expect(state.writes.at(-1).payload).not.toHaveProperty('vendorCategory');
+    expect(vendor.vendorCategory).toBe('Software');
     const alternate = vendor.contacts.find(contact => contact.contactEmail === 'alternate@example.test');
     expect(vendor.contacts[0]).toEqual(original);
     expect(alternate).toBeDefined();
@@ -416,6 +635,27 @@ test('Admin can add and edit a secondary vendor contact without changing the ori
         id: alternate.id, contactName: 'Alternate billing contact', contactEmail: 'alternate@example.test', contactPhone: '+00 555 0120',
     });
     expect(vendor.contacts[0]).toEqual(original);
+});
+
+test('vendor code suggestions include inactive vendors when the directory is filtered', async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    const state = await useCatalogResponses(page);
+    state.items.at(-1).vendorCode = 'FIXTURE-VENDOR';
+    await page.goto(home + 'vendors?status=active');
+    const addButton = page.getByRole('button', { name: 'Add Vendor', exact: true });
+    await addButton.click();
+    const add = page.getByRole('dialog', { name: 'Add Vendor' });
+    const name = add.getByLabel('Vendor Name');
+    const code = add.getByLabel('Vendor Code');
+    await name.fill('Fixture Vendor');
+    await expect(code).toHaveValue('FIXTURE-VENDOR-2');
+    const [nameBounds, codeBounds] = await Promise.all([name.boundingBox(), code.boundingBox()]);
+    expect(nameBounds.y).toBe(codeBounds.y);
+    expect(nameBounds.x).toBeLessThan(codeBounds.x);
+    await add.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect(add).toBeHidden();
+    await expect(addButton).toBeFocused();
+    expect(state.writes).toHaveLength(0);
 });
 
 test('vendor controls respect the returned mutation capability', async ({ page }) => {

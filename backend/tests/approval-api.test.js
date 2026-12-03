@@ -6,6 +6,7 @@ const test = require('node:test');
 const express = require('express');
 const { newAuthToken } = require('../src/modules/auth/auth.service.js');
 const { createApprovalRoutes } = require('../src/modules/approvals/approvals.routes.js');
+const { requiresApproval } = require('../src/modules/approvals/approvals.service.js');
 const { errorHandler } = require('../src/middleware/errorHandler.js');
 const { readApprovalQuery, readPolicyInput, readDecision, readApprovalId } = require('../src/modules/approvals/approvals.validation.js');
 
@@ -51,6 +52,15 @@ async function expectError(response, status, code) {
   assert.equal(response.status, status);
   assert.equal((await response.json()).error.code, code);
 }
+
+test('imported purchases require a separate decision even when the amount is below the configured threshold', () => {
+  const threshold = { mode: 'threshold', thresholdAmount: '1000.00', currency: 'USD' };
+  assert.equal(requiresApproval(threshold, '100.00', 'USD'), false);
+  assert.equal(requiresApproval(threshold, '100.00', 'USD', { importedPurchase: true }), true);
+  assert.equal(requiresApproval(threshold, '100.00', 'INR', { importedPurchase: true }), true);
+  assert.throws(() => requiresApproval({ mode: 'disabled' }, '100.00', 'USD', { importedPurchase: true }),
+    { code: 'APPROVAL_POLICY_UNCONFIGURED' });
+});
 
 test('approval configuration and decisions enforce the existing staff grants, full sessions and CSRF', async t => {
   const calls = [];

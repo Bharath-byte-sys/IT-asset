@@ -175,6 +175,14 @@ async function setup(page, firstUser = manager, { extraGrants = [], domainPurcha
     return state;
 }
 
+
+async function chooseOption(scope, label, option, search = typeof option === 'string' ? option : '') {
+    const box = scope.getByRole('combobox', { name: label, exact: true });
+    await box.fill(search);
+    await scope.getByRole('listbox', { name: label, exact: true })
+        .getByRole('option', typeof option === 'string' ? { name: option, exact: true } : { name: option }).click();
+}
+
 test('Manager logs in to a data-backed dashboard and can navigate, refresh, use themes, and log out on mobile', async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 850 });
     const state = await setup(page, null);
@@ -368,20 +376,20 @@ test('Manager browses all 17 non-domain and 31 domain fixture records and saves 
     await page.getByRole('button', { name: 'Add Subscription' }).click();
     const add = page.getByRole('dialog', { name: 'Add Subscription' });
     await add.getByLabel('Subscription name').fill('A Manager saved fixture');
-    await add.getByRole('combobox', { name: 'Vendor', exact: true }).selectOption(String(vendor.id));
-    await add.getByRole('combobox', { name: 'Product', exact: true }).selectOption(String(product.id));
+    await chooseOption(add, 'Vendor', vendor.vendorName);
+    await chooseOption(add, 'Product', product.productName);
     await add.getByRole('combobox', { name: 'Organizational scope', exact: true }).selectOption('department');
     await add.getByRole('combobox', { name: 'BUH', exact: true }).selectOption(String(buh.id));
     await add.getByRole('combobox', { name: 'Division', exact: true }).selectOption(String(division.id));
     await add.getByRole('combobox', { name: 'Department', exact: true }).selectOption(String(department.id));
     await expect(add.getByRole('button', { name: /activate|submit for approval|archive/i })).toHaveCount(0);
-    await add.getByRole('button', { name: 'Save Draft' }).click();
+    await add.getByRole('button', { name: 'Save as Draft' }).click();
     await expect(register.getByText('A Manager saved fixture', { exact: true })).toBeVisible();
     expect(state.writes[0].payload).toMatchObject({ scopeType: 'department', scopeId: department.id });
     await page.getByRole('button', { name: 'Edit A Manager saved fixture' }).click();
     const edit = page.getByRole('dialog', { name: 'Edit Subscription' });
     await edit.getByLabel('Subscription name').fill('A Manager updated fixture');
-    await edit.getByRole('button', { name: 'Save Draft' }).click();
+    await edit.getByRole('button', { name: 'Save as Draft' }).click();
     await expect(register.getByText('A Manager updated fixture', { exact: true })).toBeVisible();
     await page.reload();
     await expect(register.getByText('A Manager updated fixture', { exact: true })).toBeVisible();
@@ -404,8 +412,8 @@ test('Manager browses all 17 non-domain and 31 domain fixture records and saves 
     await page.getByRole('button', { name: 'Add Domain' }).click();
     const addDomain = page.getByRole('dialog', { name: 'Add Domain' });
     await addDomain.getByLabel('Domain name').fill('new-fixture-domain.test');
-    await addDomain.getByRole('combobox', { name: 'Vendor', exact: true }).selectOption(String(domainVendor.id));
-    await addDomain.getByRole('combobox', { name: 'Product', exact: true }).selectOption(String(domainProduct.id));
+    await chooseOption(addDomain, 'Vendor', domainVendor.vendorName);
+    await chooseOption(addDomain, 'Product', domainProduct.productName);
     await addDomain.getByRole('button', { name: 'Save Draft' }).click();
     await expect(page.getByText('Domain draft saved.', { exact: true })).toBeVisible();
     await page.getByRole('searchbox', { name: 'Search domains' }).fill('new-fixture-domain.test');

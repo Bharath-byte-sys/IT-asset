@@ -9,6 +9,25 @@ const permissionsByRole = new Map(Object.entries(dashboardPolicy).map(([role, { 
 const permissionCodes = new Set([...permissionsByRole.values()].flatMap((codes) => [...codes]));
 const expectedGrantCount = [...permissionsByRole.values()].reduce((count, codes) => count + codes.size, 0);
 
+// Business Users need organization.finance.view to open their scoped Business Dashboard
+// (docs/assetcentral-staff-role-permission-audit.md: dashboard.business_user.view and organization.finance.view).
+// It sits outside the baseline matrix above, so provision it here to survive a fresh database restore.
+// Data stays limited to each user's user_organization_scopes grants; this adds no other role grant.
+async function ensureBusinessFinancePermission(transaction, businessRoleId) {
+  const code = organizationAccessPermissions.viewFinance;
+  await transaction('permissions')
+    .insert({ code, description: 'View organization spend on the Business dashboard within granted scopes' })
+    .onConflict('code').ignore();
+  const permission = await transaction('permissions').where({ code }).first('id');
+  if (!permission) throw new Error('The Business dashboard finance permission could not be provisioned.');
+  await transaction('role_permissions').insert({ role_id: businessRoleId, permission_id: permission.id })
+    .onConflict(['role_id', 'permission_id']).ignore();
+  const grants = await transaction('role_permissions').where({ permission_id: permission.id }).select('role_id');
+  if (grants.length !== 1 || grants[0].role_id !== businessRoleId) {
+    throw new Error('organization.finance.view must be granted to the business_user role only.');
+  }
+}
+
 exports.seed = async function seed(knex) {
   await knex.transaction(async (transaction) => {
     const [[identity]] = await transaction.raw('SELECT DATABASE() AS database_name');
@@ -63,6 +82,7 @@ exports.seed = async function seed(knex) {
       [...codes].map((code) => ({ role_id, permission_id: permissionIdsByCode.get(code) })));
     if (missingGrants.length) await transaction('role_permissions').insert(missingGrants);
     await ensureOrganizationPermission(transaction);
+    await ensureBusinessFinancePermission(transaction, roles.find(({ code }) => code === 'business_user').id);
 
     const savedGrants = await readDashboardGrants();
     if (savedGrants.length !== expectedGrantCount || savedGrants.some(({ role_id, code }) =>

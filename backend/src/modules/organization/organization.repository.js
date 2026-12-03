@@ -89,7 +89,8 @@ function createOrganizationRepository(database = getDatabase) {
         .select(...headFields, 'head_division.id as division_id', 'head_division.division_name')
         .orderBy('buh_code')
         .orderBy('b.id');
-      if (id !== undefined) buhs.where('b.id', id);
+      // Archived sample units stay readable by ID but leave the organization lists.
+      if (id !== undefined) buhs.where('b.id', id); else buhs.whereNull('b.archived_at');
       const rows = await buhs;
       if (!rows.length) return [];
       const divisions = await db('divisions as v')
@@ -118,7 +119,7 @@ function createOrganizationRepository(database = getDatabase) {
         .select(...divisionFields, 'v.status as division_status', ...headFields, ...divisionImpactFields(db))
         .orderBy('v.division_name')
         .orderBy('v.id');
-      if (id !== undefined) divisions.where('v.id', id);
+      if (id !== undefined) divisions.where('v.id', id); else divisions.whereNull('v.archived_at');
       if (buhId !== undefined) divisions.where('v.buh_id', buhId);
       return (await divisions).map((row) => ({
         ...divisionSummary(row),
@@ -131,11 +132,12 @@ function createOrganizationRepository(database = getDatabase) {
       const departments = db('departments as d')
         .leftJoin('divisions as v', 'v.id', 'd.division_id')
         .leftJoin('buh_master as b', 'b.id', 'v.buh_id')
+        .leftJoin('employees as h', 'h.id', 'b.head_employee_id')
         .modify(selectBuhFields, db, hideEmployeeBuhCodes)
-        .select(...departmentFields, ...divisionFields, 'd.status as department_status', 'v.status as division_status')
+        .select(...departmentFields, ...divisionFields, 'd.status as department_status', 'v.status as division_status', ...headFields)
         .orderBy('d.department_name')
         .orderBy('d.id');
-      if (id !== undefined) departments.where('d.id', id);
+      if (id !== undefined) departments.where('d.id', id); else departments.whereNull('d.archived_at');
       if (buhId !== undefined) departments.where('v.buh_id', buhId);
       if (divisionId !== undefined) departments.where('d.division_id', divisionId);
       return (await departments).map((row) => ({
@@ -145,6 +147,7 @@ function createOrganizationRepository(database = getDatabase) {
           row.division_status === 'active' && (row.buh_id == null || row.buh_status === 'Active'),
         division: parentDivision(row),
         buh: parentBuh(row),
+        headEmployee: headEmployee(row),
       }));
     }
 
@@ -163,7 +166,7 @@ function createOrganizationRepository(database = getDatabase) {
 
     async function listCostCenters({ q, status, buhId, divisionId, departmentId, page = 1, pageSize = 15,
       hideEmployeeBuhCodes = false } = {}) {
-      const query = costCenterRows();
+      const query = costCenterRows().whereNull('c.archived_at');
       if (buhId !== undefined) query.where('b.id', buhId);
       if (divisionId !== undefined) query.where('v.id', divisionId);
       if (departmentId !== undefined) query.where('d.id', departmentId);
@@ -181,7 +184,7 @@ function createOrganizationRepository(database = getDatabase) {
       const resultPage = Math.min(page, totalPages);
       const rows = await costCenterFields(query, hideEmployeeBuhCodes).orderBy('c.cost_center_code').orderBy('c.id')
         .limit(pageSize).offset((resultPage - 1) * pageSize);
-      const totals = await db('cost_centers').first(
+      const totals = await db('cost_centers').whereNull('archived_at').first(
         db.raw('COUNT(*) AS total'), db.raw("SUM(status = 'active') AS active"), db.raw("SUM(status = 'inactive') AS inactive"),
       );
       return {
@@ -307,7 +310,8 @@ function createOrganizationRepository(database = getDatabase) {
 
     async function listEmployeeDirectory({ page, pageSize, sort = 'fullName', direction = 'asc', hideEmployeeCode = false,
       hideEmployeeBuhCodes = false, includeManagedAccountStatus = false, ...filters } = {}) {
-      const query = matchEmployeeRows(employeeRows(), { ...filters, hideEmployeeCode });
+      // Archived sample employees keep their immutable history but leave the directory.
+      const query = matchEmployeeRows(employeeRows().whereNull('e.archived_at'), { ...filters, hideEmployeeCode });
       const { count } = await query.clone().count('e.id as count').first();
       const total = Number(count);
       const size = pageSize ?? Math.max(total, 1);
@@ -315,7 +319,7 @@ function createOrganizationRepository(database = getDatabase) {
       const resultPage = Math.min(page ?? 1, totalPages);
       const rows = await orderEmployeeRows(employeeFields(query, hideEmployeeCode, hideEmployeeBuhCodes, includeManagedAccountStatus), sort, direction, hideEmployeeCode)
         .limit(size).offset((resultPage - 1) * size);
-      const totals = await db('employees as e').first(
+      const totals = await db('employees as e').whereNull('e.archived_at').first(
         db.raw('COUNT(*) AS total'),
         db.raw('SUM(e.is_active AND e.exit_date IS NULL) AS active'),
         db.raw('SUM(NOT e.is_active AND e.exit_date IS NULL) AS inactive'),
@@ -357,6 +361,13 @@ function createOrganizationRepository(database = getDatabase) {
 
     function findBuh(id) {
       return locked(db('buh_master').where({ id }).first('id', 'buh_code', 'buh_name', 'head_employee_id', 'status'));
+    }
+
+    // Another BUH (any status) already headed by this employee, excluding the BUH being edited.
+    function findBuhHeadedBy(employeeId, excludeBuhId = null) {
+      const query = db('buh_master').where({ head_employee_id: employeeId });
+      if (excludeBuhId != null) query.whereNot({ id: excludeBuhId });
+      return locked(query.first('id'));
     }
 
     async function buhHasDivisions(id) {
@@ -495,7 +506,7 @@ function createOrganizationRepository(database = getDatabase) {
 
     return {
       history: organizationHistoryRepository(db),
-      listBuh, listDivisions, listDepartments, listEmployees, findBuh, buhHasDivisions, findDivision, findDepartment, findEmployee,
+      listBuh, listDivisions, listDepartments, listEmployees, findBuh, findBuhHeadedBy, buhHasDivisions, findDivision, findDepartment, findEmployee,
       findEmployeeForTransfer, transferEmployeeDepartment, listEmployeeDirectory, getEmployee, listEmployeeManagers,
       findEmployeeProfile, findEmployeeCode, findEmployeeEmail, insertEmployee, updateEmployeeProfile,
       updateEmployeeActiveStatus, addEmployeeAuditEvent, addCentralAuditEvent, lockLinkedAccount,

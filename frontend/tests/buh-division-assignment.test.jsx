@@ -95,6 +95,6 @@ it('prevents assignment to an inactive BUH', async () => {
     const user = userEvent.setup();
     const { dialog, division } = await openBuh(user);
     expect(dialog.getByText('Activate this BUH before assigning a division.')).toBeInTheDocument();
-    expect(within(division).getByRole('option', { name: 'Unassigned Division (Unassigned)' })).toBeDisabled();
+    expect(within(division).getByRole('option', { name: 'Unassigned Division (No BUH)' })).toBeDisabled();
     expect(dialog.getByRole('button', { name: 'Assign division' })).toBeDisabled();
 });

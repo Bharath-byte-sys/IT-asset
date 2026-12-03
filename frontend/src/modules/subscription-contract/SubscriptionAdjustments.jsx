@@ -1,7 +1,8 @@
 import { useCallback, useRef, useState } from 'react';
 import { contractApi } from '../../api/subscription-contract.api.js';
 import { getFinancialDetails } from '../../api/financial.api.js';
-import { formatFinanceMoney } from '../finance/finance-presentation.js';
+import { SubscriptionMoneyInput } from '../admin/records/SubscriptionMoneyInput.jsx';
+import { formatSubscriptionMoney } from '../admin/records/subscriptionPresentation.js';
 import { ContractResourceStatus, stringFields, useContractResource } from './ContractResource.jsx';
 import { SubscriptionDocumentDisclosure } from './SubscriptionDocuments.jsx';
 
@@ -12,12 +13,12 @@ function adjustmentValues(values) {
     return [
         ['Quantity', values?.quantity],
         [values?.pricingModel === 'fixed' ? 'Fixed price' : 'Unit price',
-            formatFinanceMoney(values?.currency, values?.unitPrice)],
-        ['Discount', formatFinanceMoney(values?.currency, values?.discountAmount)],
+            formatSubscriptionMoney(values?.currency, values?.unitPrice, values?.billingCycle, values?.billingMonths) ?? '\u2014'],
+        ['Discount', formatSubscriptionMoney(values?.currency, values?.discountAmount) ?? '\u2014'],
         ['Tax rate', values?.taxPercentage != null ? values.taxPercentage + '%' : null],
-        ['Tax amount', formatFinanceMoney(values?.currency, values?.taxAmount)],
-        ['Total', formatFinanceMoney(values?.currency, values?.totalAmount)],
-        ['Monthly equivalent', formatFinanceMoney(values?.currency, values?.monthlyEquivalent)],
+        ['Tax amount', formatSubscriptionMoney(values?.currency, values?.taxAmount) ?? '\u2014'],
+        ['Total', formatSubscriptionMoney(values?.currency, values?.totalAmount, values?.billingCycle, values?.billingMonths) ?? '\u2014'],
+        ['Monthly equivalent', formatSubscriptionMoney(values?.currency, values?.monthlyEquivalent, 'monthly') ?? '\u2014'],
     ];
 }
 
@@ -106,12 +107,12 @@ function AdjustmentForm({ subscriptionId, period, handleSessionError, onBusy, on
                         defaultValue={period.quantity ?? ''} required/></label>
                 </div>
                 <div className="subscription-form-row">
-                    <label>{fixed ? 'Corrected fixed price' : 'Corrected unit price'} ({period.currency})
-                        <input name="price" inputMode="decimal" pattern={pricePattern} maxLength={15}
-                            defaultValue={(fixed ? period.fixedPrice ?? period.unitPrice : period.unitPrice) ?? ''} required/>
-                    </label>
-                    <label>Discount amount<input name="discountAmount" inputMode="decimal" pattern={pricePattern}
-                        maxLength={15} defaultValue={period.discountAmount ?? ''}/></label>
+                    <SubscriptionMoneyInput label={(fixed ? 'Corrected fixed price' : 'Corrected unit price') + ' (' + period.currency + ')'}
+                        currency={period.currency} billingCycle={period.billingCycle} billingMonths={period.billingMonths}
+                        name="price" pattern={pricePattern}
+                        defaultValue={(fixed ? period.fixedPrice ?? period.unitPrice : period.unitPrice) ?? ''} required/>
+                    <SubscriptionMoneyInput label="Discount amount" currency={period.currency} name="discountAmount"
+                        pattern={pricePattern} defaultValue={period.discountAmount ?? ''}/>
                 </div>
                 <label>Tax rate (%)<input name="taxPercentage" inputMode="decimal" pattern="[0-9]{1,3}([.][0-9]{1,4})?"
                     maxLength={8} defaultValue={period.taxPercentage ?? ''}/></label>
@@ -154,7 +155,7 @@ function AdjustmentEditor({ subscriptionId, handleSessionError, onBusy, onSave, 
                 <select value={periodId} disabled={saving} onChange={event => setPeriodId(event.target.value)}>
                     <option value="">Select a financial period</option>
                     {periods.map(item => <option key={item.id} value={item.id}>
-                        {item.effectiveFrom} · {formatFinanceMoney(item.currency, item.totalAmount) ?? 'Amount unavailable'}
+                        {item.effectiveFrom} · {formatSubscriptionMoney(item.currency, item.totalAmount, item.billingCycle, item.billingMonths) ?? '\u2014'}
                     </option>)}
                 </select>
             </label>

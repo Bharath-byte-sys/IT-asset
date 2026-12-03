@@ -50,18 +50,67 @@ async function hasPostedMonths(db, subscriptionId, from, to) {
   return false;
 }
 
-async function listRules(db, subscriptionId) {
-  const rows = await db(rulesTable).where('subscription_id', subscriptionId).whereNotNull('rule_set_id')
-    .select('rule_set_id as id', 'allocation_method as method', 'department_id as departmentId',
-      'allocation_percentage as percentage', 'manual_amount as amount', 'manual_currency as currency',
-      isoDay(db, 'effective_from', 'effectiveFrom'), isoDay(db, 'effective_to', 'effectiveTo'))
-    .orderBy('effective_from', 'desc').orderBy('department_id').orderBy('id');
+function groupRuleSets(rows) {
   const bySet = new Map();
   for (const { departmentId, percentage, amount, ...rule } of rows) {
     if (!bySet.has(rule.id)) bySet.set(rule.id, { ...rule, targets: [] });
     if (departmentId != null) bySet.get(rule.id).targets.push({ departmentId, percentage, amount });
   }
   return [...bySet.values()];
+}
+
+function ruleRows(db) {
+  return db(rulesTable).whereNotNull('rule_set_id')
+    .select('rule_set_id as id', 'allocation_method as method', 'department_id as departmentId',
+      'allocation_percentage as percentage', 'manual_amount as amount', 'manual_currency as currency',
+      isoDay(db, 'effective_from', 'effectiveFrom'), isoDay(db, 'effective_to', 'effectiveTo'))
+    .orderBy('effective_from', 'desc').orderBy('department_id').orderBy('id');
+}
+
+async function listRules(db, subscriptionId) {
+  return groupRuleSets(await ruleRows(db).where('subscription_id', subscriptionId));
+}
+
+// Saved rule sets for many subscriptions, each tagged with its subscription (read-only overview).
+async function listRuleSets(db, subscriptionIds) {
+  if (!subscriptionIds.length) return [];
+  const rows = await ruleRows(db).whereIn('subscription_id', subscriptionIds).select('subscription_id as subscriptionId');
+  return groupRuleSets(rows);
+}
+
+// Month posting state and posted amounts for many subscriptions (read-only overview).
+async function readMonthSummaries(db, subscriptionIds, month) {
+  if (!subscriptionIds.length) return [];
+  const periodMonth = monthStart(month);
+  const [controls, ledger] = await Promise.all([
+    db(monthsTable).whereIn('subscription_id', subscriptionIds).where('period_month', periodMonth)
+      .select('subscription_id as subscriptionId', 'approval_reference as approvalReference',
+        'posted_at as postedAt', 'closed_at as closedAt'),
+    db(ledgerTable).whereIn('subscription_id', subscriptionIds).where('period_month', periodMonth)
+      .groupBy('subscription_id', 'currency', 'bucket')
+      .select('subscription_id as subscriptionId', 'currency', 'bucket', db.raw('SUM(amount) AS amount'),
+        db.raw('MIN(is_locked) AS locked')),
+  ]);
+  const summaries = new Map();
+  const summary = id => {
+    if (!summaries.has(id)) summaries.set(id, { subscriptionId: id, control: null, amounts: [], locked: true });
+    return summaries.get(id);
+  };
+  for (const control of controls) summary(Number(control.subscriptionId)).control = control;
+  for (const { subscriptionId, locked, ...amount } of ledger) {
+    const item = summary(Number(subscriptionId));
+    item.amounts.push(amount);
+    item.locked &&= Number(locked) === 1;
+  }
+  return [...summaries.values()].map(({ subscriptionId, control, amounts, locked }) => {
+    const legacy = !control && amounts.length > 0;
+    const closed = control?.closedAt || (legacy && locked);
+    return {
+      subscriptionId, month, status: closed ? 'closed' : (control?.postedAt || legacy ? 'posted' : 'unposted'),
+      approvalReference: control?.approvalReference ?? null, postedAt: control?.postedAt ?? null,
+      closedAt: control?.closedAt ?? null, amounts,
+    };
+  });
 }
 
 async function prepareRule(db, subscriptionId, input) {
@@ -211,6 +260,8 @@ async function closeMonth(db, subscriptionId, month, actorId, ipAddress) {
 function createCostAllocationRepository(database = getDatabase) {
   return {
     listRules: (id, db = database()) => listRules(db, id),
+    listRuleSets: (ids, db = database()) => listRuleSets(db, ids),
+    readMonthSummaries: (ids, month, db = database()) => readMonthSummaries(db, ids, month),
     addRule: (id, input, actor, { validate, ipAddress } = {}) =>
       database().transaction(db => addRule(db, id, input, actor, validate, ipAddress)),
     readMonth: (id, month) => database().transaction(db => readMonth(db, id, month), { readOnly: true }),

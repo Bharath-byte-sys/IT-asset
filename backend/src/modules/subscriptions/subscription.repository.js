@@ -7,6 +7,7 @@ const { writeAuditEvent } = require('../audit/audit.service.js');
 const { readPolicy } = require('../approvals/approvals.repository.js');
 const { currentFinancialRecord } = require('./subscription-financial.repository.js');
 const { readLookups } = require('./subscription-lookups.repository.js');
+const { isWorkbookPurchase, isSeatlessPurchase, openingPurchaseSource } = require('./subscription-opening-source.js');
 const { occupiedLicenseSeats } = require('../licenses/license-operational-metrics.js');
 const {
   draftRevision, isDemoLicenseReference, metadataColumns, noteMarker, packDraftNotes,
@@ -72,12 +73,14 @@ function readSourceEntries(provenance) {
 
 function toSubscription(row, { includeSourceIdentifier = false, includeInternalNotes = false, domainOnly = false,
   nonDomainOnly = false } = {}) {
-  const { currency, totalAmount, monthlyEquivalent, internalNotes, updatedAt, savedBuhId, savedDivisionId,
+  const { currency, totalAmount, monthlyEquivalent, financialBillingMonths, internalNotes, updatedAt, savedBuhId, savedDivisionId, purchaseCategory,
     costCenterId, costCenterCode, costCenterName, costCenterStatus, ...subscription } = row;
   const { original, metadata } = readDraftNotes(internalNotes);
   const sourceIdentifier = metadata.provenance?.workbookSource?.values?.['Domain ID'];
   const sourceRecordType = metadata.provenance?.recordType;
-  const sourceEntries = nonDomainOnly ? readSourceEntries(metadata.provenance) : [];
+  const provenance = metadata.provenance;
+  const sourceEntries = nonDomainOnly || (domainOnly && includeSourceIdentifier) ? readSourceEntries(provenance) : [];
+  const importedPurchase = row.status === 'draft' && isWorkbookPurchase(provenance);
   return {
     ...subscription,
     ...(Object.hasOwn(subscription, 'autoRenewal') && {
@@ -88,12 +91,18 @@ function toSubscription(row, { includeSourceIdentifier = false, includeInternalN
       costCenterName: costCenterName ?? null, costCenterStatus: costCenterStatus ?? null }),
     ...(isDemoLicenseReference(subscription.subscriptionReferenceId) && { isDemoLicense: true }),
     ...resolvedScope(row, metadata),
-    cost: currency == null ? null : { currency, totalAmount, monthlyEquivalent },
+    cost: currency == null ? null : { currency, totalAmount, monthlyEquivalent,
+      ...(financialBillingMonths != null && { billingMonths: financialBillingMonths }) },
     sourceCost: metadata.sourceCost ?? null,
     sourceCostAttribution: metadata.provenance?.sourceCostAttribution ?? null,
     sourceScope: metadata.provenance?.sourceScope ?? null,
     expenseClassification: metadata.provenance?.expenseClassification ?? null,
     ...(sourceEntries.length > 0 && { sourceEntries }),
+    ...(importedPurchase && { importedPurchase: true }),
+    ...(importedPurchase && includeSourceIdentifier && {
+      openingPurchase: openingPurchaseSource(provenance, subscription.billingCycle),
+      ...(isSeatlessPurchase(purchaseCategory, provenance) && { seatlessPurchase: true }),
+    }),
     ...(includeSourceIdentifier && {
       sourceIdentifier: typeof sourceIdentifier === 'string' && sourceIdentifier.trim() ? sourceIdentifier : null,
       ...(['domain_tracking', 'website_tracking'].includes(sourceRecordType) && { sourceRecordType }),
@@ -186,11 +195,11 @@ async function readCatalog(db, options) {
       .select('id', 'full_name as fullName').orderBy(['full_name', 'id']) : [],
     options?.includeContactChoices ? managerAccounts(db).select('u.id', 'e.full_name as fullName')
       .orderBy(['e.full_name', 'u.id']) : [],
-    db('buh_master as b').leftJoin('employees as head', 'head.id', 'b.head_employee_id')
+    db('buh_master as b').leftJoin('employees as head', 'head.id', 'b.head_employee_id').whereNull('b.archived_at')
       .select('b.id', db.raw("COALESCE(NULLIF(TRIM(b.buh_name), ''), head.full_name, CONCAT('BUH ', b.id)) as buhName"))
       .orderBy(['buhName', 'b.id']),
-    db('divisions').select('id', 'division_name as divisionName', 'buh_id as buhId').orderBy(['division_name', 'id']),
-    db('departments as d').leftJoin('divisions as v', 'v.id', 'd.division_id')
+    db('divisions').whereNull('archived_at').select('id', 'division_name as divisionName', 'buh_id as buhId').orderBy(['division_name', 'id']),
+    db('departments as d').leftJoin('divisions as v', 'v.id', 'd.division_id').whereNull('d.archived_at')
       .select('d.id', 'd.department_name as departmentName', 'd.division_id as divisionId', 'v.buh_id as buhId')
       .orderBy(['d.department_name', 'd.id']),
   ]);
@@ -220,7 +229,7 @@ async function readCatalogChoices(db, { kind, q, page, parentId }, options) {
     owners: () => ({
       query: db('employees as e').where('e.is_active', true).whereNull('e.exit_date')
         .select('e.id', 'e.full_name as fullName'),
-      id: 'e.id', name: 'e.full_name', code: 'e.employee_code',
+      id: 'e.id', name: 'e.full_name', code: 'e.employee_code', email: 'e.work_email',
     }),
     responsibleManagers: () => ({
       query: managerAccounts(db).select('u.id', 'e.full_name as fullName'),
@@ -239,6 +248,7 @@ async function readCatalogChoices(db, { kind, q, page, parentId }, options) {
     source.query.where(function matchChoice() {
       this.whereRaw("?? LIKE ? ESCAPE '!'", [source.name, pattern]);
       if (source.code && !hideCode) this.orWhereRaw("?? LIKE ? ESCAPE '!'", [source.code, pattern]);
+      if (source.email) this.orWhereRaw("?? LIKE ? ESCAPE '!'", [source.email, pattern]);
       if (/^[1-9]\d{0,9}$/u.test(q) && Number(q) <= 4294967295) this.orWhere(source.id, Number(q));
     });
   }
@@ -267,6 +277,7 @@ function subscriptions(db, hideEmployeeBuhCodes, includeCostCenters = true) {
       ...savedFields, 's.subscription_reference_id as subscriptionReferenceId', 'v.vendor_name as vendorName',
       'p.product_name as productName', 't.billing_cycle as billingCycle', 't.plan_name as planName',
       'f.currency', 'f.total_amount as totalAmount',
+      'f.billing_months as financialBillingMonths',
       'f.monthly_equivalent as monthlyEquivalent', 'b.id as buhId', 'h.full_name as buhHeadName',
       'div.id as divisionId', 'div.division_name as divisionName', 'd.department_name as departmentName',
       db.raw("DATE_FORMAT(t.renewal_date, '%Y-%m-%d') as renewalDate"),
@@ -411,6 +422,7 @@ async function readRegisterPage(db, { q, page: requested, pageSize, sort, direct
 async function readItem(db, id, options) {
   const query = scopeCategory(subscriptions(db, options?.hideEmployeeBuhCodes, !options?.domainOnly), options)
     .select(...commercialFields, ...termSelections(db, 't.'));
+  if (options?.domainOnly || options?.nonDomainOnly) query.select('pc.category_name as purchaseCategory');
   if (!options?.domainOnly) {
     const singleType = db('subscription_license_pools as pool').whereColumn('pool.subscription_id', 's.id')
       .whereRaw("pool.status = 'active'").min('pool.license_type_id').havingRaw('COUNT(*) = 1');

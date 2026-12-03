@@ -5,7 +5,7 @@ const { createApp } = require('../app.js');
 const { getDatabase } = require('../config/database.js');
 const {
   dashboardFinanceFixtureConfig, assertDashboardFinanceFixtureDatabase,
-  fixtureDatabaseName, fixtureFrontendOrigin, fixtureApprovalReference, fixtureMonth, fixturePresets,
+  fixtureDatabaseName, fixtureBackendPort, fixtureFrontendOrigin, fixtureApprovalReference, fixtureMonth, fixturePresets,
 } = require('../config/dashboard-finance-fixture.js');
 const { loadEnvironment } = require('../config/env.js');
 const { existingLocalApi, closeStartupDatabase } = require('../config/local-api-startup.js');
@@ -13,21 +13,21 @@ const { logServerError } = require('../config/server-error-log.js');
 const { getAuthHttpOptions } = require('../modules/auth/auth.runtime.js');
 
 const host = '127.0.0.1';
-const port = 5000;
+const mainFrontendOrigin = 'http://localhost:5173';
 const service = 'dashboard-fixture';
 
 function configureDashboardFixtureEnvironment(environment = loadEnvironment()) {
   if (environment.NODE_ENV !== 'development'
       || !['localhost', '127.0.0.1', '::1'].includes(environment.DB_HOST)
       || !['it_asset_management', fixtureDatabaseName].includes(environment.DB_NAME)
-      || (environment.FRONTEND_ORIGIN && environment.FRONTEND_ORIGIN !== fixtureFrontendOrigin)) {
+      || (environment.FRONTEND_ORIGIN && ![mainFrontendOrigin, fixtureFrontendOrigin].includes(environment.FRONTEND_ORIGIN))) {
     throw new Error('Dashboard fixture startup requires the local AssetCentral development configuration.');
   }
   Object.assign(environment, {
     DASHBOARD_FINANCE_FIXTURE: '1',
     DB_NAME: fixtureDatabaseName,
     FRONTEND_ORIGIN: fixtureFrontendOrigin,
-    PORT: String(port),
+    PORT: String(fixtureBackendPort),
     AUTH_ENABLED: 'true',
     AUTH_LOCAL_EMPLOYEE_CODE_PASSWORDS: 'false',
     AUTH_LOCAL_EXPIRED_PASSWORD_RECOVERY: 'false',
@@ -54,7 +54,7 @@ async function startDashboardFixture() {
     const environment = configureDashboardFixtureEnvironment();
     await checkFixtureDatabase();
     const auth = getAuthHttpOptions(environment, host, { cookieNamespace: service });
-    const server = createApp(auth, { checkHealth: checkFixtureDatabase, healthService: service }).listen(port, host);
+    const server = createApp(auth, { checkHealth: checkFixtureDatabase, healthService: service }).listen(fixtureBackendPort, host);
     await once(server, 'listening');
     server.once('close', () => { void closeStartupDatabase('Dashboard fixture'); });
     console.info('Dashboard fixture is using ' + fixtureDatabaseName + ' at ' + fixtureFrontendOrigin + '.');
@@ -67,7 +67,7 @@ async function startDashboardFixture() {
       return null;
     }
     logServerError('Dashboard fixture startup failed.', error);
-    if (error.code === 'EADDRINUSE') console.error('Stop the existing API on port 5000 before starting the dashboard fixture.');
+    if (error.code === 'EADDRINUSE') console.error('Port ' + fixtureBackendPort + ' is in use. The dashboard fixture uses its dedicated API port.');
     await closeStartupDatabase('Dashboard fixture');
     throw error;
   }

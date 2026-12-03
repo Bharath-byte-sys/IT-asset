@@ -14,7 +14,7 @@ function resolveServe(mode, server = {}) {
 describe('local frontend API profiles', () => {
     it.each([
         ['development', 5173, 5000, 'false'],
-        ['license-demo', 5177, 5017, 'true'],
+        ['dashboard-fixture', 5178, 5018, 'false'],
     ])('resolves %s with its own API and canonical origin', async (mode, port, apiPort, demo) => {
         vi.stubEnv('VITE_APP_DEMO', 'true');
         vi.stubEnv('VITE_API_BASE_URL', 'http://localhost:5017/api/v1');
@@ -63,9 +63,9 @@ describe('local frontend API profiles', () => {
         expect(use).not.toHaveBeenCalled();
     });
 
-    it('rejects an incompatible CLI port for the fixed demo backend origin', async () => {
-        await expect(resolveServe('license-demo', { port: 5180 })).rejects.toThrow('port 5177');
-        await expect(resolveServe('development', { port: 5177 })).rejects.toThrow('run dev:demo');
+    it('keeps isolated profiles on their reserved ports', async () => {
+        await expect(resolveServe('dashboard-fixture', { port: 5173 })).rejects.toThrow('port 5178');
+        await expect(resolveServe('development', { port: 5178 })).rejects.toThrow('run dev:dashboard-fixture');
     });
 
     it.each([

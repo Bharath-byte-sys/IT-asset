@@ -1,24 +1,12 @@
 'use strict';
 
 const { Router } = require('express');
-const { loadEnvironment } = require('../../config/env.js');
 const { authenticate } = require('../../middleware/authenticate.js');
 const { authorize } = require('../../middleware/authorize.js');
 const { authOrigin, cookieSettings, requireCsrf } = require('../auth/auth.http.js');
-const { AuthError } = require('../auth/auth.service.js');
-const { developmentDemoAvailable } = require('./cost-allocation-demo-access.js');
-const { createCostAllocationDemoService } = require('./cost-allocation-demo.service.js');
 const { createCostAllocationService } = require('./cost-allocation.service.js');
 
-function requireDemoBody(body) {
-  if (body == null || typeof body !== 'object' || Array.isArray(body)) {
-    throw new AuthError(400, 'INVALID_COST_ALLOCATION_DEMO', 'Send a JSON object for the demo preview.');
-  }
-  return body;
-}
-
-function createCostAllocationRoutes(auth, loadPermissions, service = createCostAllocationService(),
-  { demo = createCostAllocationDemoService(), environment = loadEnvironment } = {}) {
+function createCostAllocationRoutes(auth, loadPermissions, service = createCostAllocationService()) {
   const router = Router();
   const readOrigin = authOrigin(auth.origin, 'GET, OPTIONS');
   const rulesOrigin = authOrigin(auth.origin, 'GET, POST, OPTIONS');
@@ -35,30 +23,13 @@ function createCostAllocationRoutes(auth, loadPermissions, service = createCostA
   const write = [...read, authorize(['admin'], { permission: settings, scope: 'global' },
     (id, role) => configurationAllowed({ id, role })), csrf];
   const user = response => response.locals.auth.user;
-  const demoAvailable = request => developmentDemoAvailable(request, environment(), auth.origin);
-  const requireDemo = (request, _response, next) => {
-    if (!demoAvailable(request)) {
-      throw new AuthError(404, 'COST_ALLOCATION_DEMO_UNAVAILABLE', 'Cost allocation demo preview is unavailable.');
-    }
-    next();
-  };
-
-  router.route('/catalog').options(readOrigin).get(readOrigin, ...read, async (request, response) => {
+  router.route('/catalog').options(readOrigin).get(readOrigin, ...read, async (_request, response) => {
     const catalog = await service.catalog();
-    response.json({ ...catalog, actions: { configure: await configurationAllowed(user(response)),
-      post: false, close: false, ...(demoAvailable(request) && { demoPreview: true }) } });
+    response.json({ ...catalog, actions: { configure: await configurationAllowed(user(response)), post: false, close: false } });
   });
-  router.route('/demo/catalog').options(readOrigin).get(readOrigin, requireDemo, ...read, async (_request, response) => {
-    response.json(await demo.catalog());
+  router.route('/overview').options(readOrigin).get(readOrigin, ...read, async (request, response) => {
+    response.json(await service.overview(request.query));
   });
-  router.route('/subscriptions/:id/demo-preview').options(writeOrigin)
-    .post(writeOrigin, requireDemo, ...read, csrf, async (request, response) => {
-      const body = requireDemoBody(request.body);
-      if (Object.keys(body).some(key => key !== 'month') && !await configurationAllowed(user(response))) {
-        throw new AuthError(403, 'FORBIDDEN', 'Only an authorized IT Admin can change temporary demo inputs.');
-      }
-      response.json(await demo.preview(request.params.id, body));
-    });
   router.route('/subscriptions/:id/rules').options(rulesOrigin)
     .get(rulesOrigin, ...read, async (request, response) => {
       response.json({ items: await service.rules(request.params.id) });

@@ -166,7 +166,7 @@ test('catalog writes require a full Admin session, write capability, and CSRF ve
   for (const [path, method, body] of [
     ['/vendors', 'POST', { vendorName: 'Fixture vendor' }],
     ['/vendors/7', 'PATCH', { vendorName: 'Fixture vendor renamed' }],
-    ['/vendors/7/status', 'PATCH', { status: 'inactive' }],
+    ['/vendors/7/status', 'PATCH', { status: 'inactive', reason: 'Contract review complete' }],
     ['/product-categories', 'POST', { categoryName: 'Fixture category', status: 'active' }],
     ['/product-categories/7', 'PUT', { categoryName: 'Renamed' }],
     ['/product-categories/7/status', 'PATCH', { status: 'inactive' }],
@@ -268,8 +268,10 @@ test('vendor writes validate metadata and preserve repository contact and duplic
   });
   assert.equal(edit.status, 200);
   const deactivate = await write('/vendors/16/status', 'PATCH', { status: 'inactive', reason: ' Vendor review ' });
+  assert.equal(deactivate.status, 200);
   assert.deepEqual(await deactivate.json(), { item: { id: 16, status: 'inactive' } });
   const reactivate = await write('/vendors/16/status', 'PATCH', { status: 'active', reason: 'Vendor approved' });
+  assert.equal(reactivate.status, 200);
   assert.deepEqual(await reactivate.json(), { item: { id: 16, status: 'active' } });
   assert.deepEqual(operations, [
     ['create', { vendor: { vendor_name: 'Fixture vendor', website: 'https://example.test',
@@ -292,9 +294,17 @@ test('vendor writes validate metadata and preserve repository contact and duplic
     await expectError(await write('/vendors', 'POST', body), 400, 'INVALID_VENDOR');
   }
   await expectError(await write('/vendors/16/status', 'PATCH', { status: 'deleted' }), 400, 'INVALID_VENDOR');
-  await expectError(await write('/vendors/16/status', 'PATCH', { status: 'inactive' }), 400, 'INVALID_VENDOR');
+  for (const status of ['active', 'inactive']) {
+    for (const reason of [undefined, '', ' \t\n ', 42, 'x'.repeat(256)]) {
+      await expectError(await write('/vendors/16/status', 'PATCH', { status, reason }), 400, 'INVALID_VENDOR');
+    }
+  }
+  await expectError(await write('/vendors/16/status', 'PATCH', {
+    status: 'inactive', reason: 'Contract expired', actorUserId: 99,
+  }), 400, 'INVALID_VENDOR');
   await expectError(await write('/vendors/0/status', 'PATCH', { status: 'active' }), 400, 'INVALID_VENDOR_ID');
   assert.equal(operations.length, 4);
+  assert.equal(audits.length, 4);
   await expectError(await write('/vendors', 'POST', { vendorName: 'Duplicate' }), 409, 'VENDOR_DUPLICATE');
   await expectError(await write('/vendors/16', 'PATCH', { contact: { ...contact, id: 9 } }), 409, 'VENDOR_CONTACT_MISMATCH');
   await expectError(await write('/vendors/17/status', 'PATCH', { status: 'active', reason: 'Review complete' }), 404, 'VENDOR_NOT_FOUND');
@@ -471,7 +481,7 @@ test('repository safeguards protect subscription classification and preserve exi
     if (sql.startsWith('select') && sql.includes('from `products` as `p`')) {
       const [id] = bindings;
       assert.match(sql, /exists [(]+select .* from `subscriptions`/i);
-      return { id, categoryId: categoryByProduct.get(id), hasSubscriptions: Number(linkedProducts.has(id)) };
+      return { id, categoryId: categoryByProduct.get(id), hasSubscriptions: Number(linkedProducts.has(id)), currentBillingCycles: id === 11 ? 'monthly,yearly' : null };
     }
     if (sql.startsWith('select') && sql.includes('from `subscriptions` where `product_id` = ?')) {
       return linkedProducts.has(bindings[0]) ? { id: 1 } : undefined;
@@ -497,17 +507,17 @@ test('repository safeguards protect subscription classification and preserve exi
   await assert.rejects(() => repository.createProduct({ vendor_id: 1, category_id: 3, product_name: 'New' }), inactive);
   assert.deepEqual(writes, []);
 
-  assert.deepEqual(await repository.getProduct(11), { id: 11, categoryId: 2, hasSubscriptions: true });
-  assert.deepEqual(await repository.getProduct(14), { id: 14, categoryId: 2, hasSubscriptions: false });
+  assert.deepEqual(await repository.getProduct(11), { id: 11, categoryId: 2, hasSubscriptions: true, billingCycles: ['monthly', 'yearly'] });
+  assert.deepEqual(await repository.getProduct(14), { id: 14, categoryId: 2, hasSubscriptions: false, billingCycles: [] });
   assert.deepEqual(await repository.updateProduct(13, { category_id: 3, description: 'Retained assignment' }),
-    { id: 13, categoryId: 3, hasSubscriptions: false });
+    { id: 13, categoryId: 3, hasSubscriptions: false, billingCycles: [] });
   assert.equal(writes.length, 1);
   assert.match(writes[0].sql, /^update `products`/);
   assert.deepEqual(writes[0].bindings, [3, 'Retained assignment', 13]);
 
   for (const categoryId of [1, 2]) {
     assert.deepEqual(await repository.updateProduct(14, { category_id: categoryId }),
-      { id: 14, categoryId, hasSubscriptions: false });
+      { id: 14, categoryId, hasSubscriptions: false, billingCycles: [] });
     assert.deepEqual(writes.at(-1).bindings, [categoryId, 14]);
   }
 });

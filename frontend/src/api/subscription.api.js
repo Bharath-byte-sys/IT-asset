@@ -70,12 +70,19 @@ async function submitForApproval(id, purchase) {
     return data;
 }
 
+async function previewOpeningPurchase(id, purchase) {
+    const { data: { csrfToken } } = await apiClient.get('/auth/csrf');
+    const path = subscriptionPath + '/' + encodeURIComponent(id) + '/opening-purchase/preview';
+    return (await apiClient.post(path, purchase, { headers: { 'X-CSRF-Token': csrfToken } })).data;
+}
+
 export const subscriptionApi = {
     listSubscriptions,
     listCatalog: signal => loadCatalog(subscriptionPath, signal, 'subscription'),
     catalogChoices: (signal, params) => loadCatalogChoices(subscriptionPath, signal, params),
     getSubscription,
     activateLicensePurchase,
+    previewOpeningPurchase,
     submitForApproval,
     updateCommercialMetadata,
     createDraft: draft => save('post', null, draft),

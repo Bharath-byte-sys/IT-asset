@@ -37,8 +37,8 @@ function DepartmentLookup({ departments }) {
                 <thead><tr><th scope="col">Department ID</th><th scope="col">Department</th><th scope="col">Division</th><th scope="col">BUH</th></tr></thead>
                 <tbody>{departments.map(department => <tr key={department.id}>
                     <td>{department.id}</td><td>{department.departmentName}</td>
-                    <td>{department.division?.divisionName ?? 'Unassigned'}</td>
-                    <td>{department.buh?.buhName ?? department.buh?.displayLabel ?? 'Unassigned'}</td>
+                    <td>{department.division?.divisionName ?? '—'}</td>
+                    <td>{department.buh?.buhName ?? department.buh?.displayLabel ?? '—'}</td>
                 </tr>)}</tbody>
             </table>
         </div>

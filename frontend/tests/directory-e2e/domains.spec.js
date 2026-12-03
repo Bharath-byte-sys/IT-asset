@@ -116,6 +116,16 @@ async function useDomainResponses(page) {
             if (state.unavailable) return send({ error: { code: 'UNAVAILABLE', message: 'Domains are temporarily unavailable.' } }, 503);
             return send({ ...directory(records(), query), actions });
         }
+        if (endpoint === '/subscriptions/123/financial' && method === 'GET') {
+            return send({ subscriptionId: 123, history: [], invoiceTotals: [], current: {
+                billingCycle: 'two_year', pricingModel: 'fixed', currency: 'INR', fixedPrice: '21107.92',
+                totalAmount: '21107.92', contractualRecurringCost: '21107.92', discountAmount: 0,
+            } });
+        }
+        if (endpoint === '/subscriptions/123/invoices' && method === 'GET') {
+            return send({ items: [{ id: 12, invoiceNumber: 'DOMAIN-INVOICE-123', invoiceDate: '2026-12-02',
+                currency: 'INR', amount: '21107.92', paymentStatus: 'unpaid' }], actions: { record: false, pay: false } });
+        }
         const lifecycle = /^\/subscriptions\/(\d+)\/(lifecycle|cancel)$/.exec(endpoint);
         if (lifecycle) {
             const item = state.domains.find(record => record.id === Number(lifecycle[1]));
@@ -132,7 +142,10 @@ async function useDomainResponses(page) {
         const current = state.domains.find(item => item.id === id);
         if (id && method === 'GET') {
             if (!current) return send({ error: { code: 'NOT_FOUND', message: 'Domain not found.' } }, 404);
-            return send({ item: current, actions });
+            const sourceEntries = current.billingCycle === 'two_year'
+                ? [{ sourceKey: 'ROW-024', billingCycle: '2 Year', twoYear: '21107.92', yearlyInrAmount: '10553.96' }]
+                : undefined;
+            return send({ item: { ...current, sourceEntries }, actions });
         }
         if ((endpoint === root && method === 'POST') || (id && method === 'PATCH')) {
             expect(request.headers()['x-csrf-token']).toBe('domains-test-csrf');
@@ -171,6 +184,14 @@ async function searchDomains(page, term) {
     await page.getByRole('button', { name: 'Search', exact: true }).click();
 }
 
+
+async function chooseOption(scope, label, option, search = typeof option === 'string' ? option : '') {
+    const box = scope.getByRole('combobox', { name: label, exact: true });
+    await box.fill(search);
+    await scope.getByRole('listbox', { name: label, exact: true })
+        .getByRole('option', typeof option === 'string' ? { name: option, exact: true } : { name: option }).click();
+}
+
 test('Domains uses category data, summary counts, server filters and pagination with mobile overflow contained', async ({ page }) => {
     const state = await useDomainResponses(page);
     await page.goto(domainsUrl);
@@ -190,7 +211,7 @@ test('Domains uses category data, summary counts, server filters and pagination 
     await expect(table.getByRole('cell', { name: 'Website fixture', exact: true })).toHaveCount(0);
     await expect(table.getByRole('cell', { name: 'Software fixture', exact: true })).toHaveCount(0);
     const firstRow = table.getByRole('row').filter({ hasText: longDomain });
-    await expect(firstRow.getByRole('cell', { name: /USD 12\.50 monthly equivalent.*Unverified source/ })).toBeVisible();
+    await expect(firstRow.getByRole('cell', { name: '$12.50 / month (monthly equivalent) \u00b7 Unverified source', exact: true })).toBeVisible();
     await expect(firstRow.getByRole('cell', { name: 'Not set', exact: true })).toBeVisible();
     const view = firstRow.getByRole('button', { name: 'View ' + longDomain });
     const edit = firstRow.getByRole('button', { name: 'Edit ' + longDomain });
@@ -213,6 +234,24 @@ test('Domains uses category data, summary counts, server filters and pagination 
     await expect(table.getByRole('cell', { name: 'g-d-24.example', exact: true })).toBeVisible();
     expect(state.reads.at(-1)).toMatchObject({ vendorId: '61', billingCycle: 'two_year' });
     await expect(table.getByRole('cell', { name: nextRenewal, exact: true })).toBeVisible();
+    await table.getByRole('button', { name: 'View g-d-24.example', exact: true }).click();
+    const contract = page.getByRole('dialog', { name: 'g-d-24.example', exact: true });
+    const original = contract.getByRole('table', { name: 'Source entries (1)', exact: true });
+    await expect(original.getByText('\u20b921,107.92 / 2 years', { exact: true })).toBeVisible();
+    await expect(original.getByText('\u20b910,553.96 / year', { exact: true })).toBeVisible();
+    await contract.getByRole('tab', { name: 'Financial History' }).click();
+    await contract.getByRole('button', { name: 'Financial details', exact: true }).click();
+    const posted = contract.getByRole('region', { name: 'Current posted financial period' });
+    await expect(posted.getByText('Total amount', { exact: true }).locator('xpath=following-sibling::dd'))
+        .toHaveText('\u20b921,107.92 / 2 years');
+    await expect(posted.getByText('Discount', { exact: true }).locator('xpath=following-sibling::dd')).toHaveText('\u20b90.00');
+    await expect(posted.getByText('Tax amount', { exact: true }).locator('xpath=following-sibling::dd')).toHaveText('\u2014');
+    await contract.getByRole('tab', { name: 'Invoices', exact: true }).click();
+    const invoice = contract.getByRole('region', { name: 'Invoice DOMAIN-INVOICE-123' });
+    await expect(invoice.getByText('\u20b921,107.92', { exact: true })).toBeVisible();
+    await expect(invoice.getByText('Unpaid', { exact: true })).toBeVisible();
+    await expect(contract.getByRole('button', { name: /Record invoice|Mark invoice paid/ })).toHaveCount(0);
+    await contract.getByRole('button', { name: 'Close details', exact: true }).click();
     await page.getByRole('combobox', { name: 'Status', exact: true }).selectOption({ label: 'Draft' });
     await expect(page.getByText('No domains found.', { exact: true })).toBeVisible();
     expect(state.reads.at(-1)).toMatchObject({ status: 'draft', billingCycle: 'two_year', vendorId: '61' });
@@ -250,9 +289,12 @@ test('Add, View and Edit use a domain-only catalog and scoped mutations while Al
     const vendor = add.getByRole('combobox', { name: 'Vendor', exact: true });
     const product = add.getByRole('combobox', { name: 'Product', exact: true });
     await expect(product).toBeDisabled();
-    await vendor.selectOption({ label: 'Additional Registrar' });
-    await expect(vendor.getByRole('option', { name: 'WIX', exact: true })).toHaveCount(0);
-    await product.selectOption({ label: 'Domain Registration Plus' });
+    await vendor.click();
+    const vendorOptions = add.getByRole('listbox', { name: 'Vendor', exact: true });
+    await expect(vendorOptions.getByRole('option', { name: 'Additional Registrar', exact: true })).toBeVisible();
+    await expect(vendorOptions.getByRole('option', { name: 'WIX', exact: true })).toHaveCount(0);
+    await vendorOptions.getByRole('option', { name: 'Additional Registrar', exact: true }).click();
+    await chooseOption(add, 'Product', 'Domain Registration Plus');
     await add.getByLabel('Domain name', { exact: true }).fill('aa-new-domain.example');
     await add.getByRole('combobox', { name: 'Billing cycle', exact: true }).selectOption({ label: 'Yearly' });
     await add.getByRole('button', { name: 'Save Draft', exact: true }).click();
@@ -274,8 +316,8 @@ test('Add, View and Edit use a domain-only catalog and scoped mutations while Al
 
     await row.getByRole('button', { name: 'Edit aa-new-domain.example', exact: true }).click();
     const edit = page.getByRole('dialog', { name: 'Edit Domain', exact: true });
-    await expect(edit.getByRole('combobox', { name: 'Vendor', exact: true })).toHaveValue('63');
-    await expect(edit.getByRole('combobox', { name: 'Product', exact: true })).toHaveValue('73');
+    await expect(edit.getByRole('combobox', { name: 'Vendor', exact: true })).toHaveValue('Additional Registrar');
+    await expect(edit.getByRole('combobox', { name: 'Product', exact: true })).toHaveValue('Domain Registration Plus');
     await edit.getByLabel('Domain name', { exact: true }).fill('aa-renamed-domain.example');
     await edit.getByRole('button', { name: 'Save Draft', exact: true }).click();
     await expect(edit).toBeHidden();

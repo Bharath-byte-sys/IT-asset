@@ -1,4 +1,5 @@
 import { useId } from 'react';
+import { formatSubscriptionMoney, subscriptionBillingLabel } from './subscriptionPresentation.js';
 
 const columns = ['Domain ID or email', 'Billing cycle', 'Original INR', 'Original USD',
     'Division', 'Department', 'Source Head', 'Finance Terms'];
@@ -7,12 +8,12 @@ const noValue = '\u2014';
 const hasValue = value => value != null && value !== '';
 const sourceValue = value => hasValue(value) ? value : noValue;
 
-function SourceAmounts({ yearly, monthly }) {
-    if (!hasValue(yearly) && !hasValue(monthly)) return noValue;
-    return <>
-        {hasValue(yearly) && <span>{yearly} yearly</span>}
-        {hasValue(monthly) && <span>{monthly} monthly</span>}
-    </>;
+function SourceAmounts({ currency, amounts }) {
+    const formatted = amounts.flatMap(([cycle, amount]) => {
+        const value = formatSubscriptionMoney(currency, amount, cycle);
+        return value == null ? [] : [<span key={cycle}>{value}</span>];
+    });
+    return formatted.length ? formatted : noValue;
 }
 
 export function SubscriptionSourceEntries({ id, entries, scrollable = false }) {
@@ -30,9 +31,18 @@ export function SubscriptionSourceEntries({ id, entries, scrollable = false }) {
                     <td><span>{sourceValue(entry.identifier)}</span>
                         {entry.sourceKey && <small className="subscription-source-reference">{entry.sourceKey}</small>}
                     </td>
-                    <td>{sourceValue(entry.billingCycle)}</td>
-                    <td className="subscription-source-amounts"><SourceAmounts yearly={entry.yearlyInrAmount} monthly={entry.monthlyInrAmount}/></td>
-                    <td className="subscription-source-amounts"><SourceAmounts yearly={entry.yearlyUsdAmount} monthly={entry.monthlyUsdAmount}/></td>
+                    <td>{subscriptionBillingLabel(entry.billingCycle) ?? noValue}</td>
+                    <td className="subscription-source-amounts">
+                        <SourceAmounts currency="INR" amounts={[
+                            ['two_year', entry.twoYear], ['three_year', entry.threeYear],
+                            ['yearly', entry.yearlyInrAmount], ['monthly', entry.monthlyInrAmount],
+                        ]}/>
+                    </td>
+                    <td className="subscription-source-amounts">
+                        <SourceAmounts currency="USD" amounts={[
+                            ['yearly', entry.yearlyUsdAmount], ['monthly', entry.monthlyUsdAmount],
+                        ]}/>
+                    </td>
                     <td>{sourceValue(entry.division)}</td>
                     <td>{sourceValue(entry.department)}</td>
                     <td>{sourceValue(entry.sourceHead)}</td>

@@ -62,6 +62,13 @@ async function fixture(page, { manager = false, unconfigured = false } = {}) {
             pagination: { page: 1, pageSize: 5, total: 0, totalPages: 1 } });
         if (path === '/dashboards/' + (manager ? 'it-manager' : 'admin')) return json({ user, role: user.role, capabilities: staffDashboardGrants[user.role] });
         if (path === '/subscriptions') return json({ items: [state.draft], actions: { edit: manager, submit: manager } });
+        if (path === '/subscriptions/52' && method === 'PATCH') {
+            expect(request.headers()['x-csrf-token']).toBe('approval-fixture-csrf');
+            const payload = request.postDataJSON();
+            state.writes.push({ method, path, payload });
+            state.draft = { ...state.draft, ...payload, revision: 'b'.repeat(64) };
+            return json({ item: state.draft });
+        }
         if (path === '/subscriptions/52') return json({ item: state.draft, actions: {
             edit: state.draft.status === 'draft', submit: manager && state.draft.status === 'draft',
         } });
@@ -216,17 +223,20 @@ test('Configuration starts unconfigured and persists the explicitly selected thr
 test('Manager submits their saved draft with purchase terms, sees the pending lock, and withdraws through Approval & History', async ({ page }) => {
     const { home, state } = await fixture(page, { manager: true });
     await page.goto(home + '/subscriptions');
-    await page.getByRole('button', { name: 'Submit Engineering Service for approval' }).click();
-    const purchase = page.getByRole('dialog', { name: 'Submit subscription for approval' });
-    await purchase.getByLabel('Plan', { exact: true }).fill('Professional');
+    await page.getByRole('button', { name: 'Edit Engineering Service' }).click();
+    const purchase = page.getByRole('dialog', { name: 'Edit Subscription' });
+    await expect(purchase.getByRole('button', { name: 'Save & Activate' })).toHaveCount(0);
+    const today = new Date().toISOString().slice(0, 10);
+    const future = new Date(Date.now() + 86_400_000 * 30).toISOString().slice(0, 10);
+    await purchase.getByText('Subscription configuration', { exact: true }).click();
+    await purchase.getByLabel('Plan name', { exact: true }).fill('Professional');
+    await purchase.getByLabel('Renewal date', { exact: true }).fill(future);
+    await purchase.getByText('Purchase and activation', { exact: true }).click();
     await purchase.getByRole('combobox', { name: 'License type', exact: true }).selectOption('71');
     await purchase.getByLabel('Purchased quantity').fill('6');
     await purchase.getByLabel('Unit price', { exact: true }).fill('12.00');
-    await purchase.getByLabel('Currency', { exact: true }).fill('USD');
-    const today = new Date().toISOString().slice(0, 10);
-    const future = new Date(Date.now() + 86_400_000 * 30).toISOString().slice(0, 10);
+    await purchase.getByLabel('Purchase currency', { exact: true }).fill('USD');
     await purchase.getByLabel('Effective date (UTC)').fill(today);
-    await purchase.getByLabel('Renewal date (UTC)').fill(future);
     await purchase.getByLabel('Purchase reference or reason').fill('Verified invoice reference');
     await purchase.getByRole('checkbox', { name: /verified the purchase details/i }).check();
     await purchase.getByRole('button', { name: 'Submit for Approval' }).click();
@@ -245,10 +255,13 @@ test('Manager submits their saved draft with purchase terms, sees the pending lo
     await dialog(page).getByRole('button', { name: 'Confirm Withdraw' }).click();
     await expect(dialog(page).getByText('Request withdrawn.')).toBeVisible();
     await expect(dialog(page).getByRole('listitem').filter({ hasText: 'Vendor updated the quote.' })).toBeVisible();
-    expect(state.writes[0]).toMatchObject({ path: '/subscriptions/52/submit', method: 'POST', payload: {
-        revision: initialDraft.revision, purchasedQuantity: 6, unitPrice: '12.00', currency: 'USD', verified: true,
+    expect(state.writes[0]).toMatchObject({ path: '/subscriptions/52', method: 'PATCH', payload: {
+        revision: initialDraft.revision, planName: 'Professional', renewalDate: future,
     } });
-    expect(state.writes[1]).toMatchObject({ path: '/approvals/101/withdraw', payload: { remarks: 'Vendor updated the quote.' } });
+    expect(state.writes[1]).toMatchObject({ path: '/subscriptions/52/submit', method: 'POST', payload: {
+        revision: 'b'.repeat(64), planName: 'Professional', purchasedQuantity: 6, unitPrice: '12.00', currency: 'USD', verified: true,
+    } });
+    expect(state.writes[2]).toMatchObject({ path: '/approvals/101/withdraw', payload: { remarks: 'Vendor updated the quote.' } });
     await dialog(page).getByRole('button', { name: 'Close', exact: true }).click();
     await page.getByRole('link', { name: 'All Subscriptions', exact: true }).click();
     await expect(page.getByRole('button', { name: 'Edit Engineering Service' })).toBeEnabled();

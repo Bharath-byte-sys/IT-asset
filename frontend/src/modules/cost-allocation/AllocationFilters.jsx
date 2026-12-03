@@ -3,7 +3,7 @@ import { useEffect, useId, useRef, useState } from 'react';
 
 export const validAllocationMonth = month => /^[1-9][0-9]{3}-(0[1-9]|1[0-2])$/u.test(month);
 
-function SubscriptionPicker({ subscriptions, selectedId, onSubscriptionChange, optionLabel, label, fieldRef, disabled }) {
+function SubscriptionPicker({ subscriptions, selectedId, onSubscriptionChange, optionLabel, label, fieldRef }) {
     const id = useId();
     const listId = id + '-options';
     const localRef = useRef(null);
@@ -57,7 +57,7 @@ function SubscriptionPicker({ subscriptions, selectedId, onSubscriptionChange, o
             <Search size={16} className="allocation-picker-search" aria-hidden="true"/>
             <input id={id} ref={input} role="combobox" aria-autocomplete="list" aria-expanded={open}
                 aria-controls={open ? listId : undefined} aria-activedescendant={active ? listId + '-' + active.id : undefined}
-                autoComplete="off" maxLength={100} disabled={disabled} placeholder="Search subscriptions"
+                autoComplete="off" maxLength={100} placeholder="Search subscriptions"
                 value={open ? search : selected ? optionLabel(selected) : ''}
                 onFocus={event => event.currentTarget.select()} onClick={() => setOpen(true)} onBlur={close} onKeyDown={handleKeys}
                 onChange={event => {
@@ -65,7 +65,7 @@ function SubscriptionPicker({ subscriptions, selectedId, onSubscriptionChange, o
                     setSearch(event.target.value);
                     setActiveIndex(0);
                 }}/>
-            <button type="button" className="allocation-picker-toggle" tabIndex={-1} disabled={disabled}
+            <button type="button" className="allocation-picker-toggle" tabIndex={-1}
                 aria-label={open ? 'Hide subscriptions' : 'Show subscriptions'} onMouseDown={event => event.preventDefault()}
                 onClick={() => {
                     input.current?.focus();
@@ -89,18 +89,61 @@ function SubscriptionPicker({ subscriptions, selectedId, onSubscriptionChange, o
     </div>;
 }
 
-export function AllocationFilters({ subscriptions, selectedId, onSubscriptionChange, optionLabel, subscriptionLabel,
-    fieldRef, month, onMonthChange, onSubmit, busy, disabled, canPreview }) {
-    return <form className="allocation-filters subscription-form" onSubmit={onSubmit}>
+export const ruleStatuses = { active: 'Active', scheduled: 'Scheduled', ended: 'Ended' };
+export const emptyAllocationFilters = Object.freeze({ vendorId: '', buhId: '', divisionId: '', departmentId: '', method: '', status: '' });
+
+function FilterSelect({ label, value, onChange, options, any }) {
+    return <label>{label}
+        <select aria-label={label} value={value} onChange={event => onChange(event.target.value)}>
+            <option value="">{any}</option>
+            {options.map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+        </select>
+    </label>;
+}
+
+export function AllocationFilters({ subscriptions, selectedId, onSubscriptionChange, optionLabel,
+    fieldRef, month, onMonthChange, onSubmit, busy, canPreview, filters = emptyAllocationFilters, onFiltersChange,
+    filterOptions, methods }) {
+    const set = (key, value) => {
+        const next = { ...filters, [key]: value };
+        // Keep BUH → Division → Department consistent with the saved organization structure.
+        if (key === 'buhId') { next.divisionId = ''; next.departmentId = ''; }
+        if (key === 'divisionId') next.departmentId = '';
+        onFiltersChange?.(next);
+    };
+    const { vendors = [], buhs = [], divisions = [], departments = [] } = filterOptions ?? {};
+    const active = Object.values(filters).some(Boolean);
+    return <form className="allocation-filters subscription-form" onSubmit={onSubmit} aria-label="Cost allocation filters">
         <SubscriptionPicker subscriptions={subscriptions} selectedId={selectedId} optionLabel={optionLabel}
-            onSubscriptionChange={onSubscriptionChange} label={subscriptionLabel ?? 'Subscription'}
-            fieldRef={fieldRef} disabled={disabled}/>
+            onSubscriptionChange={onSubscriptionChange} label="Subscription" fieldRef={fieldRef}/>
+        {onFiltersChange && <>
+            <FilterSelect label="Vendor" any="All vendors" value={filters.vendorId} onChange={value => set('vendorId', value)}
+                options={vendors}/>
+            <FilterSelect label="BUH" any="All BUHs" value={filters.buhId} onChange={value => set('buhId', value)} options={buhs}/>
+            <FilterSelect label="Division" any="All divisions" value={filters.divisionId}
+                onChange={value => set('divisionId', value)}
+                options={divisions.filter(([, , buhId]) => !filters.buhId || String(buhId) === filters.buhId)}/>
+            <FilterSelect label="Department" any="All departments" value={filters.departmentId}
+                onChange={value => set('departmentId', value)}
+                options={departments.filter(([, , divisionId, buhId]) => (!filters.divisionId || String(divisionId) === filters.divisionId)
+                    && (!filters.buhId || String(buhId) === filters.buhId))}/>
+        </>}
         <label>Allocation month
-            <input type="month" min="1000-01" max="9999-12" value={month} required disabled={disabled}
+            <input type="month" min="1000-01" max="9999-12" value={month} required
                 onChange={event => onMonthChange(event.target.value)}/>
         </label>
-        <button type="submit" className="admin-records-button admin-records-primary" disabled={!canPreview || busy}>
-            {busy ? 'Calculating\u2026' : 'Preview Calculation'}
-        </button>
+        {onFiltersChange && <>
+            <FilterSelect label="Method" any="All methods" value={filters.method} onChange={value => set('method', value)}
+                options={Object.entries(methods ?? {})}/>
+            <FilterSelect label="Rule status" any="All statuses" value={filters.status} onChange={value => set('status', value)}
+                options={Object.entries(ruleStatuses)}/>
+        </>}
+        <div className="allocation-filter-actions">
+            <button type="submit" className="admin-records-button admin-records-primary" disabled={!canPreview || busy}>
+                {busy ? 'Calculating…' : 'Preview Calculation'}
+            </button>
+            {onFiltersChange && active && <button type="button" className="admin-records-button"
+                onClick={() => onFiltersChange(emptyAllocationFilters)}>Clear filters</button>}
+        </div>
     </form>;
 }

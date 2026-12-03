@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { subscriptionApi } from '../../../api/subscription.api.js';
-import { subscriptionCycles } from './subscriptionPresentation.js';
+import { subscriptionBillingOptions } from './subscriptionPresentation.js';
 
 const commercialFields = ['vendorId', 'productId', 'planName', 'buhId', 'divisionId', 'departmentId',
     'billingCycle', 'renewalFrom', 'renewalTo', 'costCurrency', 'minCost', 'maxCost'];
@@ -78,7 +78,7 @@ export function SubscriptionRegisterFilters({ applied, onApply, handleSessionErr
             {choice('BUH', 'buhId', buhs.map(buh => [buh.id, buh.buhName || buh.fullName || 'BUH ' + buh.id]))}
             {choice('Division', 'divisionId', availableDivisions.map(division => [division.id, division.divisionName]))}
             {choice('Department', 'departmentId', availableDepartments.map(department => [department.id, department.departmentName]))}
-            {choice('Billing cycle', 'billingCycle', subscriptionCycles, false)}
+            {choice('Billing cycle', 'billingCycle', subscriptionBillingOptions, false)}
             <label>Plan<input value={fields.planName} maxLength={255}
                 onChange={event => update('planName', event.target.value)}/></label>
             <label>Cost currency<input value={fields.costCurrency} maxLength={3} pattern="[A-Za-z]{3}"

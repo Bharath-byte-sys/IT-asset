@@ -6,7 +6,7 @@ import { AdminDataTable } from '../records/AdminDataTable.jsx';
 import { RecordActions, SearchBar, useRecordSessionError } from '../records/AdminRecordsPage.jsx';
 import { SubscriptionDetailDialog } from '../records/SubscriptionDetailDialog.jsx';
 import { SubscriptionEditor } from '../records/SubscriptionEditor.jsx';
-import { displayedValue, domainValues, statusLabel, subscriptionCycles } from '../records/subscriptionPresentation.js';
+import { displayedValue, domainValues, statusLabel, subscriptionBillingOptions } from '../records/subscriptionPresentation.js';
 import './domains.css';
 
 const columns = [
@@ -121,7 +121,7 @@ export function DomainsPage({ workspace }) {
 
     function onSaved(item) {
         setSavedNotice(dialog.mode === 'activate' || item?.subscriptionStatus === 'active' ? 'Domain activated.'
-            : dialog.mode === 'submit' ? 'Domain submitted for approval.'
+            : ['submit', 'prepare'].includes(dialog.mode) ? 'Domain submitted for approval.'
                 : item?.status === 'active' ? 'Domain details saved.' : 'Domain draft saved.');
         closeDialog();
         refresh();
@@ -143,7 +143,7 @@ export function DomainsPage({ workspace }) {
                 <div className="domains-filters">
                     <DomainFilter label="Vendor" value={query.vendorId} options={vendorOptions}
                         onChange={value => filter('vendorId', value)}/>
-                    <DomainFilter label="Billing cycle" value={query.billingCycle} options={subscriptionCycles}
+                    <DomainFilter label="Billing cycle" value={query.billingCycle} options={subscriptionBillingOptions}
                         onChange={value => filter('billingCycle', value)}/>
                     <DomainFilter label="Status" value={query.status} options={statuses}
                         onChange={value => filter('status', value)}/>
@@ -162,15 +162,18 @@ export function DomainsPage({ workspace }) {
                     const editable = (item.status === 'draft' && canEdit)
                         || (item.status === 'active' && !isDemo && data?.actions?.editActive === true);
                     const purchaseReady = item.status === 'draft' && !isDemo;
+                    const imported = item.importedPurchase === true;
                     return <tr key={item.id}>
                         {domainValues(item).map((value, index) => <td key={columns[index]}>{displayedValue(value)}</td>)}
                         <td><span className="admin-records-status-badge">{displayedValue(status)}</span></td>
                         <td><RecordActions name={name} canEdit={editable} showEdit={editable}
                             onView={event => openDialog('view', event.currentTarget, item)}
                             onEdit={event => openDialog('editor', event.currentTarget, item)}
-                            onActivate={purchaseReady && workspace !== 'manager' && data?.actions?.activate === true
+                            onPrepare={purchaseReady && imported && data?.actions?.preparePurchase === true
+                                ? event => openDialog('prepare', event.currentTarget, item) : undefined}
+                            onActivate={purchaseReady && !imported && workspace !== 'manager' && data?.actions?.activate === true
                                 ? event => openDialog('activate', event.currentTarget, item) : undefined}
-                            onSubmit={purchaseReady && data?.actions?.submit === true
+                            onSubmit={purchaseReady && !imported && data?.actions?.submit === true
                                 ? event => openDialog('submit', event.currentTarget, item) : undefined}/></td>
                     </tr>;
                 })}
@@ -189,7 +192,7 @@ export function DomainsPage({ workspace }) {
             {dialog?.mode === 'view' && <SubscriptionDetailDialog domain record={dialog.record} columns={columns}
                 onClose={closeDialog} onLifecycleChanged={refresh} handleSessionError={handleSessionError} workspace={workspace}/>}
             {dialog && dialog.mode !== 'view' && <SubscriptionEditor domain record={dialog.record} onClose={closeDialog}
-                activation={dialog.mode === 'activate'} submission={dialog.mode === 'submit'}
+                activation={dialog.mode === 'activate'} submission={dialog.mode === 'submit'} preparation={dialog.mode === 'prepare'}
                 onSaved={onSaved} handleSessionError={handleSessionError} workspace={workspace}/>}
         </section>
     </div>;

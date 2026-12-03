@@ -1,20 +1,42 @@
 .vendor-table {
-  min-width: 69rem;
+  min-width: 59rem;
 }
 
 .vendor-table :is(th, td) {
   vertical-align: middle;
 }
 
-.vendor-table :is(th, td):is(:nth-child(1), :nth-child(8), :nth-child(10)) {
+/* Vendor Name, Category, Contact Person, Contact Email, Subscriptions, Monthly Cost, Status, Actions */
+.vendor-table th:nth-child(1) { width: 20%; }
+.vendor-table th:nth-child(2) { width: 13%; }
+.vendor-table th:nth-child(3) { width: 14%; }
+.vendor-table th:nth-child(4) { width: 19%; }
+.vendor-table th:nth-child(5) { width: 9%; }
+.vendor-table th:nth-child(6) { width: 11%; }
+.vendor-table th:nth-child(7) { width: 7%; }
+
+.vendor-table :is(th, td):is(:nth-child(5), :nth-child(7)) {
   text-align: center;
 }
 
-.vendor-table :is(th, td):nth-child(9) {
-  min-width: 9rem;
+.vendor-table :is(th, td):nth-child(6) {
+  min-inline-size: 8rem;
+  text-align: end;
+  white-space: nowrap;
+}
+
+.vendor-cost-pending {
+  cursor: help;
+}
+
+.vendor-cost-note {
+  margin-inline-start: 6px;
+  color: var(--ui-text-muted, inherit);
 }
 
 .vendor-table th:last-child {
+  width: 1%;
+  white-space: nowrap;
   text-align: center;
 }
 
@@ -29,6 +51,11 @@
 .vendor-dialog-content {
   justify-items: stretch;
   overflow-wrap: anywhere;
+}
+
+.vendor-editor-dialog .vendor-dialog-content {
+  gap: 10px;
+  padding: 16px 18px;
 }
 
 .vendor-dialog-content > h2 {
@@ -48,7 +75,8 @@
 }
 
 .vendor-details > .admin-records-details,
-.vendor-editor-fields {
+.vendor-editor-fields,
+.vendor-additional-fields {
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 
@@ -67,6 +95,7 @@
 }
 
 .vendor-editor-fields {
+  gap: 8px 12px;
   min-width: 0;
   margin: 0;
   padding: 0;
@@ -75,12 +104,12 @@
 
 .vendor-editor-fields label {
   display: grid;
-  gap: 6px;
+  gap: 4px;
   font-size: .875rem;
   font-weight: 650;
 }
 
-.vendor-editor-notes {
+.vendor-editor-wide {
   grid-column: 1 / -1;
 }
 
@@ -100,9 +129,98 @@
   resize: vertical;
 }
 
-.vendor-dialog :is(input, textarea, button):focus-visible {
+.vendor-dialog :is(input, select, textarea, button, summary):focus-visible {
   outline: 2px solid var(--ui-focus);
   outline-offset: 2px;
+}
+
+.vendor-editor-actions {
+  justify-content: flex-end;
+}
+
+.vendor-additional-details {
+  border: 1px solid var(--ui-border);
+  border-radius: var(--ui-radius-sm);
+}
+
+.vendor-additional-details summary {
+  padding: 9px 11px;
+  cursor: pointer;
+  font-size: .875rem;
+  font-weight: 650;
+}
+
+.vendor-additional-fields {
+  display: grid;
+  gap: 8px 12px;
+  padding: 0 11px 11px;
+}
+
+.vendor-category-picker {
+  min-width: 0;
+  display: grid;
+  gap: 4px;
+}
+
+.vendor-category-control {
+  position: relative;
+}
+
+.vendor-category-control input {
+  width: 100%;
+  padding-inline-end: 36px;
+}
+
+.vendor-category-control button {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: 0;
+  width: 34px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: var(--ui-radius-sm);
+  background: transparent;
+  color: var(--ui-muted);
+  cursor: pointer;
+}
+
+.vendor-category-menu {
+  position: absolute;
+  z-index: 1;
+  inset: calc(100% + 4px) 0 auto;
+  border: 1px solid var(--ui-control-border);
+  border-radius: var(--ui-radius-sm);
+  background: var(--ui-elevated, var(--ui-surface));
+  box-shadow: var(--ui-shadow);
+  font-size: .875rem;
+}
+
+.vendor-category-menu ul {
+  max-height: min(14rem, 36vh);
+  margin: 0;
+  overflow-y: auto;
+  list-style: none;
+  padding: 3px;
+}
+
+.vendor-category-menu li,
+.vendor-category-menu p {
+  margin: 0;
+  padding: 6px 8px;
+}
+
+.vendor-category-menu li {
+  border-radius: var(--ui-radius-sm);
+  cursor: pointer;
+}
+
+.vendor-category-menu li:is(:hover, [data-active="true"], [aria-selected="true"]) {
+  background: var(--ui-hover);
+}
+
+@media (min-width: 521px) {
+  .vendor-editor-dialog .vendor-editor-fields :is(input, select) { min-height: 38px; }
 }
 
 .vendor-dialog-content .vendor-error {
@@ -118,7 +236,8 @@
 
 @media (max-width: 520px) {
   .vendor-details > .admin-records-details,
-  .vendor-editor-fields {
+  .vendor-editor-fields,
+  .vendor-additional-fields {
     grid-template-columns: minmax(0, 1fr);
   }
 }

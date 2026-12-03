@@ -1,0 +1,94 @@
+.searchable-select {
+  min-width: 0;
+  display: grid;
+  gap: 5px;
+}
+
+.searchable-select > label {
+  font-size: .875rem;
+  font-weight: 650;
+}
+
+.searchable-select-control {
+  position: relative;
+}
+
+.searchable-select-control input {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  height: 38px;
+  padding: 7px 36px 7px 10px;
+  color: var(--ui-text);
+  background: var(--ui-input, var(--ui-surface));
+  border: 1px solid var(--ui-control-border);
+  border-radius: var(--ui-radius-sm);
+  font: inherit;
+}
+
+.searchable-select-control input:disabled {
+  opacity: .65;
+  cursor: not-allowed;
+}
+
+.searchable-select-control > button {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: 0;
+  width: 34px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: var(--ui-radius-sm);
+  background: transparent;
+  color: var(--ui-muted);
+  cursor: pointer;
+}
+
+.searchable-select-menu {
+  position: absolute;
+  z-index: 3;
+  inset: calc(100% + 4px) 0 auto;
+  border: 1px solid var(--ui-control-border);
+  border-radius: var(--ui-radius-sm);
+  background: var(--ui-elevated, var(--ui-surface));
+  box-shadow: var(--ui-shadow);
+  font-size: .875rem;
+}
+
+.searchable-select-menu ul {
+  max-height: min(14rem, 36vh);
+  margin: 0;
+  padding: 3px;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.searchable-select-menu li,
+.searchable-select-menu p {
+  margin: 0;
+  padding: 6px 8px;
+}
+
+.searchable-select-menu li {
+  border-radius: var(--ui-radius-sm);
+  cursor: pointer;
+}
+
+.searchable-select-menu li:is(:hover, [data-active="true"], [aria-selected="true"]) {
+  background: var(--ui-hover);
+}
+
+.searchable-select-menu li[aria-disabled="true"] {
+  opacity: .55;
+  cursor: not-allowed;
+}
+
+.searchable-select-menu p button {
+  margin-inline-start: 8px;
+}
+
+.searchable-select-menu .searchable-select-more {
+  margin: 0 3px 3px;
+  width: calc(100% - 6px);
+}

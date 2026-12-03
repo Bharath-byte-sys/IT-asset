@@ -27,11 +27,25 @@ function products(db, vendorId) {
     .orderBy('p.product_name').orderBy('p.id'), 'p.vendor_id', vendorId);
 }
 
+function selectBillingCycles(query, db) {
+  const cycles = db('subscriptions as billing_subscription')
+    .join('subscription_terms as billing_term', 'billing_term.subscription_id', 'billing_subscription.id')
+    .whereColumn('billing_subscription.product_id', 'p.id')
+    .whereRaw("TRIM(billing_term.status) = 'current'")
+    .select(db.raw('GROUP_CONCAT(DISTINCT ?? ORDER BY ??)', ['billing_term.billing_cycle', 'billing_term.billing_cycle']));
+  query.select(cycles.as('currentBillingCycles'));
+}
+
+function productWithBillingCycles({ currentBillingCycles, ...product }) {
+  return { ...product, billingCycles: currentBillingCycles?.split(',') ?? [] };
+}
+
 async function productDetail(db, id) {
   const subscriptions = db('subscriptions as s').select('s.id').whereColumn('s.product_id', 'p.id');
-  const item = await products(db).select(db.raw('EXISTS (?) as ??', [subscriptions, 'hasSubscriptions']), 'v.status as vendorStatus')
+  const item = await products(db).modify(selectBillingCycles, db)
+    .select(db.raw('EXISTS (?) as ??', [subscriptions, 'hasSubscriptions']), 'v.status as vendorStatus')
     .where('p.id', id).first();
-  return item ? { ...item, hasSubscriptions: Number(item.hasSubscriptions) === 1 } : null;
+  return item ? { ...productWithBillingCycles(item), hasSubscriptions: Number(item.hasSubscriptions) === 1 } : null;
 }
 
 function categoryProtection(db, column = 'category_name') {
@@ -188,7 +202,9 @@ async function vendorRows(db, vendorId, filters = {}, status) {
       'contact_email as contactEmail', 'contact_phone as contactPhone', 'is_primary as isPrimary', 'status')
       .orderBy('is_primary', 'desc').orderBy('id'), 'vendor_id', vendorId),
     forVendor(operationalSubscriptions(db('subscriptions as s')).select('s.vendor_id as vendorId')
-      .count('* as subscriptionCount').groupBy('s.vendor_id'), 's.vendor_id', vendorId),
+      .count('* as subscriptionCount')
+      .select(db.raw("SUM(CASE WHEN TRIM(s.status) = 'draft' THEN 1 ELSE 0 END) as draftCount"))
+      .groupBy('s.vendor_id'), 's.vendor_id', vendorId),
     monthlyCosts(db, vendorId),
   ]);
 
@@ -198,11 +214,13 @@ async function vendorRows(db, vendorId, filters = {}, status) {
     contactsByVendor.get(ownerId).push({ ...contact, isPrimary: Boolean(isPrimary) });
   }
   const countsByVendor = new Map(counts.map(row => [row.vendorId, Number(row.subscriptionCount)]));
+  const draftsByVendor = new Map(counts.map(row => [row.vendorId, Number(row.draftCount ?? 0)]));
   const costsByVendor = verifiedMonthlyCosts(costRows);
   return vendors.map(vendor => ({
     ...vendor,
     contacts: contactsByVendor.get(vendor.id) ?? [],
     subscriptionCount: countsByVendor.get(vendor.id) ?? 0,
+    draftSubscriptionCount: draftsByVendor.get(vendor.id) ?? 0,
     monthlyCost: costsByVendor.get(vendor.id) ?? null,
   }));
 }
@@ -349,8 +367,10 @@ function createCatalogRepository(database = getDatabase) {
       return database()('license_types').where('status', 'active').whereNot('code', 'like', 'DEMO-%')
         .select('id', 'name').orderBy('name').orderBy('id');
     },
-    listProducts(vendorId) {
-      return products(database(), vendorId);
+    async listProducts(vendorId) {
+      const db = database();
+      const items = await products(db, vendorId).modify(selectBillingCycles, db);
+      return items.map(productWithBillingCycles);
     },
     getProduct(id) {
       return productDetail(database(), id);

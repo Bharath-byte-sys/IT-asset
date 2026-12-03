@@ -3,7 +3,8 @@
 const { loadEnvironment } = require('./env.js');
 
 const fixtureDatabaseName = 'it_asset_management_dashboard_fixture';
-const fixtureFrontendOrigin = 'http://localhost:5173';
+const fixtureBackendPort = 5018;
+const fixtureFrontendOrigin = 'http://localhost:5178';
 const fixtureMonth = '2027-01';
 const fixtureAsOf = '2027-02-01';
 const fixtureClock = Date.parse(fixtureAsOf + 'T00:00:00Z') / 1000;
@@ -67,7 +68,7 @@ function initializeDashboardFixtureConnection(connection, done, useFixtureSetupC
 }
 
 module.exports = {
-  fixtureDatabaseName, fixtureFrontendOrigin, fixtureMonth, fixtureClock, fixtureFinancialReason,
+  fixtureDatabaseName, fixtureBackendPort, fixtureFrontendOrigin, fixtureMonth, fixtureClock, fixtureFinancialReason,
   fixtureApprovalReference, fixtureNotice, fixturePresets, dashboardFinanceFixtureConfig,
   assertDashboardFinanceFixtureDatabase, dashboardFinanceFixtureEnabled, initializeDashboardFixtureConnection,
   readDatabaseUtcDate, readDashboardFinanceContext,

@@ -6,6 +6,8 @@ const knex = require('knex');
 const { draftRevision, packDraftNotes } = require('../src/modules/subscriptions/subscription-draft.validation.js');
 const { activateDemoLicensePurchase, activateOriginalDemoLicensePurchase, createSubscriptionPurchaseService } = require('../src/modules/subscriptions/subscription-purchase.service.js');
 
+const { openingPurchaseSource } = require('../src/modules/subscriptions/subscription-opening-source.js');
+
 const today = '2026-11-26';
 const demoFields = {
   planName: 'Confirmed plan', billingCycle: 'quarterly', effectiveFrom: today, renewalDate: '2027-02-26',
@@ -33,7 +35,7 @@ function fixture(t, options = {}) {
   tx.raw = (...args) => builder.raw(...args);
   const database = {
     async transaction(operation, settings = { isolationLevel: 'read committed' }) {
-      assert.deepEqual(settings, { isolationLevel: 'read committed' });
+      assert.deepEqual(settings, options.preview ? { readOnly: true } : { isolationLevel: 'read committed' });
       const saved = structuredClone(state);
       try {
         return await operation(tx);
@@ -48,7 +50,8 @@ function fixture(t, options = {}) {
     if (sql === 'SELECT DATABASE() AS name') return [[{ name: options.databaseName ?? 'it_asset_management' }]];
     if (sql.startsWith('select DATE_FORMAT(UTC_DATE()')) return { value: today };
     if (sql.includes('from `subscriptions` as `s`')) {
-      assert.match(sql, /for update$/u);
+      if (options.preview) assert.doesNotMatch(sql, /for update/u);
+      else assert.match(sql, /for update$/u);
       return { ...subscription, status: state.status };
     }
     if (sql.includes('from `products`')) {
@@ -56,11 +59,13 @@ function fixture(t, options = {}) {
       return options.inactiveCatalog ? undefined : { name: options.category ?? 'Engineering Software' };
     }
     if (sql.includes('from `subscription_terms`')) {
-      assert.match(sql, /for update$/u);
-      return term;
+      if (options.preview) assert.doesNotMatch(sql, /for update/u);
+      else assert.match(sql, /for update$/u);
+      return options.preview && term ? { billingCycle: term.billing_cycle } : term;
     }
     if (sql.includes('from `app_settings`')) {
-      assert.match(sql, /for update$/u);
+      if (options.preview) assert.doesNotMatch(sql, /for update/u);
+      else assert.match(sql, /for update$/u);
       assert.deepEqual(bindings, ['purchase_approval', 1]);
       return options.policy && { setting_value: { basis: 'contract_total', ...options.policy }, revision: 1 };
     }
@@ -110,6 +115,52 @@ function fixture(t, options = {}) {
   };
   return { body, database, state, auditEntries, service: createSubscriptionPurchaseService(() => database) };
 }
+
+test('opening suggestions reuse exact same-cycle workbook values and keep alternate currency separate', () => {
+  const row = (sourceKey, values) => ({ sourceKey, values });
+  const source = { workbookSources: [
+    row('ROW-1', { Renewal: '2 Year', '2year': 21107.92, 'Yearly INR Amount': 10553.96, 'Monthly usd': 9.15 }),
+  ] };
+  assert.deepEqual(openingPurchaseSource(source, 'two_year'), {
+    currency: 'INR', billingCycle: 'two_year', amount: '21107.92', pricingModel: 'fixed', monthlyEquivalent: '879.50', sourceCount: 1,
+    alternateAmounts: [{ currency: 'USD', billingCycle: 'monthly', amount: '9.15' }],
+  });
+  assert.deepEqual(openingPurchaseSource({ workbookSources: [
+    row('ROW-2', { Renewal: 'Monthly', 'Monthly INR Amount': 0, 'Monthly usd': 4.50 }),
+    row('ROW-3', { Renewal: 'Monthly', 'Monthly INR Amount': 349, 'Monthly usd': 21.32 }),
+  ] }, 'monthly'), {
+    currency: 'INR', billingCycle: 'monthly', amount: '349.00', pricingModel: 'fixed', monthlyEquivalent: '349.00', sourceCount: 2,
+    alternateAmounts: [{ currency: 'USD', billingCycle: 'monthly', amount: '25.82' }],
+  });
+  assert.equal(openingPurchaseSource(source, 'monthly'), null);
+  assert.equal(openingPurchaseSource({ workbookSources: [source.workbookSources[0], source.workbookSources[0]] }, 'two_year'), null);
+  assert.equal(openingPurchaseSource({ workbookSources: [row('ROW-4', { 'Monthly usd': 1 })] }, null), null);
+});
+
+test('opening preview reuses exact calculation without dates, license fields or writes and rejects stale revisions', async t => {
+  const { body, service, state } = fixture(t, { preview: true });
+  const input = { revision: body.revision, pricingModel: 'fixed', currency: 'inr', billingCycle: 'three_year', fixedPrice: '10319.10' };
+  assert.deepEqual(await service.preview(4, input), {
+    currency: 'INR', totalAmount: '10319.10', monthlyEquivalent: '286.64', discountAmount: '0.00', taxAmount: '0.00',
+  });
+  await assert.rejects(service.preview(4, { ...input, revision: '0'.repeat(64) }), { code: 'LICENSE_PURCHASE_CONFLICT' });
+  await assert.rejects(async () => service.preview(4, { ...input, pricingModel: 'per_seat', fixedPrice: undefined, unitPrice: '70' }),
+    { code: 'INVALID_LICENSE_PURCHASE' });
+  assert.equal(state.status, 'draft');
+  assert.deepEqual(state.writes, []);
+});
+
+test('imported fixed-price websites require approval without inventing an entitlement', async t => {
+  const internalNotes = packDraftNotes({ scopeType: 'organization', sourceCost: null }, null, {
+    recordType: 'website_tracking', workbookSources: [{ sourceKey: 'ROW-1', values: { Renewal: 'Yearly' } }],
+  });
+  const { body, service, state } = fixture(t, { category: 'Website Services', subscription: { internalNotes } });
+  const fixed = { ...body, licenseTypeId: null, purchasedQuantity: 0, pricingModel: 'fixed',
+    unitPrice: undefined, fixedPrice: '120.00' };
+  await assert.rejects(service.activate(4, fixed, 7), { code: 'PURCHASE_APPROVAL_REQUIRED' });
+  assert.equal(state.status, 'draft');
+  assert.deepEqual(state.writes, []);
+});
 
 test('opening purchase posts derived financial amounts and a matching pool before activating atomically', async t => {
   const { body, service, state, auditEntries } = fixture(t);

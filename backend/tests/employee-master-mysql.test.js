@@ -254,6 +254,17 @@ test('Employee Master preserves organization and license history across real MyS
           .pluck('event_type').orderBy('id');
         assert.deepEqual(events, ['allocated', 'revoked']);
         assert.deepEqual(await ledger(), postedBefore);
+
+        // Archived sample rows keep their history but leave the normal directory.
+        await assert.rejects(trx('employees').where('id', managerId).update({ archived_at: trx.fn.now(3) }),
+          /chk_employees_archived_exited/);
+        const listedBefore = await employees.listEmployees({});
+        await trx('employees').where('id', workerId).update({ archived_at: trx.fn.now(3) });
+        const listedAfter = await employees.listEmployees({});
+        assert.deepEqual(listedAfter.items.map(row => row.id), listedBefore.items.map(row => row.id).filter(id => id !== workerId));
+        assert.deepEqual([listedAfter.summary.total, listedAfter.summary.exited],
+          [listedBefore.summary.total - 1, listedBefore.summary.exited - 1]);
+        assert.deepEqual((await employees.getEmployee(workerId)).organizationHistory.items, periods);
       } finally {
         await trx.raw('SET timestamp = DEFAULT');
       }

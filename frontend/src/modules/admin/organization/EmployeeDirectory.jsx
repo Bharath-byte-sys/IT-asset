@@ -90,10 +90,10 @@ function EmployeeRow({ employee, employeeCodesHidden, developmentPreview, action
         <td>{fullName}</td>
         <td>{employee.workEmail ?? '—'}</td>
         <td>{buhNameLabel(employee.buh)}</td>
-        <td>{employee.division?.divisionName ?? 'Unassigned'}</td>
-        <td>{employee.department?.departmentName ?? 'Unassigned'}</td>
+        <td>{employee.division?.divisionName ?? '—'}</td>
+        <td>{employee.department?.departmentName ?? '—'}</td>
         <td>{employee.designation ?? '—'}</td>
-        <td>{employee.reportingManager?.fullName ?? 'Unassigned'}</td>
+        <td>{employee.reportingManager?.fullName ?? '—'}</td>
         <td><span className="admin-records-status-badge" data-status={employee.employmentStatus}>{statusLabel(employee.employmentStatus)}</span></td>
         <td><div className="organization-cell-actions">
             {button('view', 'View')}

@@ -77,7 +77,7 @@ async function useSubscriptionResponses(page) {
                 vendors: suppliers, products: products.filter(product => product.categoryName !== 'Domain Registration'),
                 costCenters: costCenters.filter(center => center.status === 'active'),
                 owners: [{ id: 81, fullName: 'Contract Owner' },
-                    ...Array.from({ length: 26 }, (_, index) => ({ id: 300 + index, fullName: 'Fixture Owner ' + (index + 1) }))],
+                    ...Array.from({ length: 60 }, (_, index) => ({ id: 300 + index, fullName: 'Fixture Owner ' + (index + 1) }))],
                 responsibleManagers: [{ id: 91, fullName: 'Test Manager' }],
                 registerFilters: {
                     buhs: buhs.map(row => ({ id: row.id, buhName: row.headEmployee.fullName })),
@@ -181,29 +181,54 @@ async function useSubscriptionResponses(page) {
     return state;
 }
 
+
+async function chooseOption(scope, label, option, search = typeof option === 'string' ? option : '') {
+    const box = scope.getByRole('combobox', { name: label, exact: true });
+    await box.fill(search);
+    await scope.getByRole('listbox', { name: label, exact: true })
+        .getByRole('option', typeof option === 'string' ? { name: option, exact: true } : { name: option }).click();
+}
+
 test('register displays saved subscriptions and their available fields after reload', async ({ page }) => {
     await page.setViewportSize({ width: 375, height: 850 });
     const state = await useSubscriptionResponses(page);
     await page.goto(registerUrl);
     const table = page.getByRole('table', { name: 'Subscription register' });
     await expect(table.getByRole('columnheader')).toHaveText([
-        'Subscription ID', 'Subscription Name', 'Vendor Name', 'Product Name', 'Billing Cycle', 'BUH',
-        'Division', 'Department', 'Finance Terms', 'Total Subscription Cost', 'Next Renewal Date',
-        'Plan', 'Subscription Owner', 'Purchased Seats', 'Allocated Seats', 'Available Seats', 'Status', 'Actions',
+        'Subscription Name', 'Vendor Name', 'Product Name', 'Billing Cycle', 'BUH',
+        'Division', 'Department', 'Finance Terms', 'Subscription Cost', 'Next Renewal Date', 'Status', 'Actions',
     ]);
     const division = table.getByRole('row').filter({ hasText: subscriptions[0].subscriptionName });
     await expect(division.getByRole('cell')).toHaveText([
+        'Test Division Draft', 'Test Services Vendor', 'Test Workflow Tool', 'Yearly',
+        'Pending ownership', 'Test Division', 'Not scoped', 'COS', '$15.00 / month (monthly equivalent) \u00b7 Unverified source',
+        'Not set', 'Draft', 'View Edit',
+    ]);
+    const optionalColumns = ['Subscription ID', 'Plan', 'Subscription Owner', 'Purchased Seats', 'Allocated Seats', 'Available Seats'];
+    await page.getByRole('button', { name: 'Columns', exact: true }).click();
+    const columnOptions = page.getByRole('group', { name: 'Show more columns' });
+    await expect(columnOptions.getByRole('checkbox')).toHaveCount(6);
+    for (const column of optionalColumns) await columnOptions.getByRole('checkbox', { name: column, exact: true }).check();
+    await expect(table.getByRole('columnheader')).toHaveText([
+        'Subscription ID', 'Subscription Name', 'Vendor Name', 'Product Name', 'Billing Cycle', 'BUH',
+        'Division', 'Department', 'Finance Terms', 'Subscription Cost', 'Next Renewal Date',
+        'Plan', 'Subscription Owner', 'Purchased Seats', 'Allocated Seats', 'Available Seats', 'Status', 'Actions',
+    ]);
+    await expect(division.getByRole('cell')).toHaveText([
         '1', 'Test Division Draft', 'Test Services Vendor', 'Test Workflow Tool', 'Yearly',
-        'Pending ownership', 'Test Division', 'Not scoped', 'COS', 'USD 15.00 monthly equivalent · Unverified source',
+        'Pending ownership', 'Test Division', 'Not scoped', 'COS', '$15.00 / month (monthly equivalent) \u00b7 Unverified source',
         'Not set', 'Operations', 'Contract Owner', '10', '0', '10', 'Draft', 'View Edit',
     ]);
+    for (const column of optionalColumns) await columnOptions.getByRole('checkbox', { name: column, exact: true }).uncheck();
+    await page.keyboard.press('Escape');
+    await expect(table.getByRole('columnheader')).toHaveCount(12);
     const organization = table.getByRole('row').filter({ hasText: subscriptions[1].subscriptionName });
-    await expect(organization.getByRole('cell', { name: 'INR 12,345.67', exact: true })).toBeVisible();
+    await expect(organization.getByRole('cell', { name: '\u20b912,345.67 / month', exact: true })).toBeVisible();
     await expect(organization.getByRole('cell', { name: 'Not scoped', exact: true })).toHaveCount(3);
     const managed = table.getByRole('row').filter({ hasText: subscriptions[2].subscriptionName });
     await expect(managed.getByRole('cell', { name: 'Test BUH Head \u2014 TEST-BUH-051', exact: true })).toBeVisible();
     await expect(managed.getByRole('cell', { name: 'Test Department', exact: true })).toBeVisible();
-    await expect(managed.getByRole('cell', { name: 'USD 180.00 (USD 15.00 monthly equivalent)', exact: true })).toBeVisible();
+    await expect(managed.getByRole('cell', { name: '$180.00 / year ($15.00 / month equivalent)', exact: true })).toBeVisible();
     await expect(managed.getByRole('cell', { name: 'OPEX', exact: true })).toBeVisible();
     await expect(managed.getByRole('cell', { name: '2027-01-01', exact: true })).toBeVisible();
     await expect(managed.getByRole('cell', { name: 'Pending approval', exact: true })).toBeVisible();
@@ -238,7 +263,7 @@ test('register displays saved subscriptions and their available fields after rel
     await expect(editDetails.getByLabel('Subscription name')).toHaveValue(subscriptions[0].subscriptionName);
     await expect(editDetails.getByRole('combobox', { name: 'BUH', exact: true })).toHaveValue('');
     await expect(editDetails.getByRole('combobox', { name: 'Division', exact: true })).toHaveValue('41');
-    await expect(editDetails.getByRole('button', { name: 'Save Draft' })).toBeEnabled();
+    await expect(editDetails.getByRole('button', { name: 'Save as Draft' })).toBeEnabled();
     await expect(organization.getByRole('button', { name: 'Edit ' + subscriptions[1].subscriptionName })).toHaveCount(0);
     await page.keyboard.press('Escape');
     await expect(edit).toBeFocused();
@@ -266,21 +291,21 @@ test('reads separate financial figures, posted history, and optional calendar-da
     await details.getByRole('button', { name: 'Financial details', exact: true }).click();
     const financial = details.getByRole('region', { name: 'Financial details' });
     await expect(financial.getByText('Actual invoice expenditure', { exact: true }).locator('xpath=following-sibling::dd'))
-        .toContainText('INR 11,500.00');
+        .toContainText('\u20b911,500.00');
     await expect(financial.getByText('Forecast renewal cost', { exact: true }).locator('xpath=following-sibling::dd'))
-        .toContainText('INR 12,900.00');
+        .toContainText('\u20b912,900.00');
     const currentPeriod = financial.getByRole('region', { name: 'Current posted financial period' });
     for (const [label, amount] of [
-        ['Contractual recurring cost', 'INR 12,000.00'],
-        ['Monthly equivalent cost', 'INR 12,000.00'],
-        ['Annualized recurring cost', 'INR 1,44,000.00'],
-        ['Monthly cost per purchased seat', 'INR 400.00'],
-        ['Allocated license cost', 'INR 7,200.00'],
-        ['Unused license cost', 'INR 4,800.00'],
+        ['Contractual recurring cost', '\u20b912,000.00 / month'],
+        ['Monthly equivalent cost', '\u20b912,000.00 / month'],
+        ['Annualized recurring cost', '\u20b91,44,000.00 / year'],
+        ['Monthly cost per purchased seat', '\u20b9400.00 / month'],
+        ['Allocated license cost', '\u20b97,200.00 / month'],
+        ['Unused license cost', '\u20b94,800.00 / month'],
     ]) {
         await expect(currentPeriod.getByText(label, { exact: true }).locator('xpath=following-sibling::dd')).toContainText(amount);
     }
-    await expect(financial.getByText('USD 125.00', { exact: true })).toBeVisible();
+    await expect(financial.getByText('$125.00', { exact: true })).toBeVisible();
     await financial.getByText('2026-11-01 to 2026-11-15', { exact: true }).click();
     await expect(financial.getByText('Previous fixture plan', { exact: true })).toBeVisible();
     await expect(financial.getByText('Prior confirmed price', { exact: true })).toBeVisible();
@@ -288,7 +313,7 @@ test('reads separate financial figures, posted history, and optional calendar-da
     await financial.getByText('Calendar-day recognition preview', { exact: true }).click();
     await financial.getByLabel('Recognition month').fill('2026-11');
     await financial.getByRole('button', { name: 'Preview calendar-day recognition' }).click();
-    await expect(financial.getByRole('status')).toContainText('INR 10,800.00');
+    await expect(financial.getByRole('status')).toContainText('\u20b910,800.00');
     expect(state.financialReads).toBe(2);
     expect(state.writes).toHaveLength(0);
     expect(await details.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
@@ -374,12 +399,14 @@ test('saved source entries are expandable, searchable and available in subscript
     await page.setViewportSize({ width: 375, height: 850 });
     const state = await useSubscriptionResponses(page);
     const sourceEntry = {
-        sourceKey: 'SRC-039', identifier: 'first-account@example.test', billingCycle: 'Annual',
-        yearlyInrAmount: '1234.50', monthlyInrAmount: 0, yearlyUsdAmount: '15.60', monthlyUsdAmount: null,
+        sourceKey: 'SRC-039', identifier: 'first-account@example.test', billingCycle: '2 Year',
+        twoYear: '21107.92', yearlyInrAmount: '286053', monthlyInrAmount: 0,
+        yearlyUsdAmount: '2981', monthlyUsdAmount: '248.41',
         division: 'Source Division', department: 'Source Department', sourceHead: 'Source Head One', financeTerms: 'COS',
     };
     const secondEntry = {
-        ...sourceEntry, sourceKey: 'SRC-040', identifier: 'second-account@example.test', sourceHead: 'Source Head Two',
+        ...sourceEntry, sourceKey: 'SRC-040', identifier: 'second-account@example.test', billingCycle: '3 Year',
+        twoYear: null, threeYear: '10319.10', yearlyUsdAmount: null, monthlyUsdAmount: null, sourceHead: 'Source Head Two',
     };
     state.items = [
         ...state.items.slice(1),
@@ -401,10 +428,15 @@ test('saved source entries are expandable, searchable and available in subscript
         'Domain ID or email', 'Billing cycle', 'Original INR', 'Original USD', 'Division', 'Department', 'Source Head', 'Finance Terms',
     ]);
     const entry = accounts.getByRole('row').filter({ hasText: sourceEntry.identifier });
-    for (const value of [sourceEntry.identifier, sourceEntry.billingCycle, '1234.50 yearly', '0 monthly',
-        '15.60 yearly', sourceEntry.division, sourceEntry.department, sourceEntry.sourceHead, sourceEntry.financeTerms]) {
+    for (const value of [sourceEntry.identifier, '2 years', '\u20b921,107.92 / 2 years',
+        '\u20b92,86,053.00 / year', '\u20b90.00 / month', '$2,981.00 / year', '$248.41 / month',
+        sourceEntry.division, sourceEntry.department, sourceEntry.sourceHead, sourceEntry.financeTerms]) {
         await expect(entry.getByText(value, { exact: true })).toBeVisible();
     }
+    const threeYearEntry = accounts.getByRole('row').filter({ hasText: secondEntry.identifier });
+    await expect(threeYearEntry.getByRole('cell', { name: '3 years', exact: true })).toBeVisible();
+    await expect(threeYearEntry.getByText('\u20b910,319.10 / 3 years', { exact: true })).toBeVisible();
+    await expect(threeYearEntry.getByRole('cell', { name: '\u2014', exact: true })).toBeVisible();
     await expect(accounts.getByRole('row')).toHaveCount(3);
     await expect(page.getByRole('status')).toHaveText('Showing 16\u201316 of 16');
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
@@ -431,6 +463,8 @@ test('saved source entries are expandable, searchable and available in subscript
     await expect(detailRows.getByRole('row')).toHaveCount(3);
     await expect(detailRows).toHaveAccessibleDescription('Unverified source amounts. INR and USD are shown as recorded.');
     await expect(detailRows.getByText(sourceEntry.identifier, { exact: true })).toBeVisible();
+    await expect(detailRows.getByText('\u20b921,107.92 / 2 years', { exact: true })).toBeVisible();
+    await expect(detailRows.getByText('\u20b910,319.10 / 3 years', { exact: true })).toBeVisible();
     const scroll = details.getByRole('region', { name: 'Source entry columns' });
     expect(await scroll.evaluate(element => element.scrollWidth > element.clientWidth)).toBe(true);
     await details.getByRole('button', { name: 'Close', exact: true }).click();
@@ -456,32 +490,64 @@ test('authorized Add and Edit save drafts, keep failed inputs, and reload update
     const vendor = add.getByRole('combobox', { name: 'Vendor', exact: true });
     const product = add.getByRole('combobox', { name: 'Product', exact: true });
     const name = add.getByLabel('Subscription name');
-    const save = add.getByRole('button', { name: 'Save Draft' });
+    const save = add.getByRole('button', { name: 'Save as Draft' });
     await expect(product).toBeDisabled();
+    await expect(add.getByRole('searchbox')).toHaveCount(0);
+    for (const section of ['Subscription configuration', 'Financial details', 'Additional details']) {
+        await expect(add.locator('details', { hasText: section })).not.toHaveAttribute('open');
+    }
+    await expect(add.getByLabel('Plan name')).toBeHidden();
+    await expect(add.getByLabel('Purchase order number')).toBeHidden();
+    await expect(add.getByLabel('Subscription description')).toBeHidden();
+    await expect(add.getByRole('combobox', { name: 'Subscription owner', exact: true })).toBeVisible();
+    await expect(add.getByRole('combobox', { name: 'Responsible IT manager', exact: true })).toBeVisible();
+    await expect(add.getByRole('combobox', { name: 'Billing cycle', exact: true })).toBeVisible();
+    await expect(add.getByRole('combobox', { name: 'Currency', exact: true })).toBeVisible();
+    await expect(add.getByLabel('Monthly amount', { exact: true })).toBeVisible();
+    await expect(add.getByLabel('Equivalent currency')).toBeHidden();
     await name.fill('Test Saved Draft');
-    await vendor.selectOption({ label: 'Test Services Vendor' });
-    await product.selectOption({ label: 'Test Workflow Tool' });
-    await expect(product.getByRole('option', { name: 'Domain Registration', exact: true })).toHaveCount(0);
+    await chooseOption(add, 'Vendor', 'Test Services Vendor');
+    await product.click();
+    const productOptions = add.getByRole('listbox', { name: 'Product', exact: true });
+    await expect(productOptions.getByRole('option', { name: 'Test Workflow Tool', exact: true })).toBeVisible();
+    await expect(productOptions.getByRole('option', { name: 'Domain Registration', exact: true })).toHaveCount(0);
+    await productOptions.getByRole('option', { name: 'Test Workflow Tool', exact: true }).click();
+    await expect(product).toHaveValue('Test Workflow Tool');
     expect(state.catalogReads).toBeGreaterThan(0);
-    await vendor.selectOption({ label: 'Test Equipment Vendor' });
+    await chooseOption(add, 'Vendor', 'Test Equipment Vendor');
     await expect(product).toHaveValue('');
-    await expect(product.getByRole('option', { name: 'Test Workflow Tool' })).toHaveCount(0);
-    await product.selectOption({ label: 'Test Laptop Rental' });
+    await product.click();
+    await expect(productOptions.getByRole('option', { name: 'Test Laptop Rental', exact: true })).toBeVisible();
+    await expect(productOptions.getByRole('option', { name: 'Test Workflow Tool' })).toHaveCount(0);
+    await productOptions.getByRole('option', { name: 'Test Laptop Rental', exact: true }).click();
     await expect(add.getByRole('combobox', { name: 'Billing cycle' })).toHaveValue('monthly');
+    for (const section of ['Subscription configuration', 'Financial details', 'Additional details']) {
+        await add.getByText(section, { exact: true }).click();
+    }
     await add.getByLabel('Subscription description').fill('Internal workflow access');
     await add.getByLabel('Subscription reference ID').fill('TEST-CONTRACT-100');
     await add.getByLabel('External vendor account ID').fill('vendor-100');
     const owner = add.getByRole('combobox', { name: 'Subscription owner', exact: true });
-    await owner.selectOption('81');
-    await expect(owner.getByRole('option')).toHaveCount(26);
-    await add.getByRole('button', { name: 'Next subscription owner choices' }).click();
-    await expect(owner.getByRole('option', { name: 'Fixture Owner 26' })).toBeAttached();
-    await expect(owner).toHaveValue('81');
-    const ownerSearch = add.getByRole('searchbox', { name: 'Search subscription owner' });
-    await ownerSearch.fill('no search match');
+    await chooseOption(add, 'Subscription owner', 'Contract Owner');
+    await expect(owner).toHaveValue('Contract Owner');
+    await owner.click();
+    const ownerOptions = add.getByRole('listbox', { name: 'Subscription owner', exact: true });
+    await expect(ownerOptions.getByRole('option')).toHaveCount(26);
+    await expect(ownerOptions.getByRole('option').first()).toHaveText('None');
+    await add.getByRole('button', { name: 'Show more choices' }).click();
+    await expect(ownerOptions.getByRole('option', { name: 'Fixture Owner 26' })).toBeAttached();
+    await expect(ownerOptions.getByRole('option')).toHaveCount(51);
+    await ownerOptions.evaluate(list => { list.scrollTop = list.scrollHeight; });
+    await expect(ownerOptions.getByRole('option')).toHaveCount(62);
+    const ownerNames = await ownerOptions.getByRole('option').allTextContents();
+    expect(new Set(ownerNames).size).toBe(ownerNames.length);
+    await expect(ownerOptions.getByRole('option', { name: 'Fixture Owner 60', exact: true })).toBeAttached();
+    await expect(add.getByRole('button', { name: 'Show more choices' })).toHaveCount(0);
+    await owner.fill('no search match');
     await expect(add.getByText('No matching choices.', { exact: true })).toBeVisible();
-    await expect(owner).toHaveValue('81');
-    await add.getByRole('combobox', { name: 'Responsible IT manager', exact: true }).selectOption('91');
+    await owner.press('Escape');
+    await expect(owner).toHaveValue('Contract Owner');
+    await chooseOption(add, 'Responsible IT manager', 'Test Manager');
     await add.getByLabel('Plan name').fill('Standard');
     await add.getByLabel('Subscription start date').fill('2026-11-30');
     await add.getByLabel('Billing start date').fill('2026-12-01');
@@ -516,7 +582,13 @@ test('authorized Add and Edit save drafts, keep failed inputs, and reload update
     await add.getByRole('button', { name: 'Retry' }).click();
     await department.selectOption({ label: 'Test Alternate Department' });
     await expect(department.getByRole('option', { name: 'Test Department', exact: true })).toHaveCount(0);
-    await add.getByLabel('Currency', { exact: true }).fill('INR');
+    const currency = add.getByRole('combobox', { name: 'Currency', exact: true });
+    await expect(currency.locator('option')).toHaveText(['Not set', 'INR', 'USD', 'Other…']);
+    await currency.selectOption('other');
+    await add.getByLabel('Other currency code').fill('nzd');
+    await expect(add.getByLabel('Other currency code')).toHaveValue('NZD');
+    await currency.selectOption('INR');
+    await expect(add.getByLabel('Other currency code')).toHaveCount(0);
     await add.getByLabel('Monthly amount', { exact: true }).fill('849.50');
     await add.getByLabel('Equivalent currency').fill('USD');
     await add.getByLabel('Equivalent amount').fill('10.50');
@@ -545,20 +617,31 @@ test('authorized Add and Edit save drafts, keep failed inputs, and reload update
     await expect(savedRow.getByText('Test Alternate Head', { exact: false })).toBeVisible();
     await expect(savedRow.getByText('Test Alternate Division', { exact: true })).toBeVisible();
     await expect(savedRow.getByText('Test Alternate Department', { exact: true })).toBeVisible();
-    await expect(savedRow.getByText('INR 849.50 per month (USD 10.50 equivalent) · Unverified source')).toBeVisible();
+    await expect(savedRow.getByText('\u20b9849.50 / month ($10.50 / month equivalent) \u00b7 Unverified source')).toBeVisible();
     await savedRow.getByRole('button', { name: 'Edit Test Saved Draft' }).click();
     const edit = page.getByRole('dialog', { name: 'Edit Subscription' });
-    await expect(edit.getByRole('combobox', { name: 'Vendor', exact: true })).toHaveValue('22');
-    await expect(edit.getByRole('combobox', { name: 'Product', exact: true })).toHaveValue('32');
+    await expect(edit.getByRole('combobox', { name: 'Vendor', exact: true })).toHaveValue('Test Equipment Vendor');
+    await expect(edit.getByRole('combobox', { name: 'Product', exact: true })).toHaveValue('Test Laptop Rental');
     await expect(edit.getByRole('combobox', { name: 'BUH', exact: true })).toHaveValue('52');
     await expect(edit.getByRole('combobox', { name: 'Division', exact: true })).toHaveValue('43');
     await expect(edit.getByRole('combobox', { name: 'Department', exact: true })).toHaveValue('63');
     await expect(edit.getByLabel('Subscription description')).toHaveValue('Internal workflow access');
-    await expect(edit.getByRole('combobox', { name: 'Responsible IT manager', exact: true })).toHaveValue('91');
+    await expect(edit.getByRole('combobox', { name: 'Responsible IT manager', exact: true })).toHaveValue('Test Manager');
+    for (const section of ['Subscription configuration', 'Financial details']) {
+        await edit.getByText(section, { exact: true }).click();
+    }
     await expect(edit.getByLabel('Purchase order number')).toHaveValue('TEST-PO-100');
     await expect(edit.getByLabel('Renewal notice period (days)')).toHaveValue('0');
+    await expect(edit.getByRole('combobox', { name: 'Currency', exact: true })).toHaveValue('INR');
+    await expect(edit.getByLabel('Monthly amount', { exact: true })).toHaveValue('849.50');
+    await expect(edit.getByLabel('Monthly amount', { exact: true })).toHaveAccessibleDescription('\u20b9849.50 / month');
+    await expect(edit.getByLabel('Equivalent amount', { exact: true })).toHaveValue('10.50');
+    await expect(edit.getByLabel('Equivalent amount', { exact: true })).toHaveAccessibleDescription('$10.50');
+    await edit.getByLabel('Monthly amount', { exact: true }).fill('0');
+    await expect(edit.getByLabel('Monthly amount', { exact: true })).toHaveAccessibleDescription('\u20b90.00 / month');
+    await edit.getByLabel('Monthly amount', { exact: true }).fill('849.50');
     await edit.getByLabel('Subscription name').fill('Test Renamed Draft');
-    await edit.getByRole('button', { name: 'Save Draft' }).click();
+    await edit.getByRole('button', { name: 'Save as Draft' }).click();
     await expect(edit).toBeHidden();
     expect(state.writes.at(-1)).toMatchObject({ method: 'PATCH', draft: { subscriptionName: 'Test Renamed Draft', revision: 'test-revision' } });
     await page.reload();
@@ -592,8 +675,9 @@ test('cost center choices follow the department and preserve an existing inactiv
     await page.getByRole('button', { name: 'Add Subscription' }).click();
     const add = page.getByRole('dialog', { name: 'Add Subscription' });
     await add.getByLabel('Subscription name').fill('Test Cost Center Draft');
-    await add.getByRole('combobox', { name: 'Vendor', exact: true }).selectOption('21');
-    await add.getByRole('combobox', { name: 'Product', exact: true }).selectOption('31');
+    await chooseOption(add, 'Vendor', 'Test Services Vendor');
+    await chooseOption(add, 'Product', 'Test Workflow Tool');
+    await add.getByText('Additional details', { exact: true }).click();
     const center = add.getByRole('combobox', { name: 'Cost Center', exact: true });
     await expect(center).toBeDisabled();
     await add.getByRole('combobox', { name: 'Organizational scope' }).selectOption('department');
@@ -603,16 +687,21 @@ test('cost center choices follow the department and preserve an existing inactiv
     await buh.selectOption('51');
     await division.selectOption('42');
     await department.selectOption('62');
-    await expect(center.getByRole('option', { name: /Second Test Center/ })).toHaveCount(0);
-    await center.selectOption('201');
+    const centerOptions = add.getByRole('listbox', { name: 'Cost Center', exact: true });
+    await center.click();
+    await expect(centerOptions.getByRole('option', { name: /First Test Center/ })).toBeVisible();
+    await expect(centerOptions.getByRole('option', { name: /Second Test Center/ })).toHaveCount(0);
+    await centerOptions.getByRole('option', { name: /First Test Center/ }).click();
     await buh.selectOption('52');
     await expect(center).toBeDisabled();
     await expect(center).toHaveValue('');
     await division.selectOption('43');
     await department.selectOption('63');
-    await expect(center.getByRole('option', { name: /First Test Center/ })).toHaveCount(0);
-    await center.selectOption('202');
-    await add.getByRole('button', { name: 'Save Draft' }).click();
+    await center.click();
+    await expect(centerOptions.getByRole('option', { name: /Second Test Center/ })).toBeVisible();
+    await expect(centerOptions.getByRole('option', { name: /First Test Center/ })).toHaveCount(0);
+    await centerOptions.getByRole('option', { name: /Second Test Center/ }).click();
+    await add.getByRole('button', { name: 'Save as Draft' }).click();
     await expect(add).toBeHidden();
     expect(state.writes.at(-1).draft).toMatchObject({ scopeId: 63, costCenterId: 202 });
 
@@ -626,18 +715,19 @@ test('cost center choices follow the department and preserve an existing inactiv
 
     await row.getByRole('button', { name: 'Edit Test Cost Center Draft' }).click();
     const edit = page.getByRole('dialog', { name: 'Edit Subscription' });
+    await edit.getByText('Additional details', { exact: true }).click();
     const savedCenter = edit.getByRole('combobox', { name: 'Cost Center', exact: true });
-    await expect(savedCenter).toHaveValue('202');
-    await expect(savedCenter.getByRole('option', { name: /Second Test Center \(Inactive\)/ })).toHaveCount(1);
-    await edit.getByRole('button', { name: 'Save Draft' }).click();
+    await expect(savedCenter).toHaveValue(/Second Test Center \(Inactive\)/u);
+    await edit.getByRole('button', { name: 'Save as Draft' }).click();
     await expect(edit).toBeHidden();
     expect(state.writes.at(-1).draft.costCenterId).toBe(202);
 
     await row.getByRole('button', { name: 'Edit Test Cost Center Draft' }).click();
-    await expect(savedCenter).toHaveValue('202');
+    await edit.getByText('Additional details', { exact: true }).click();
+    await expect(savedCenter).toHaveValue(/Second Test Center/u);
     await edit.getByRole('combobox', { name: 'Organizational scope' }).selectOption('unassigned');
     await expect(savedCenter).toHaveValue('');
-    await edit.getByRole('button', { name: 'Save Draft' }).click();
+    await edit.getByRole('button', { name: 'Save as Draft' }).click();
     await expect(edit).toBeHidden();
     expect(state.writes.at(-1).draft).toMatchObject({ scopeType: 'unassigned', costCenterId: null });
 });

@@ -3,7 +3,7 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const { fixtureAccountEnvironment, planAccountUpdates } = require('../src/scripts/sync-dashboard-fixture-accounts.js');
-const { fixtureDatabaseName } = require('../src/config/dashboard-finance-fixture.js');
+const { fixtureDatabaseName, fixtureFrontendOrigin } = require('../src/config/dashboard-finance-fixture.js');
 
 const originalEnvironment = {
   NODE_ENV: 'development', DB_HOST: '127.0.0.1', DB_NAME: 'it_asset_management',
@@ -31,6 +31,7 @@ test('sync targets a separate loopback fixture using the original profile only a
   const fixture = fixtureAccountEnvironment(source);
   assert.equal(source.DB_NAME, 'it_asset_management');
   assert.equal(fixture.DB_NAME, fixtureDatabaseName);
+  assert.equal(fixture.FRONTEND_ORIGIN, fixtureFrontendOrigin);
   assert.equal(fixture.DASHBOARD_FINANCE_FIXTURE, '1');
   for (const override of [{ NODE_ENV: 'production' }, { DB_HOST: '192.0.2.10' }, { DB_NAME: fixtureDatabaseName }]) {
     assert.throws(() => fixtureAccountEnvironment({ ...source, ...override }));

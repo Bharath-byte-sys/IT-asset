@@ -9,10 +9,13 @@ const { calculatePurchaseAmounts, periodInputs, readPurchaseDate, validateRenewa
 const { revisionDate } = require('../licenses/license-capacity-revision.js');
 const { draftRevision, isBillingCycle, isDemoLicenseReference, readDraftNotes, readSubscriptionId } = require('./subscription-draft.validation.js');
 const { currentSubscriptionTerm, subscriptionRevisionFields } = require('./subscription.repository.js');
+const { requiresImportedPurchaseApproval, isSeatlessPurchase } = require('./subscription-opening-source.js');
 
 const purchaseFields = ['planName', 'licenseTypeId', 'purchasedQuantity', 'currency', 'billingCycle', 'effectiveFrom', 'renewalDate'];
 const publicFields = [...purchaseFields, 'revision', 'unitPrice', 'fixedPrice', 'pricingModel', 'billingMonths',
   'exchangeCurrency', 'exchangeRate', 'discountAmount', 'taxPercentage', 'reason', 'verified'];
+const previewFields = ['revision', 'pricingModel', 'currency', 'billingCycle', 'billingMonths',
+  'purchasedQuantity', 'unitPrice', 'fixedPrice', 'discountAmount', 'taxPercentage'];
 const maxId = 4294967295;
 const maxFinancialQuantity = 2147483647;
 const originalDemoReference = 'DEMO-LICENSE-ORIGINAL-';
@@ -73,6 +76,25 @@ function readPurchase(body, demo) {
     revision: body.revision, reason, amounts, inputs };
 }
 
+function readPurchasePreview(body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).some(field => !previewFields.includes(field))) {
+    throw invalid('Use the supported purchase preview fields.');
+  }
+  const { revision, billingCycle, pricingModel } = body;
+  const currency = typeof body.currency === 'string' ? body.currency.trim().toUpperCase() : '';
+  if (!/^[A-Z]{3}$/u.test(currency)) throw invalid('Enter a three-letter currency code.');
+  if (!isBillingCycle(billingCycle)) throw invalid('Select a supported billing cycle.');
+  if (typeof revision !== 'string' || !/^[a-f0-9]{64}$/u.test(revision)) {
+    throw invalid('Reload the Draft and use its current revision.');
+  }
+  periodInputs({ ...body, currency, billingCycle });
+  const purchasedQuantity = pricingModel === 'fixed' && (body.purchasedQuantity == null || body.purchasedQuantity === 0)
+    ? 0 : positiveInteger(body.purchasedQuantity, maxFinancialQuantity, 'purchased quantity');
+  const amounts = calculatePurchaseAmounts({ ...body, pricingModel, purchasedQuantity });
+  return { revision, currency, totalAmount: amounts.total_amount, monthlyEquivalent: amounts.monthly_equivalent,
+    discountAmount: amounts.discount_amount, taxAmount: amounts.tax_amount };
+}
+
 async function knownFinancialRecords(db, id) {
   const [financial, invoices, renewals, allocations] = await Promise.all([
     db('subscription_financial_history as f').join('subscription_terms as t', 't.id', 'f.subscription_term_id')
@@ -131,8 +153,10 @@ async function prepareOpeningPurchase(db, id, purchase, { demo = false, original
     .first('category.category_name as name', ...(forApproval ? ['v.vendor_name as vendorName', 'p.product_name as productName'] : [])).forShare();
   if (!catalog) throw conflict('Choose a subscription with an active vendor and active product.');
   const isDomain = catalog.name === 'Domain Registration';
-  if (isDomain !== (purchase.licenseTypeId === null)) {
-    throw conflict(isDomain ? 'Use a fixed-price purchase without seats for domain registration.'
+  const isSeatless = isSeatlessPurchase(catalog.name, readDraftNotes(subscription.internalNotes).metadata.provenance);
+  if (isSeatless !== (purchase.licenseTypeId === null)) {
+    throw conflict(isSeatless ? (isDomain ? 'Use a fixed-price purchase without seats for domain registration.'
+      : 'Use a fixed-price purchase without seats for this service.')
       : 'Confirm the purchased seat entitlement for this subscription.');
   }
   const term = await currentSubscriptionTerm(db, id).first('id', 'billing_cycle', 'plan_name',
@@ -165,7 +189,7 @@ async function prepareOpeningPurchase(db, id, purchase, { demo = false, original
   }
 
   let type = null;
-  if (!isDomain) {
+  if (!isSeatless) {
     type = await db('license_types').where({ id: purchase.licenseTypeId, status: 'active' })
       .first('code', ...(forApproval ? ['name'] : [])).forShare();
     if (!type) throw conflict('Select an active license type.');
@@ -179,17 +203,17 @@ async function prepareOpeningPurchase(db, id, purchase, { demo = false, original
   const pools = await db('subscription_license_pools').where({ subscription_id: id })
     .select('id', 'license_type_id', 'purchased_quantity', 'status');
   const existingPool = pools[0];
-  if (isDomain && existingPool) throw conflict('Review the existing license pools before activating this domain registration.');
+  if (isSeatless && existingPool) throw conflict('Review the existing license pools before activating this fixed-price service.');
   if (pools.length > 1 || (existingPool && (Number(existingPool.license_type_id) !== purchase.licenseTypeId
       || Number(existingPool.purchased_quantity) !== purchase.purchasedQuantity || existingPool.status !== 'active'))) {
     throw conflict('The opening purchase must match the existing single active pool and its purchased quantity.');
   }
 
-  return { subscription, catalog, term, type, purchase, existingPool, isDomain };
+  return { subscription, catalog, term, type, purchase, existingPool, isDomain, isSeatless };
 }
 
 async function postOpeningPurchase(db, id, opening, actorUserId, { originalDemo = false } = {}) {
-  const { subscription, term, purchase, existingPool, isDomain } = opening;
+  const { subscription, term, purchase, existingPool, isSeatless } = opening;
   const termValues = {
     plan_name: purchase.planName, billing_cycle: purchase.billingCycle,
     start_date: term?.startDate ?? purchase.effectiveFrom, billing_start_date: term?.billingStartDate ?? purchase.effectiveFrom,
@@ -215,7 +239,7 @@ async function postOpeningPurchase(db, id, opening, actorUserId, { originalDemo 
     change_reason: purchase.reason, changed_by: actorUserId,
   });
   let poolId = existingPool?.id ?? null;
-  if (!isDomain && poolId == null) {
+  if (!isSeatless && poolId == null) {
     [poolId] = await db('subscription_license_pools').insert({
       subscription_id: id, license_type_id: purchase.licenseTypeId, purchased_quantity: purchase.purchasedQuantity,
     });
@@ -240,6 +264,9 @@ async function postOpeningPurchase(db, id, opening, actorUserId, { originalDemo 
 async function activatePurchase(db, id, purchase, actorUserId, demo, originalDemo = false, audit = null) {
   const opening = await prepareOpeningPurchase(db, id, purchase, { demo, originalDemo });
   if (!demo) {
+    if (requiresImportedPurchaseApproval(opening.subscription)) {
+      throw new AuthError(409, 'PURCHASE_APPROVAL_REQUIRED', 'Submit this imported purchase for Finance approval before activating it.');
+    }
     const { requiresApproval } = require('../approvals/approvals.service.js');
     const policy = await readPolicy(db, true);
     if (policy && requiresApproval(policy, opening.purchase.amounts.total_amount, opening.purchase.currency)) {
@@ -271,6 +298,23 @@ async function activatePurchase(db, id, purchase, actorUserId, demo, originalDem
 
 function createSubscriptionPurchaseService(database = getDatabase) {
   return {
+    preview(id, body) {
+      const subscriptionId = readSubscriptionId(id);
+      const { revision, ...cost } = readPurchasePreview(body);
+      return database().transaction(async db => {
+        const subscription = await db('subscriptions as s').where('s.id', subscriptionId)
+          .first(...subscriptionRevisionFields, 's.subscription_reference_id as subscriptionReferenceId');
+        if (!subscription) throw new AuthError(404, 'SUBSCRIPTION_NOT_FOUND', 'The subscription could not be found.');
+        if (subscription.status !== 'draft' || isDemoLicenseReference(subscription.subscriptionReferenceId)) {
+          throw conflict('Only a Draft subscription can preview an opening purchase.');
+        }
+        const term = await currentSubscriptionTerm(db, subscriptionId).first('billing_cycle as billingCycle');
+        if (revision !== draftRevision({ ...subscription, billingCycle: term?.billingCycle ?? null })) {
+          throw conflict('The Draft changed. Reload it and review the purchase details.');
+        }
+        return cost;
+      }, { readOnly: true });
+    },
     async activate(id, body, actorUserId, audit = {}) {
       const subscriptionId = readSubscriptionId(id);
       const operator = readSubscriptionId(actorUserId);

@@ -22,7 +22,7 @@ function canAssign(division) {
 function divisionLabel(division) {
     if (division.buh) return division.divisionName + ' (Assigned to ' + division.buh.buhCode + ')';
     if (division.buh !== null || !hasImpact(division)) return division.divisionName + ' (Impact unavailable)';
-    return division.divisionName + ' (Unassigned)';
+    return division.divisionName + ' (No BUH)';
 }
 
 function useDirectory(loader, handleSessionError) {
@@ -257,12 +257,12 @@ export function BuhDetails({ id, onClose, onAssigned, handleSessionError, home =
                         <dl className="organization-buh-facts">
                             <div><dt>BUH Code</dt><dd>{organizationCodeLabel(item.buhCode, developmentPreview, employeeCodesHidden)}</dd></div>
                             <div><dt>BUH Name</dt><dd>{buhNameLabel(item)}</dd></div>
-                            <div><dt>Assigned BUH Head</dt><dd>{item.headEmployee?.fullName ?? 'Unassigned'}</dd></div>
+                            <div><dt>Assigned BUH Head</dt><dd>{item.headEmployee?.fullName ?? '—'}</dd></div>
                             {!employeeCodesHidden && <div>
                                 <dt>{buhHeadEmployeeCodeHeading}</dt>
                                 <dd>{buhHeadEmployeeCodeLabel(item.headEmployee)}</dd>
                             </div>}
-                            <div><dt>Head’s Division</dt><dd>{item.headDivision?.divisionName ?? 'Unassigned'}</dd></div>
+                            <div><dt>Head’s Division</dt><dd>{item.headDivision?.divisionName ?? '—'}</dd></div>
                             <div><dt>Status</dt><dd>{item.status}</dd></div>
                             <div><dt>Owned Divisions</dt><dd>{item.divisions.length}</dd></div>
                         </dl>

@@ -60,6 +60,14 @@ async function requireActiveHead(tx, employeeId) {
   if (!employee.is_active) throw invalid('The selected head employee is inactive.');
 }
 
+// Checked only when a head is newly appointed, so existing records are never blocked by it.
+async function requireUnappointedHead(tx, employeeId, buhId = null) {
+  if (employeeId === null) return;
+  if (await tx.findBuhHeadedBy(employeeId, buhId)) {
+    throw conflict('DUPLICATE_BUH_HEAD', 'The selected employee is already the head of another BUH.');
+  }
+}
+
 function normalizeDepartmentName(name, division) {
   const scope = /^Power Engineering \(([SL])\)$/iu.exec(division?.division_name ?? '')?.[1].toUpperCase();
   if (!scope) return name;
@@ -304,6 +312,7 @@ function createOrganizationService(repository = createOrganizationRepository()) 
     createBuh(data, readOptions, actorUserId, audit = {}) {
       return transaction(async (tx) => {
         await requireActiveHead(tx, data.headEmployeeId);
+        await requireUnappointedHead(tx, data.headEmployeeId);
         const id = await tx.insertBuh(data);
         const item = await firstOrNotFound(tx.listBuh, id, 'BUH', readOptions);
         await centralAudit(tx, { actorUserId, module: 'organization', action: 'buh_created', recordId: id,
@@ -324,7 +333,10 @@ function createOrganizationService(repository = createOrganizationRepository()) 
         if (statusChanged && data.status === 'Inactive' && await tx.buhHasDivisions(id)) {
           throw conflict('BUH_HAS_ACTIVE_DIVISIONS', 'Deactivate or reassign the active divisions before deactivating this BUH.');
         }
-        if (headChanged) await requireActiveHead(tx, data.headEmployeeId);
+        if (headChanged) {
+          await requireActiveHead(tx, data.headEmployeeId);
+          await requireUnappointedHead(tx, data.headEmployeeId, id);
+        }
         await tx.updateBuh(id, data);
         const item = await firstOrNotFound(tx.listBuh, id, 'BUH', readOptions);
         let action = 'buh_modified';

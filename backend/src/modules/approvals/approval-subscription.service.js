@@ -3,6 +3,7 @@
 const { createHash } = require('node:crypto');
 const { AuthError } = require('../auth/auth.service.js');
 const { readDraftNotes, readSubscriptionId } = require('../subscriptions/subscription-draft.validation.js');
+const { requiresImportedPurchaseApproval } = require('../subscriptions/subscription-opening-source.js');
 const { prepareOpeningPurchase, postOpeningPurchase, readPurchase } = require('../subscriptions/subscription-purchase.service.js');
 const { preferBuhNameSql } = require('../organization/buh-name.js');
 
@@ -99,7 +100,8 @@ async function prepareSubscriptionSubmission(trx, subscriptionId, body, actorUse
     ...contacts, ...organization,
     purchase, revision: protectedRevision(opening, organization),
   };
-  return { snapshot, requestedAmount: amounts.total_amount, currency: purchase.currency };
+  return { snapshot, requestedAmount: amounts.total_amount, currency: purchase.currency,
+    importedPurchase: requiresImportedPurchaseApproval(subscription) };
 }
 
 function subscriptionTarget(request) {
@@ -121,6 +123,9 @@ async function activateSubmittedSubscription(trx, request, actorUserId) {
     throw workflowConflict('The submitted purchase evidence is unavailable.');
   }
   const opening = await prepareOpeningPurchase(trx, id, snapshot.purchase, { forApproval: true, expectedStatus });
+  if (request.id == null && requiresImportedPurchaseApproval(opening.subscription)) {
+    throw workflowConflict('An imported purchase requires a separate approval decision before it can be posted.');
+  }
   const organization = await approvalOrganization(trx, opening.subscription);
   await approvalContacts(trx, opening.subscription);
   if (snapshot.revision !== protectedRevision(opening, organization) ||

@@ -105,13 +105,14 @@ async function expectBuhColumns(page) {
 async function expectBuhPresentation(page, editable = false) {
   const table = page.getByRole('table', { name: 'BUH directory', exact: true });
   const layout = await table.locator('tbody tr').evaluateAll(rows => rows.map(row => {
-    const statusCell = row.cells[3];
+    const headers = [...row.closest('table').tHead.rows[0].cells].map(cell => cell.textContent);
+    const statusCell = row.cells[headers.indexOf('Status')];
     const badge = statusCell.firstElementChild;
     const statusBox = statusCell.getBoundingClientRect();
     const badgeBox = badge.getBoundingClientRect();
     const statusText = document.createRange();
     statusText.selectNodeContents(badge);
-    const actionCell = row.cells[4];
+    const actionCell = row.cells[headers.indexOf('Actions')];
     const buttons = [...actionCell.querySelectorAll('button')].map(button => {
       const icon = button.querySelector('svg');
       const { top, right, left, height } = button.getBoundingClientRect();
@@ -195,13 +196,13 @@ for (const width of [1440, 768, 375]) {
     await expect(page.locator('tbody tr')).toHaveCount(1);
     await page.getByRole('combobox', { name: 'Filter by status' }).selectOption('');
     await expect(page).toHaveURL(url => !url.searchParams.has('status'));
-    await page.getByRole('searchbox', { name: 'BUH name, code or head' }).fill('syn-buh-1');
+    await page.getByRole('searchbox', { name: 'BUH code, head name or employee code' }).fill('syn-buh-1');
     await page.getByRole('button', { name: 'Search', exact: true }).click();
     await expect(page).toHaveURL(url => url.searchParams.get('q') === 'syn-buh-1' && !url.searchParams.has('status'));
     await expect(page.getByRole('button', { name: 'View SYN-BUH-1', exact: true })).toBeVisible();
     await page.reload();
     await expect(page.locator('tbody tr')).toHaveCount(1);
-    await expect(page.getByRole('searchbox', { name: 'BUH name, code or head' })).toHaveValue('syn-buh-1');
+    await expect(page.getByRole('searchbox', { name: 'BUH code, head name or employee code' })).toHaveValue('syn-buh-1');
     await expectBuhColumns(page);
     const viewBuh = page.getByRole('button', { name: 'View SYN-BUH-1', exact: true });
     await viewBuh.focus();
@@ -322,8 +323,7 @@ test('BUH pagination, Add, and Edit remain available after refresh', async ({ pa
   const scroll = page.getByRole('table', { name: 'BUH directory', exact: true }).locator('..');
   const scrolled = await scroll.evaluate(element => {
     element.scrollLeft = element.scrollWidth;
-    const actions = element.querySelector('tbody tr').cells[4];
-    const edit = actions.querySelector('button:last-child').getBoundingClientRect();
+    const edit = element.querySelector('tbody tr button[aria-label^="Edit "]').getBoundingClientRect();
     const viewport = element.getBoundingClientRect();
     return element.scrollLeft > 0 && edit.right <= viewport.right + 1 && edit.left >= viewport.left;
   });
@@ -342,11 +342,10 @@ test('BUH pagination, Add, and Edit remain available after refresh', async ({ pa
   await page.keyboard.press('Enter');
   const editor = page.getByRole('dialog', { name: 'Edit BUH' });
   await expect(editor.getByLabel('Official BUH code')).toHaveValue('SYN-BUH-16');
-  await expect(editor.getByRole('searchbox')).toHaveCount(0);
-  await expect(editor.getByText('Search head by name or code', { exact: true })).toHaveCount(0);
   const assignedHead = editor.getByRole('combobox', { name: 'Head employee' });
-  await expect(assignedHead).toHaveValue(String(buhs[0].headEmployee.id));
-  await expect(assignedHead.getByRole('option')).toHaveCount(employees.length + 1);
+  await expect(assignedHead).toHaveValue(new RegExp(buhs[0].headEmployee.fullName));
+  await expect(editor.getByLabel('Official BUH code')).toHaveAttribute('readonly', '');
+  await expect(editor.getByLabel('BUH name (optional)')).toBeHidden();
   await expect(editor.getByRole('button', { name: 'Save BUH', exact: true })).toBeEnabled();
   await editor.getByRole('button', { name: 'Cancel', exact: true }).click();
   await expect(edit).toBeFocused();
@@ -354,17 +353,25 @@ test('BUH pagination, Add, and Edit remain available after refresh', async ({ pa
   const add = page.getByRole('button', { name: 'Add BUH', exact: true });
   await add.click();
   const dialog = page.getByRole('dialog', { name: 'Add BUH' });
-  await expect(dialog.getByRole('searchbox')).toHaveCount(0);
-  await expect(dialog.getByText('Search head by name or code', { exact: true })).toHaveCount(0);
+  await expect(dialog.getByRole('combobox', { name: 'Status' })).toHaveValue('Active');
   const picker = dialog.getByRole('combobox', { name: 'Head employee' });
   await expect(picker).toHaveValue('');
-  await expect(picker.getByRole('option', { name: 'Unassigned', exact: true })).toHaveAttribute('value', '');
-  await expect(picker.getByRole('option')).toHaveCount(employees.length + 1);
-  const employee = employees.at(-1);
-  const option = picker.getByRole('option', { name: employee.employeeCode + ' — ' + employee.fullName, exact: true });
-  await expect(option).toHaveAttribute('value', String(employee.id));
-  await picker.selectOption(String(employee.id));
-  await expect(picker).toHaveValue(String(employee.id));
+  await expect(picker).toBeFocused();
+  const code = dialog.getByLabel('Official BUH code');
+  await expect(code).not.toHaveAttribute('readonly');
+  const choices = dialog.getByRole('listbox', { name: 'Head employee' });
+  const appointedHead = employees.find(employee => employee.id === buhs[0].headEmployee.id);
+  await picker.fill(appointedHead.employeeCode);
+  await expect(choices.getByRole('option', { name: appointedHead.employeeCode + ' — ' + appointedHead.fullName + ' (already heads a BUH)' }))
+    .toHaveAttribute('aria-disabled', 'true');
+  const employee = employees[0];
+  const label = employee.employeeCode + ' — ' + employee.fullName;
+  await picker.fill(employee.employeeCode);
+  await expect(choices.getByRole('option', { name: label, exact: true })).toBeVisible();
+  await choices.getByRole('option', { name: label, exact: true }).click();
+  await expect(picker).toHaveValue(label);
+  await expect(code).toHaveValue(employee.employeeCode);
+  await expect(code).toHaveAttribute('readonly', '');
   await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
   await expect(dialog).toHaveCount(0);
   await expect(add).toBeFocused();
@@ -445,7 +452,7 @@ test('assigns an unowned Division and reloads its derived organization relations
   await page.goto(home + 'divisions');
   const row = page.getByRole('row').filter({ has: page.getByRole('cell', { name: division.divisionName, exact: true }) });
   const departmentsLink = row.getByRole('link', { name: 'View departments in ' + division.divisionName });
-  await expect(row.getByRole('cell', { name: 'Unassigned', exact: true })).toHaveCount(2);
+  await expect(row.getByRole('cell', { name: '—', exact: true })).toHaveCount(2);
   await expect(departmentsLink).toBeVisible();
   await row.getByRole('button', { name: 'Assign BUH to ' + division.divisionName }).click();
   const editor = page.getByRole('dialog', { name: 'Edit Division' });
@@ -499,8 +506,8 @@ for (const mode of ['preview', 'development-passwords']) {
     await expect(page.getByRole('cell', { name: /Hidden/ })).toHaveCount(7);
     await expect(page.getByRole('cell', { name: 'SYN-BUH-1', exact: true })).toHaveCount(0);
     await expectBuhColumns(page);
-    await expect(page.locator('tbody tr td:first-child')).toHaveText(buhs.map(() =>
-      mode === 'preview' ? 'Hidden in preview' : 'Hidden while development passwords are enabled'));
+    const hiddenCode = mode === 'preview' ? 'Hidden in preview' : 'Hidden while development passwords are enabled';
+    await expect(page.getByRole('cell', { name: hiddenCode, exact: true })).toHaveCount(buhs.length);
     await expect(page.getByRole('cell', { name: 'SYN-EMP-120', exact: true })).toHaveCount(0);
     await page.goto(home + 'employees');
     await expect(page.getByText('Showing 1\u201315 of 126', { exact: true })).toBeVisible();

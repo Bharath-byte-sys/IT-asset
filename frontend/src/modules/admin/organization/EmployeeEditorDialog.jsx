@@ -15,7 +15,7 @@ function managerLabel(manager, employeeCodesHidden) {
 function ManagerSelect({ employeeId, selected, onChange, handleSessionError, employeeCodesHidden }) {
     const load = useCallback((signal, criteria) =>
         employeesApi.managers(signal, { ...criteria, excludeId: employeeId }), [employeeId]);
-    return <PagedSelect label="Reporting Manager" searchLabel="Search reporting managers" placeholder="Unassigned"
+    return <PagedSelect label="Reporting Manager" searchLabel="Search reporting managers" placeholder="None"
         selected={selected} onChange={onChange} load={load} maxSearchLength={200} fieldClassName="organization-field"
         optionLabel={manager => managerLabel(manager, employeeCodesHidden)} handleSessionError={handleSessionError}/>;
 }
@@ -89,7 +89,7 @@ export function EmployeeEditorDialog({ employee, departments, defaultDepartmentI
                 <fieldset className="organization-form-fields" disabled={saving}>
                     {editing ? <dl className="organization-buh-facts organization-history-facts">
                         <div><dt>Employee ID</dt><dd>{employeeCodeLabel(employee.employeeCode, developmentPreview, employeeCodesHidden)}</dd></div>
-                        <div><dt>Department</dt><dd>{department?.departmentName ?? 'Unassigned'}</dd></div>
+                        <div><dt>Department</dt><dd>{department?.departmentName ?? '—'}</dd></div>
                     </dl> : <label className="organization-field">Employee ID
                         <input name="employeeCode" type="text" maxLength={40} required autoFocus/>
                     </label>}
@@ -108,7 +108,7 @@ export function EmployeeEditorDialog({ employee, departments, defaultDepartmentI
                     </label>}
                     {!editing && !departments.length && <p role="status">No eligible departments are available.</p>}
                     <dl className="organization-buh-facts organization-history-facts">
-                        <div><dt>Division</dt><dd>{division?.divisionName ?? 'Unassigned'}</dd></div>
+                        <div><dt>Division</dt><dd>{division?.divisionName ?? '—'}</dd></div>
                         <div><dt>BUH</dt><dd>{buhNameLabel(buh)}</dd></div>
                     </dl>
                     <label className="organization-field">Designation

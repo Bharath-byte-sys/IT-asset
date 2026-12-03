@@ -87,29 +87,30 @@ function createOrganizationController(service) {
       response.json({ item: hideProtectedHeadCode(response, item) });
     },
     async listDepartments(request, response) {
-      response.json({ items: await service.listDepartments({
+      const items = await service.listDepartments({
         ...readFilters(request.query, ['buhId', 'divisionId']), ...protectedReadOptions(response),
-      }), actions: response.locals.organizationActions });
+      });
+      response.json({ items: items.map(item => hideProtectedHeadCode(response, item)), actions: response.locals.organizationActions });
     },
     async getDepartment(request, response) {
-      response.json({ item: await service.getDepartment(itemId(request), protectedReadOptions(response)),
-        actions: response.locals.organizationActions });
+      const item = await service.getDepartment(itemId(request), protectedReadOptions(response));
+      response.json({ item: hideProtectedHeadCode(response, item), actions: response.locals.organizationActions });
     },
     async createDepartment(request, response) {
       const item = await service.createDepartment(readDepartment(request.body), protectedReadOptions(response),
         actorId(response), { ipAddress: request.ip });
-      response.status(201).json({ item });
+      response.status(201).json({ item: hideProtectedHeadCode(response, item) });
     },
     async updateDepartment(request, response) {
       const item = await service.updateDepartment(itemId(request), readDepartment(request.body, true), protectedReadOptions(response),
         actorId(response), { ipAddress: request.ip });
-      response.json({ item });
+      response.json({ item: hideProtectedHeadCode(response, item) });
     },
     async updateDepartmentStatus(request, response) {
       const change = readDepartmentStatusChange(request.body);
       const item = await service.updateDepartmentStatus(itemId(request), change, protectedReadOptions(response),
         actorId(response), { ipAddress: request.ip });
-      response.json({ item });
+      response.json({ item: hideProtectedHeadCode(response, item) });
     },
     async listCostCenters(request, response) {
       const result = await service.listCostCenters({ ...readCostCenterFilters(request.query), ...protectedReadOptions(response) });

@@ -1,4 +1,4 @@
-import { render, screen, within } from '@testing-library/react';
+﻿import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { expect, it, vi } from 'vitest';
@@ -56,7 +56,7 @@ it('cascades the employee filters through API records and searches names and cod
     const assignedEmployee = within(screen.getByRole('row', { name: /Ari Sample/ }));
     expect(assignedEmployee.getByRole('cell', { name: '00123', exact: true })).toBeVisible();
     expect(assignedEmployee.getByRole('cell', { name: 'East Unit', exact: true })).toBeVisible();
-    expect(within(unassigned).getAllByText('Unassigned')).toHaveLength(4);
+    expect(within(unassigned).getAllByText('—')).toHaveLength(6);
     expect(within(unassigned).getByRole('cell', { name: 'Not available', exact: true })).toBeVisible();
     const view = assignedEmployee.getByRole('button', { name: 'View Ari Sample' });
     await user.click(view);
@@ -197,12 +197,12 @@ it('provides read-only employee history when transfer permission is absent', asy
     expect(screen.queryByRole('button', { name: 'Transfer Ari Sample' })).not.toBeInTheDocument();
 });
 
-it('saves a user-entered BUH code with an existing head and reloads the list', async () => {
+it('fills a read-only BUH code from the searched head employee and reloads the list', async () => {
     const noCode = { id: 14, employeeCode: null, fullName: 'Eli Sample', isActive: true };
     const replies = { '/org/buh': [], '/employees': [...people, noCode] };
     const get = stubReads(replies);
     const post = vi.spyOn(apiClient, 'post').mockImplementation(async () => {
-        const item = { id: 5, buhCode: 'OFFICIAL-TEST', headEmployee: people[0], status: 'Active', divisions: [] };
+        const item = { id: 5, buhCode: '00123', headEmployee: people[0], status: 'Active', divisions: [] };
         replies['/org/buh'] = [item];
         return { data: { item } };
     });
@@ -212,23 +212,100 @@ it('saves a user-entered BUH code with an existing head and reloads the list', a
 
     await user.click(screen.getByRole('button', { name: 'Add BUH' }));
     const dialog = within(screen.getByRole('dialog', { name: 'Add BUH' }));
-    await user.type(dialog.getByLabelText('Official BUH code'), '  OFFICIAL-TEST ');
-    const head = dialog.getByLabelText('Head employee');
-    expect(within(head).queryByRole('option', { name: 'Dana Sample' })).not.toBeInTheDocument();
-    expect(within(head).getByRole('option', { name: 'Eli Sample' })).toHaveValue('14');
-    expect(within(head).getByRole('option', { name: '00123 — Ari Sample' })).toHaveValue('10');
-    expect(dialog.queryByRole('searchbox')).not.toBeInTheDocument();
+    const head = dialog.getByRole('combobox', { name: 'Head employee' });
+    const code = dialog.getByRole('textbox', { name: 'Official BUH code' });
+    // Head employee is the first field and receives focus.
+    expect(dialog.getAllByRole('combobox')[0]).toBe(head);
+    expect(head).toHaveFocus();
+    expect(head.compareDocumentPosition(code) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(code).not.toHaveAttribute('readonly');
+    expect(dialog.getByRole('combobox', { name: 'Status' })).toHaveValue('Active');
+    const nameField = dialog.getByRole('textbox', { name: 'BUH name (optional)' });
+    expect(nameField.closest('details')).not.toHaveAttribute('open');
+    expect(nameField).not.toBeVisible();
     expect(head).toHaveValue('');
-    await user.selectOptions(head, '10');
-    expect(within(head).getByRole('option', { name: 'SYN-002 — Bill Sample' })).toHaveValue('11');
-    expect(head).toHaveValue('10');
+    await user.click(head);
+    const choices = within(await dialog.findByRole('listbox', { name: 'Head employee' }));
+    expect(choices.queryByRole('option', { name: 'Dana Sample' })).not.toBeInTheDocument();
+    expect(choices.getByRole('option', { name: 'Eli Sample' })).toBeVisible();
+    expect(choices.getByRole('option', { name: '00123 — Ari Sample' })).toBeVisible();
+    expect(choices.getByRole('option', { name: 'SYN-002 — Bill Sample' })).toBeVisible();
+
+    await user.type(head, 'bill');
+    await vi.waitFor(() => expect(choices.getAllByRole('option').map(option => option.textContent))
+        .toEqual(['SYN-002 — Bill Sample']));
+
+    await user.clear(head);
+    await user.type(head, '0012');
+    await vi.waitFor(() => expect(choices.getAllByRole('option').map(option => option.textContent))
+        .toEqual(['00123 — Ari Sample']));
+    await user.click(choices.getByRole('option', { name: '00123 — Ari Sample' }));
+    expect(head).toHaveValue('00123 — Ari Sample');
+    expect(code).toHaveValue('00123');
+    expect(code).toHaveAttribute('readonly');
+    expect(code).toHaveAccessibleDescription('Filled from the head employee’s employee code.');
     await user.click(dialog.getByRole('button', { name: 'Save BUH' }));
 
     const inserted = await screen.findByRole('row', { name: /00123.*Ari Sample/ });
-    expect(within(inserted).getByRole('cell', { name: 'Unassigned' })).toBeInTheDocument();
-    expect(post).toHaveBeenCalledWith('/org/buh', { buhCode: 'OFFICIAL-TEST', buhName: null, headEmployeeId: 10, status: 'Active' },
+    expect(within(inserted).getByRole('cell', { name: '—' })).toBeInTheDocument();
+    expect(post).toHaveBeenCalledWith('/org/buh', { buhCode: '00123', buhName: null, headEmployeeId: 10, status: 'Active' },
         { headers: { 'X-CSRF-Token': 'synthetic-token' } });
     expect(get.mock.calls.filter(([path]) => path === '/org/buh')).toHaveLength(2);
+});
+
+it('blocks duplicate BUH heads and codes in Add BUH and releases a filled code for manual entry', async () => {
+    const noCode = { id: 14, employeeCode: null, fullName: 'Eli Sample', isActive: true };
+    const existing = [{ ...eastBuh, headEmployee: people[0] }, { ...westBuh, buhCode: 'SYN-002', headEmployee: null }];
+    const replies = { '/org/buh': existing, '/employees': [...people, noCode] };
+    stubReads(replies);
+    const post = vi.spyOn(apiClient, 'post')
+        .mockRejectedValueOnce(new ApiError('The selected employee is already the head of another BUH.', 409))
+        .mockImplementationOnce(async () => {
+            const item = { id: 6, buhCode: 'NEW-CODE', headEmployee: noCode, status: 'Active', divisions: [] };
+            replies['/org/buh'] = [...existing, item];
+            return { data: { item } };
+        });
+    const user = userEvent.setup();
+    open('buh');
+
+    await user.click(await screen.findByRole('button', { name: 'Add BUH' }));
+    const dialog = within(screen.getByRole('dialog', { name: 'Add BUH' }));
+    const head = dialog.getByRole('combobox', { name: 'Head employee' });
+    const code = dialog.getByRole('textbox', { name: 'Official BUH code' });
+    const pick = async name => {
+        await user.click(head);
+        const choices = within(await dialog.findByRole('listbox', { name: 'Head employee' }));
+        await user.click(await choices.findByRole('option', { name }));
+    };
+
+    await user.click(head);
+    const choices = within(await dialog.findByRole('listbox', { name: 'Head employee' }));
+    const appointed = choices.getByRole('option', { name: '00123 — Ari Sample (already heads a BUH)' });
+    expect(appointed).toHaveAttribute('aria-disabled', 'true');
+    await user.click(appointed);
+    expect(head).toHaveValue('');
+    expect(code).toHaveValue('');
+
+    await user.click(choices.getByRole('option', { name: 'SYN-002 — Bill Sample' }));
+    expect(code).toHaveValue('SYN-002');
+    await user.click(dialog.getByRole('button', { name: 'Save BUH' }));
+    expect(dialog.getByRole('alert')).toHaveTextContent('That BUH code is already in use.');
+    expect(post).not.toHaveBeenCalled();
+
+    await pick('Search name or employee code');
+    expect(head).toHaveValue('');
+    expect(code).toHaveValue('');
+    expect(code).not.toHaveAttribute('readonly');
+
+    await pick('Eli Sample');
+    expect(code).not.toHaveAttribute('readonly');
+    await user.type(code, 'NEW-CODE');
+    await user.click(dialog.getByRole('button', { name: 'Save BUH' }));
+    expect(await dialog.findByRole('alert')).toHaveTextContent('The selected employee is already the head of another BUH.');
+    await user.click(dialog.getByRole('button', { name: 'Save BUH' }));
+    expect(await screen.findByRole('button', { name: 'View NEW-CODE' })).toBeVisible();
+    expect(post).toHaveBeenLastCalledWith('/org/buh', { buhCode: 'NEW-CODE', buhName: null, headEmployeeId: 14, status: 'Active' },
+        { headers: { 'X-CSRF-Token': 'synthetic-token' } });
 });
 
 it('assigns from an unowned row and keeps the selected BUH on rejected or unconfirmed saves', async () => {
@@ -243,7 +320,7 @@ it('assigns from an unowned row and keeps the selected BUH on rejected or unconf
     const assign = await screen.findByRole('button', { name: 'Assign BUH to East Division' });
     const row = within(assign.closest('tr'));
     expect(assign).toHaveTextContent('Assign BUH');
-    expect(row.getAllByRole('cell', { name: 'Unassigned', exact: true })).toHaveLength(2);
+    expect(row.getAllByRole('cell', { name: '—', exact: true })).toHaveLength(2);
     expect(row.getByRole('link', { name: 'View departments in East Division' })).toBeVisible();
     expect(screen.getByText(/Select a Parent BUH for unassigned Divisions/)).toBeVisible();
     await user.click(assign);
@@ -273,7 +350,7 @@ it('assigns from an unowned row and keeps the selected BUH on rejected or unconf
     expect(screen.queryByText('Division saved.')).not.toBeInTheDocument();
     await user.click(dialog.getByRole('button', { name: 'Cancel' }));
     expect(assign).toHaveFocus();
-    expect(row.getAllByRole('cell', { name: 'Unassigned', exact: true })).toHaveLength(2);
+    expect(row.getAllByRole('cell', { name: '—', exact: true })).toHaveLength(2);
 });
 
 it('disables Organization writes when required data cannot load', async () => {
@@ -309,12 +386,12 @@ it('shows the employee API error until a retry loads records', async () => {
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
 });
 
-it('finds BUHs by code or assigned head, filters by status, and drills into details from the API', async () => {
+it('finds BUHs by BUH code, assigned head, or head employee code and drills into details from the API', async () => {
     const east = {
         ...eastBuh, headEmployee: people[0], headDivision: { id: 12, divisionName: 'Employment Division' },
         divisions: [{ ...eastDivision, employeeCount: 17 }, { id: 19, divisionName: 'Central Division' }],
     };
-    const west = { ...westBuh, status: 'Inactive', headEmployee: people[2], headDivision: null, divisions: [coastDivision] };
+    const west = { ...westBuh, name: 'Coast Official', status: 'Inactive', headEmployee: people[2], headDivision: null, divisions: [coastDivision] };
     const responses = {
         '/org/buh': [east, west],
         '/org/buh/1': new ApiError('Details are temporarily unavailable.', 503),
@@ -329,31 +406,30 @@ it('finds BUHs by code or assigned head, filters by status, and drills into deta
     open('buh');
     const active = await screen.findByRole('row', { name: /00123.*Ari Sample/ });
     expect(screen.getAllByRole('columnheader').map(heading => heading.textContent)).toEqual([
-        'BUH Name', 'BUH Head Employee Code', 'Assigned BUH Head', 'Head’s Division', 'Status', 'Actions',
+        'BUH Head Employee Code', 'Assigned BUH Head', 'Head’s Division', 'Status', 'Actions',
     ]);
     expect(screen.getByText('View BUH heads and their employment divisions.')).toBeVisible();
     expect(screen.getByText('Head’s Division shows the employee’s department-linked division.')).toBeVisible();
     expect(within(active).queryByRole('cell', { name: 'TEST-EAST', exact: true })).not.toBeInTheDocument();
     const activeCells = within(active).getAllByRole('cell');
-    expect(activeCells).toHaveLength(6);
-    expect(activeCells[0]).toHaveTextContent(/^Not set$/);
-    expect(activeCells[1]).toHaveTextContent(/^00123$/);
+    expect(activeCells).toHaveLength(5);
+    expect(activeCells[0]).toHaveTextContent(/^00123$/);
     expect(within(active).queryByRole('cell', { name: 'East Unit', exact: true })).not.toBeInTheDocument();
     expect(within(active).getByRole('cell', { name: 'Ari Sample', exact: true })).toBeVisible();
     expect(within(active).getByRole('cell', { name: 'Employment Division', exact: true })).toBeVisible();
     expect(within(active).queryByText('East Division')).not.toBeInTheDocument();
     expect(within(active).queryByText('Central Division')).not.toBeInTheDocument();
     const inactive = screen.getByRole('row', { name: /Casey Sample.*Inactive/ });
-    expect(within(inactive).getByRole('cell', { name: 'Unassigned', exact: true })).toBeVisible();
+    expect(within(inactive).getByRole('cell', { name: '—', exact: true })).toBeVisible();
     expect(within(inactive).queryByText('Coast Division')).not.toBeInTheDocument();
     const status = screen.getByRole('combobox', { name: 'Filter by status' });
-    const search = screen.getByRole('searchbox', { name: 'BUH name, code or head' });
+    const search = screen.getByRole('searchbox', { name: 'BUH code, head name or employee code' });
 
     await user.selectOptions(status, 'Inactive');
     expect(active).not.toBeInTheDocument();
     expect(screen.getByRole('row', { name: /Casey Sample.*Inactive/ })).toBeInTheDocument();
     await user.selectOptions(status, '');
-    await user.type(search, 'east unit');
+    await user.type(search, 'coast official');
     await user.click(screen.getByRole('button', { name: 'Search' }));
     expect(screen.queryByRole('row', { name: /Ari Sample|Casey Sample/ })).not.toBeInTheDocument();
 
@@ -365,6 +441,12 @@ it('finds BUHs by code or assigned head, filters by status, and drills into deta
 
     await user.clear(search);
     await user.type(search, '  ari sample  ');
+    await user.click(screen.getByRole('button', { name: 'Search' }));
+    expect(await screen.findByRole('row', { name: /Ari Sample/ })).toBeInTheDocument();
+    expect(screen.queryByRole('row', { name: /Casey Sample/ })).not.toBeInTheDocument();
+
+    await user.clear(search);
+    await user.type(search, '00123');
     await user.click(screen.getByRole('button', { name: 'Search' }));
     expect(await screen.findByRole('row', { name: /Ari Sample/ })).toBeInTheDocument();
     expect(screen.queryByRole('row', { name: /Casey Sample/ })).not.toBeInTheDocument();
@@ -425,7 +507,7 @@ it('edits a BUH head and deactivates it through the API, then reloads the saved 
     const responses = { '/org/buh': [east], '/employees': people.slice(1) };
     const get = stubReads(responses);
     const put = vi.spyOn(apiClient, 'put').mockImplementation(async () => {
-        const item = { ...east, buhCode: 'SYN-REVIEWED', headEmployee: people[1], status: 'Inactive' };
+        const item = { ...east, headEmployee: people[1], status: 'Inactive' };
         responses['/org/buh'] = [item];
         return { data: { item } };
     });
@@ -436,18 +518,25 @@ it('edits a BUH head and deactivates it through the API, then reloads the saved 
     const dialog = within(screen.getByRole('dialog', { name: 'Edit BUH' }));
     const code = dialog.getByRole('textbox', { name: 'Official BUH code' });
     const head = dialog.getByRole('combobox', { name: 'Head employee' });
-    expect(dialog.queryByRole('searchbox')).not.toBeInTheDocument();
-    expect(head).toHaveValue('10');
-    expect(within(head).getByRole('option', { name: '00123 — Ari Sample' })).toHaveProperty('selected', true);
-    await user.clear(code);
-    await user.type(code, 'SYN-REVIEWED');
-    await user.selectOptions(head, '11');
+    expect(head).toHaveValue('00123 — Ari Sample');
+    // An existing BUH keeps its saved code, even when its head changes.
+    expect(code).toHaveValue('TEST-EAST');
+    expect(code).toHaveAttribute('readonly');
+    expect(code).toHaveAccessibleDescription('Existing BUH codes are kept to protect organization references.');
+    await user.type(code, '-CHANGED');
+    expect(code).toHaveValue('TEST-EAST');
+    await user.click(head);
+    const choices = within(await dialog.findByRole('listbox', { name: 'Head employee' }));
+    // The current head stays selectable even though the employee list no longer includes it.
+    expect(choices.getByRole('option', { name: '00123 — Ari Sample' })).toHaveAttribute('aria-selected', 'true');
+    await user.click(choices.getByRole('option', { name: 'SYN-002 — Bill Sample' }));
+    expect(head).toHaveValue('SYN-002 — Bill Sample');
     await user.selectOptions(dialog.getByRole('combobox', { name: 'Status' }), 'Inactive');
     await user.click(dialog.getByRole('button', { name: 'Save BUH' }));
 
     expect(await screen.findByRole('row', { name: /SYN-002.*Bill Sample.*Inactive/ })).toBeInTheDocument();
     expect(put).toHaveBeenCalledWith('/org/buh/1',
-        { buhCode: 'SYN-REVIEWED', buhName: null, headEmployeeId: 11, status: 'Inactive' },
+        { buhCode: 'TEST-EAST', buhName: null, headEmployeeId: 11, status: 'Inactive' },
         { headers: { 'X-CSRF-Token': 'synthetic-token' } });
     expect(get.mock.calls.filter(([path]) => path === '/org/buh')).toHaveLength(2);
 });
@@ -526,29 +615,61 @@ it('deactivates a Division with a required reason and shows its saved status', a
     expect(within(saved).getByRole('button', { name: 'Activate East Division' })).toBeVisible();
 });
 
-it('saves a BUH name and shows it as the BUH label in the directory', async () => {
+it('saves a BUH name and shows it in details outside the directory listing', async () => {
     const east = { ...eastBuh, name: null, headEmployee: people[0], divisions: [] };
     const replies = { '/org/buh': [east], '/employees': people };
     stubReads(replies);
     const put = vi.spyOn(apiClient, 'put').mockImplementation(async (_path, body) => {
         const item = { ...east, name: body.buhName };
         replies['/org/buh'] = [item];
+        replies['/org/buh/1'] = item;
         return { data: { item } };
     });
     const user = userEvent.setup();
     open('buh');
 
     const row = await screen.findByRole('row', { name: /00123.*Ari Sample/ });
-    expect(within(row).getAllByRole('cell')[0]).toHaveTextContent('Not set');
     await user.click(within(row).getByRole('button', { name: 'Edit TEST-EAST' }));
     const dialog = within(screen.getByRole('dialog', { name: 'Edit BUH' }));
+    await user.click(dialog.getByText('Additional Details'));
     await user.type(dialog.getByRole('textbox', { name: 'BUH name (optional)' }), '  Power Engineering ');
     await user.click(dialog.getByRole('button', { name: 'Save BUH' }));
     expect(put).toHaveBeenCalledWith('/org/buh/1',
         { buhCode: 'TEST-EAST', buhName: 'Power Engineering', headEmployeeId: 10, status: 'Active' },
         { headers: { 'X-CSRF-Token': 'synthetic-token' } });
-    const saved = await screen.findByRole('row', { name: /Power Engineering/ });
-    expect(within(saved).getByRole('button', { name: 'Edit Power Engineering' })).toBeVisible();
+    const view = await screen.findByRole('button', { name: 'View Power Engineering' });
+    const saved = within(view.closest('tr'));
+    expect(saved.queryByRole('cell', { name: 'Power Engineering', exact: true })).not.toBeInTheDocument();
+    expect(saved.getByRole('button', { name: 'Edit Power Engineering' })).toBeVisible();
+    await user.click(view);
+    const details = within(await screen.findByRole('dialog', { name: 'BUH details' }));
+    expect((await details.findByText('BUH Name', { selector: 'dt' })).nextElementSibling).toHaveTextContent(/^Power Engineering$/);
+});
+
+it('shows the inherited BUH and head for each department even when names match', async () => {
+    const east = { ...eastBuh, name: 'East Unit' };
+    const west = { ...westBuh, name: 'Coast Unit' };
+    const unowned = { id: 5, divisionName: 'Unowned Division', buh: null };
+    stubReads({
+        '/org/buh': [east, west],
+        '/org/divisions': [eastDivision, coastDivision, unowned],
+        '/org/departments': [
+            { ...design, departmentName: 'Shared Department', buh: east, headEmployee: people[0] },
+            { ...support, departmentName: 'Shared Department', buh: west, headEmployee: { id: 12, fullName: 'Casey Sample' } },
+            { ...review, division: unowned, buh: null, headEmployee: null },
+        ],
+    });
+    open('departments');
+
+    const eastRow = within(await screen.findByRole('row', { name: /Shared Department East Division/ }));
+    const coastRow = within(screen.getByRole('row', { name: /Shared Department Coast Division/ }));
+    const unownedRow = within(screen.getByRole('row', { name: /Unowned Division/ }));
+    expect(screen.getByRole('columnheader', { name: 'BUH Head' })).toBeVisible();
+    expect(eastRow.getByRole('cell', { name: 'East Unit' })).toBeVisible();
+    expect(eastRow.getByRole('cell', { name: 'Ari Sample (00123)' })).toBeVisible();
+    expect(coastRow.getByRole('cell', { name: 'Coast Unit' })).toBeVisible();
+    expect(coastRow.getByRole('cell', { name: 'Casey Sample' })).toBeVisible();
+    expect(unownedRow.getAllByRole('cell', { name: '—', exact: true })).toHaveLength(2);
 });
 
 it('offers only active divisions when adding a department', async () => {
@@ -591,7 +712,7 @@ it('can save a BUH without a head and keeps an unconfirmed API response in the e
 
     await user.click(dialog.getByRole('button', { name: 'Save BUH' }));
     const view = await screen.findByRole('button', { name: 'View SYN-HEAD-PENDING' });
-    expect(within(view.closest('tr')).getAllByRole('cell')[1]).toHaveTextContent(/^Unassigned$/);
+    expect(within(view.closest('tr')).getAllByRole('cell')[0]).toHaveTextContent(/^—$/);
     expect(post).toHaveBeenLastCalledWith('/org/buh', {
         buhCode: 'SYN-HEAD-PENDING', buhName: null, headEmployeeId: null, status: 'Active',
     }, { headers: { 'X-CSRF-Token': 'synthetic-token' } });

@@ -3,13 +3,14 @@
 const { getDatabase } = require('../../config/database.js');
 const { fixtureApprovalReference, fixtureMonth } = require('../../config/dashboard-finance-fixture.js');
 const { AuthError } = require('../auth/auth.service.js');
-const { sumMoney } = require('../finance/cost-calculation.service.js');
+const { calculateRecordedRecurringCosts, sumMoney } = require('../finance/cost-calculation.service.js');
 const { loadCostAllocationPreview } = require('../finance/cost-allocation-preview.repository.js');
-const { demoCondition, periodRows, subscriptionScope } = require('../finance/financial-read.service.js');
+const { currentPeriod, demoCondition, periodRows, subscriptionScope } = require('../finance/financial-read.service.js');
 const { hasDashboardFixturePrice } = require('../finance/dashboard-fixture-finance.js');
 const { createOrganizationRepository } = require('../organization/organization.repository.js');
 const { operationalSubscriptions } = require('../subscriptions/subscription-demo.repository.js');
-const { readSubscriptionId } = require('../subscriptions/subscription-draft.validation.js');
+const { readDraftNotes, readSubscriptionId } = require('../subscriptions/subscription-draft.validation.js');
+const { isSeatlessPurchase, isWorkbookPurchase, openingPurchaseSource } = require('../subscriptions/subscription-opening-source.js');
 const { currentFinancialRecord } = require('../subscriptions/subscription-financial.repository.js');
 const { createCostAllocationRepository } = require('./cost-allocation.repository.js');
 const { readMonthBody, readMonthQuery, readRule } = require('./cost-allocation.validation.js');
@@ -25,24 +26,46 @@ const previewAssumptions = Object.freeze({
 const postingPolicy = Object.freeze({ ...previewAssumptions, closingMethod: 'completed_month' });
 
 function subscriptionRows(db) {
-  return operationalSubscriptions(subscriptionScope(db)).where(query => query
+  return operationalSubscriptions(subscriptionScope(db, { includeDomains: true })).where(query => query
     .where('s.status', '<>', 'archived').orWhereRaw('NOT ??', [demoCondition(db)]));
 }
 
-async function readSubscription(db, id) {
-  const subscription = await subscriptionRows(db).where('s.id', id)
+function planningRows(db) {
+  return subscriptionRows(db)
+    .leftJoin('subscription_terms as t', join => join.on('t.subscription_id', 's.id')
+      .andOn(db.raw("TRIM(t.status) = 'current'")))
+    .select('s.internal_notes as internalNotes', 'pc.category_name as category', 't.billing_cycle as billingCycle');
+}
+
+function purchaseEvidence({ internalNotes, category, billingCycle, ...row }, { includeEstimate = false } = {}) {
+  const { metadata: { provenance } } = readDraftNotes(internalNotes);
+  const isDemo = Boolean(Number(row.isDemo));
+  const importedPurchase = !isDemo && isWorkbookPurchase(provenance);
+  const seatlessPurchase = !isDemo && isSeatlessPurchase(category, provenance);
+  const estimate = includeEstimate && importedPurchase && ['draft', 'pending_approval'].includes(row.status)
+    && openingPurchaseSource(provenance, billingCycle);
+  const result = { ...row, isDemo, ...(importedPurchase && { importedPurchase }), ...(seatlessPurchase && { seatlessPurchase }) };
+  if (!estimate) return result;
+  const { currency, amount, monthlyEquivalent, alternateAmounts, sourceCount } = estimate;
+  return { ...result, importedEstimate: {
+    source: 'imported_workbook', billingCycle, currency, amount, monthlyEquivalent, alternateAmounts, sourceCount,
+  } };
+}
+
+async function readSubscription(db, id, options) {
+  const subscription = await planningRows(db).where('s.id', id)
     .first('s.id', 's.department_id as departmentId', 's.pricing_model as pricingModel', 's.status',
       db.raw('?? AS isDemo', [demoCondition(db)]));
   if (!subscription) throw new AuthError(404, 'SUBSCRIPTION_NOT_FOUND', 'The subscription could not be found.');
-  return subscription;
+  return purchaseEvidence(subscription, options);
 }
 
 async function readCatalog(db) {
-  const rows = await subscriptionRows(db)
-    .leftJoin('subscription_terms as t', join => join.on('t.subscription_id', 's.id')
-      .andOn(db.raw("TRIM(t.status) = 'current'")))
+  const rows = await planningRows(db)
     .leftJoin('subscription_financial_history as f', 'f.id', currentFinancialRecord(db))
+    .leftJoin('vendors as v', 'v.id', 's.vendor_id')
     .select('s.id', 's.subscription_name as subscriptionName', 's.subscription_reference_id as subscriptionReferenceId',
+      's.vendor_id as vendorId', 'v.vendor_name as vendorName', 'p.product_name as productName', 'f.currency',
       's.department_id as departmentId', 's.status', db.raw('COALESCE(f.pricing_model, s.pricing_model) AS pricingModel'),
       db.raw('?? AS isDemo', [demoCondition(db)]))
     .orderBy(['s.subscription_name', 's.id']);
@@ -54,9 +77,7 @@ async function readCatalog(db) {
     buhName: department.buh?.displayLabel ?? department.buh?.buhName ?? department.buh?.buhCode
       ?? (department.buh ? 'BUH ' + department.buh.id : null),
   }));
-  return { subscriptions: rows.map(row => ({
-    ...row, historical: row.status === 'archived', isDemo: Boolean(Number(row.isDemo)),
-  })), departments };
+  return { subscriptions: rows.map(row => ({ ...purchaseEvidence(row), historical: row.status === 'archived' })), departments };
 }
 
 async function ensureConfigurable(db, subscription) {
@@ -74,6 +95,10 @@ async function checkRuleTargets(trx, subscription, rule) {
     }
     return;
   }
+  if (subscription.seatlessPurchase && ['seat_based', 'license_based'].includes(method)) {
+    throw new AuthError(409, 'INCOMPATIBLE_COST_ALLOCATION_METHOD',
+      'Choose an allocation method that fits a fixed-price service without seats.');
+  }
   const wantedModel = method === 'seat_based' ? 'per_seat' : 'fixed';
   const periods = await periodRows(trx, [subscription.id])
     .where(group => group.whereNull('f.effective_to').orWhere('f.effective_to', '>=', effectiveFrom))
@@ -84,6 +109,10 @@ async function checkRuleTargets(trx, subscription, rule) {
     });
   const models = periods.length ? periods.map(period => period.pricingModel ?? subscription.pricingModel)
     : [subscription.pricingModel];
+  if (subscription.importedPurchase && !subscription.seatlessPurchase && !models.some(Boolean)) {
+    throw new AuthError(409, 'ALLOCATION_PRICING_MODEL_UNCONFIRMED',
+      'Confirm the subscription pricing model before configuring a shared cost allocation.');
+  }
   if (models.some(model => ['fixed', 'per_seat'].includes(model) && model !== wantedModel)) {
     throw new AuthError(409, 'INCOMPATIBLE_COST_ALLOCATION_METHOD',
       'Choose an allocation method that matches the recorded pricing model for these dates.');
@@ -123,6 +152,67 @@ function attributionRollups(lines) {
 
 function hasReconciledAmounts(preview) {
   return preview.totals.length > 0 && preview.totals.every(row => row.reconciled) && preview.issues.length === 0;
+}
+
+const lastDay = month => {
+  const [year, number] = month.split('-').map(Number);
+  return new Date(Date.UTC(year, number, 0)).toISOString().slice(0, 10);
+};
+
+function moneyTotals(entries) {
+  const byCurrency = new Map();
+  for (const { currency, amount } of entries) {
+    if (currency == null || amount == null) continue;
+    byCurrency.set(currency, [...(byCurrency.get(currency) ?? []), amount]);
+  }
+  return [...byCurrency.keys()].sort().map(currency => ({ currency, amount: sumMoney(byCurrency.get(currency)) }));
+}
+
+// Read-only month overview. Estimates come from recorded financial history and stay apart from
+// posted (official) ledger amounts. Demo/sample subscriptions are excluded from both totals.
+async function readOverview(db, repository, month) {
+  const subscriptions = await subscriptionRows(db)
+    .select('s.id', 's.status', db.raw('?? AS isDemo', [demoCondition(db)]));
+  const ids = subscriptions.map(row => Number(row.id));
+  const isDemo = new Map(subscriptions.map(row => [Number(row.id), Boolean(Number(row.isDemo))]));
+  const [[{ today }]] = await db.raw("SELECT DATE_FORMAT(UTC_DATE(), '%Y-%m-%d') AS today");
+  const currentMonth = today.slice(0, 7);
+  const asOf = month < currentMonth ? lastDay(month) : month === currentMonth ? today : month + '-01';
+  const active = subscriptions.filter(row => row.status === 'active' && !isDemo.get(Number(row.id))).map(row => Number(row.id));
+  const [rules, months, periods] = await Promise.all([
+    repository.listRuleSets(ids, db), repository.readMonthSummaries(ids, month, db),
+    active.length ? periodRows(db, active).whereRaw("TRIM(t.status) = 'current'") : [],
+  ]);
+  const estimates = new Map();
+  for (const id of active) {
+    const period = currentPeriod(periods.filter(row => Number(row.subscriptionId) === id), asOf);
+    const recurring = period && calculateRecordedRecurringCosts(period);
+    const currency = period?.currency?.trim().toUpperCase();
+    if (recurring && /^[A-Z]{3}$/u.test(currency ?? '')) {
+      estimates.set(id, { currency, amount: recurring.monthlyEquivalentCost });
+    }
+  }
+  const monthById = new Map(months.map(row => [row.subscriptionId, row]));
+  const official = months.filter(row => !isDemo.get(row.subscriptionId));
+  const items = ids.map(id => {
+    const { status = 'unposted', approvalReference = null, postedAt = null, closedAt = null, amounts = [] } = monthById.get(id) ?? {};
+    return {
+      subscriptionId: id, isDemo: isDemo.get(id), monthStatus: status, approvalReference, postedAt, closedAt,
+      estimate: estimates.get(id) ?? null, posted: moneyTotals(amounts),
+      unallocated: moneyTotals(amounts.filter(row => row.bucket !== 'allocated')),
+    };
+  });
+  return {
+    month, asOf, rules, items,
+    totals: {
+      estimatedMonthly: moneyTotals([...estimates.values()]),
+      posted: moneyTotals(official.flatMap(row => row.amounts)),
+      unallocated: moneyTotals(official.flatMap(row => row.amounts.filter(amount => amount.bucket !== 'allocated'))),
+    },
+    excludedSampleCount: subscriptions.filter(row => isDemo.get(Number(row.id))).length,
+    estimateMissingCount: active.length - estimates.size,
+    postingStatus: 'approval_required',
+  };
 }
 
 function createDashboardFixtureApprovedPolicy(database) {
@@ -170,6 +260,10 @@ function createCostAllocationService({
 
   return {
     catalog: () => safe(() => database().transaction(readCatalog, { readOnly: true })),
+    async overview(query) {
+      const month = readMonthQuery(query);
+      return safe(() => database().transaction(trx => readOverview(trx, repository(() => trx), month), { readOnly: true }));
+    },
     async rules(rawId) {
       const id = readSubscriptionId(rawId);
       return safe(() => database().transaction(async trx => {
@@ -202,9 +296,9 @@ function createCostAllocationService({
       const id = readSubscriptionId(rawId);
       const month = readMonthQuery(query, true);
       return safe(() => database().transaction(async trx => {
-        const subscription = await readSubscription(trx, id);
+        const { importedEstimate, isDemo } = await readSubscription(trx, id, { includeEstimate: true });
         const preview = await calculator(trx, id, month, await rulesFor(trx, id));
-        return { ...preview, isDemo: Boolean(Number(subscription.isDemo)), assumptions: previewAssumptions,
+        return { ...preview, isDemo, ...(importedEstimate && { importedEstimate }), assumptions: previewAssumptions,
           rollups: attributionRollups(preview.lines), postingStatus: 'approval_required' };
       }, { readOnly: true }));
     },

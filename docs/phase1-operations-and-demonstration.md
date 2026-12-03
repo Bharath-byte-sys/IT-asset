@@ -75,47 +75,28 @@ For a signed walkthrough, use a staging schema with isolated policy and identiti
 
 Real user acceptance requires each role owner to sign the observed outcome, including any formally accepted exception. The main environment remains read-only for audit verification.
 
-## Persisted dashboard finance fixture
+## Isolated dashboard finance fixture
 
-The dashboard fixture uses the normal IT Admin and IT Manager workspaces, the normal dashboard and Reports APIs, and the same localhost ports. Its API identifies itself with the health header `X-ITAM-Service: dashboard-fixture`. The fixture uses the dedicated schema `it_asset_management_dashboard_fixture` and a separate authentication cookie namespace. The original MySQL database remains the source for the copy.
+Use the normal application on [localhost:5173](http://localhost:5173/login) with the main API on port 5000. The main API selects the existing MySQL schema it_asset_management and identifies itself with the health header X-ITAM-Service: main.
 
-Fixture setup uses a controlled time of **1 February 2027 UTC** so that January 2027 is a completed posting month. Staff dashboard and expenditure reports use the same financial reporting date. The running application's MySQL connections and authentication use the actual date and time. The dashboard, reports, and exports identify the prices and postings as a development demonstration.
+The dashboard finance fixture uses the separate schema it_asset_management_dashboard_fixture, API port 5018, frontend port 5178, and its own session and CSRF cookies. Run it for isolated testing. Its API identifies itself with X-ITAM-Service: dashboard-fixture.
 
-For everyday development, run these commands from the repository root with local MySQL running. If the fixture has never been set up, first run `npm.cmd --prefix backend run setup:dashboard-fixture` with the MySQL command-line tools installed. Startup reuses the existing fixture.
-
-Stop the current localhost API on port 5000, then start the fixture API. Start the frontend in a separate terminal if port 5173 is free.
+Run these commands in separate PowerShell terminals from the repository root to use an existing fixture.
 
 ```powershell
 npm.cmd --prefix backend run start:dashboard-fixture
 ```
 
 ```powershell
-npm.cmd --prefix frontend run dev
+npm.cmd --prefix frontend run dev:dashboard-fixture
 ```
 
-Sign in at `http://localhost:5173/login` with your existing authorized email and password. Account status, temporary password expiry, permissions, and organization scope still apply. IT Admin and IT Manager land on their existing dashboards, and BUH accounts go to `/dashboard/business-user`. The staff dashboards include January 2027 by default. Use the January month filter and View Report links to inspect the posted period.
+Sign in at [localhost:5178](http://localhost:5178/login) with an authorized fixture account. The fixture reads January 2027 as a completed reporting month and labels its prices and postings as demonstration data. Authentication uses the actual date and time.
 
-For a fixture built with older sign-in accounts or after an authorized credential change in the original database, stop the fixture API and run the one-way sync below before restarting. The command reads the original schema in a read-only transaction and writes only the isolated fixture. It verifies the copied roles, grants, and scopes before updating the fixture's emails, password hashes, and account lifecycle fields. It revokes the affected fixture sessions. Original sessions and password reset tokens are outside the sync.
+The account sync command reads the original schema and updates only existing matching fixture accounts. Stop the fixture API before an authorized fixture account sync.
 
 ```powershell
 npm.cmd --prefix backend run accounts:sync-dashboard-fixture
 ```
 
-To return to the original database, stop the fixture API terminal and run `npm.cmd --prefix backend start`. Leave the frontend running. If the fixture was started as a hidden process, this PowerShell command verifies the loopback listener and the launcher name before stopping it.
-
-```powershell
-$fixtureListeners = @(Get-NetTCPConnection -State Listen -LocalPort 5000 -ErrorAction Stop)
-if ($fixtureListeners.Count -ne 1 -or $fixtureListeners[0].LocalAddress -ne '127.0.0.1') {
-    throw 'Expected one localhost API listener on port 5000.'
-}
-$fixturePid = $fixtureListeners[0].OwningProcess
-$fixtureProcess = Get-CimInstance -ClassName Win32_Process -Filter ('ProcessId = ' + $fixturePid)
-if ($fixtureProcess.Name -ne 'node.exe' -or $fixtureProcess.CommandLine -notmatch 'start-dashboard-fixture\.js') {
-    throw 'The process on port 5000 is not the dashboard fixture API.'
-}
-Stop-Process -Id $fixturePid -ErrorAction Stop
-Wait-Process -Id $fixturePid -ErrorAction SilentlyContinue
-npm.cmd --prefix backend start
-```
-
-The original API identifies itself as `X-ITAM-Service: main`. Sign in with your existing ordinary account when prompted. Both launchers read the existing local configuration, and the fixture launcher changes database settings only inside its own process.
+Review any fixture-only records with the data owner before an authorized migration. Start daily work on port 5173.

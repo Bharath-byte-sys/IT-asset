@@ -286,6 +286,11 @@ test('subscription lifecycle API and expiry scheduler preserve licenses, posted 
         const coded = await api(choice + 'owners&q=CHOICE-26', 'GET', 'admin');
         assert.equal(coded.body.items[0]?.fullName, 'Choice Employee 26');
         assert.ok(!Object.hasOwn(coded.body.items[0], 'employeeCode'));
+        const emailed = await api(choice + 'owners&q=choice-26%40example', 'GET', 'admin');
+        assert.deepEqual(emailed.body.items.map(item => item.fullName), ['Choice Employee 26']);
+        assert.ok(!Object.hasOwn(emailed.body.items[0], 'workEmail'));
+        const inactive = await api(choice + 'owners&q=choice-27%40example', 'GET', 'admin');
+        assert.deepEqual(inactive.body.items, []);
         const ownProducts = await api(choice + 'products&vendorId=' + vendorId, 'GET', 'it_manager');
         assert.deepEqual(ownProducts.body.items.map(item => item.id), [productId]);
         const unrelated = await api(choice + 'products&vendorId=4294967295', 'GET', 'it_manager');

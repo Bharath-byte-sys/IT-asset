@@ -75,7 +75,8 @@ function selectRows(page, data, filters, employeeCodesHidden) {
     if (page === 'buh') {
         const query = filters.q.toLowerCase();
         return data.buhs.filter(buh => matches(filters.buhStatus, buh.status)
-            && (!query || [buh.name, employeeCodesHidden ? null : buh.buhCode, buh.headEmployee?.fullName]
+            && (!query || [buh.headEmployee?.fullName,
+                ...(employeeCodesHidden ? [] : [buh.buhCode, buh.headEmployee?.employeeCode])]
                 .some(value => value?.toLowerCase().includes(query))));
     }
     if (page === 'divisions') return data.divisions.filter(division => matches(filters.buhId, division.buh?.id));
@@ -106,14 +107,13 @@ function OrganizationRow({ page, item, edit, view, updateStatus, home, disabled,
         onClick={event => updateStatus(item, event.currentTarget, 'status')}>{statusAction}</button>;
     if (page === 'buh') {
         return <tr>
-            <td>{item.name ?? 'Not set'}</td>
             <td>{employeeCodesHidden
                 ? organizationCodeLabel(null, developmentPreview, true)
                 : buhHeadEmployeeCodeLabel(item.headEmployee)}</td>
-            <td>{item.headEmployee?.fullName ?? 'Unassigned'}</td>
+            <td>{item.headEmployee?.fullName ?? '—'}</td>
             <td>{item.headDivision ? (
                 <span className="organization-division-badge">{item.headDivision.divisionName}</span>
-            ) : 'Unassigned'}</td>
+            ) : '—'}</td>
             <td><span className="organization-status-badge">{item.status}</span></td>
             <td><div className="organization-cell-actions">
                 {viewButton}
@@ -139,8 +139,9 @@ function OrganizationRow({ page, item, edit, view, updateStatus, home, disabled,
     if (page === 'departments') {
         return <tr>
             <td>{item.departmentName}</td>
-            <td>{item.division?.divisionName ?? 'Unassigned'}</td>
+            <td>{item.division?.divisionName ?? '—'}</td>
             <td>{buhLabel(item.buh)}</td>
+            <td>{headEmployeeLabel(item.headEmployee)}</td>
             <td>{statusBadge}</td>
             <td><div className="organization-cell-actions">
                 <Link className="organization-link" to={home + '/organization/employees?departmentId=' + item.id}
@@ -248,7 +249,8 @@ function OrganizationDirectory({ page, home }) {
             </p>}
             <div className="admin-records-toolbar">
                 {page === 'buh' ? <>
-                    <DirectorySearch label={employeeCodesHidden ? 'BUH name or assigned head' : 'BUH name, code or head'} query={filters.q} onSearch={value => changeFilter('q', value)}/>
+                    <DirectorySearch label={employeeCodesHidden ? 'Assigned BUH head' : 'BUH code, head name or employee code'}
+                        query={filters.q} onSearch={value => changeFilter('q', value)}/>
                     <FilterSelect label="Filter by status" value={filters.buhStatus} options={buhStatuses}
                         labelFor={status => status.id} onChange={value => changeFilter('status', value)}/>
                 </> : <>

@@ -4,10 +4,10 @@ import react from '@vitejs/plugin-react';
 const loopback = '127.0.0.1';
 const profiles = {
     development: { port: 5173, apiPort: 5000, demo: false },
-    'license-demo': { port: 5177, apiPort: 5017, demo: true },
+    'dashboard-fixture': { port: 5178, apiPort: 5018, demo: false, startScript: 'dev:dashboard-fixture' },
 };
 
-function localApiProfile({ port, apiPort, demo }) {
+function localApiProfile({ port, apiPort, demo, startScript }) {
     const origin = 'http://localhost:' + port;
     const numericHost = loopback + ':' + port;
     return {
@@ -16,9 +16,10 @@ function localApiProfile({ port, apiPort, demo }) {
             // Vite merges CLI overrides before this hook. Custom development
             // ports keep their test fixture API and authentication settings.
             if (config.server.port !== port) {
-                if (demo) throw new Error('The license demo frontend uses port 5177.');
-                if (config.server.port === profiles['license-demo'].port) {
-                    throw new Error('Use npm.cmd run dev:demo for the license demo frontend on port 5177.');
+                if (startScript) throw new Error('npm.cmd run ' + startScript + ' uses port ' + port + '.');
+                const reserved = Object.values(profiles).find(profile => profile.port === config.server.port);
+                if (reserved) {
+                    throw new Error('Use npm.cmd run ' + reserved.startScript + ' for port ' + reserved.port + '.');
                 }
                 return { define: { 'import.meta.env.VITE_APP_DEMO': JSON.stringify('false') } };
             }
@@ -55,6 +56,9 @@ export default defineConfig(({ command, mode, isPreview }) => {
         server: { host: loopback, port: profile?.port ?? 5173, strictPort: true },
         test: {
             environment: 'jsdom',
+            // Node 25+ enables a global localStorage that hides jsdom's window.localStorage in tests.
+            // The flag is accepted by every supported Node version (engines: >=22.12.0).
+            execArgv: ['--no-experimental-webstorage'],
             testTimeout: 15_000,
             env: { VITE_AUTH_MODE: 'mock' },
             setupFiles: ['./tests/setup.js'],

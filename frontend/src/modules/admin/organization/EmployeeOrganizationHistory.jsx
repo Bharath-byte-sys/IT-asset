@@ -32,8 +32,8 @@ export function EmployeeOrganizationHistory({ data }) {
                 {data.items.map(period => <li key={period.id}>
                     <dl className="organization-buh-facts organization-history-facts">
                         <div><dt>BUH</dt><dd>{period.buh?.buhName ?? buhLabel(period.buh)}</dd></div>
-                        <div><dt>Division</dt><dd>{period.division?.divisionName ?? 'Unassigned'}</dd></div>
-                        <div><dt>Department</dt><dd>{period.department?.departmentName ?? 'Unassigned'}</dd></div>
+                        <div><dt>Division</dt><dd>{period.division?.divisionName ?? '—'}</dd></div>
+                        <div><dt>Department</dt><dd>{period.department?.departmentName ?? '—'}</dd></div>
                         <div><dt>Effective from</dt><dd>{period.effectiveFrom}</dd></div>
                         <div><dt>Effective to</dt><dd>{period.effectiveTo ?? 'Open'}</dd></div>
                         <div><dt>Status</dt><dd>{period.status === 'current' ? 'Current' : 'Closed'}</dd></div>

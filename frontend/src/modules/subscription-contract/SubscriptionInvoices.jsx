@@ -1,6 +1,6 @@
 import { useCallback, useRef, useState } from 'react';
 import { contractApi } from '../../api/subscription-contract.api.js';
-import { formatFinanceMoney } from '../finance/finance-presentation.js';
+import { formatSubscriptionMoney } from '../admin/records/subscriptionPresentation.js';
 import { statusLabel } from '../admin/records/subscriptionPresentation.js';
 import { ContractActionButtons, ContractResourceStatus, stringFields, useContractResource } from './ContractResource.jsx';
 import { SubscriptionDocumentDisclosure } from './SubscriptionDocuments.jsx';
@@ -102,7 +102,7 @@ export function SubscriptionInvoices({ subscriptionId, handleSessionError, onBus
                     <h4>{invoice.invoiceNumber}</h4>
                     <dl className="admin-records-details">
                         <div><dt>Invoice date</dt><dd>{invoice.invoiceDate}</dd></div>
-                        <div><dt>Invoice amount</dt><dd>{formatFinanceMoney(invoice.currency, invoice.amount) ?? 'Unavailable'}</dd></div>
+                        <div><dt>Invoice amount</dt><dd>{formatSubscriptionMoney(invoice.currency, invoice.amount) ?? '\u2014'}</dd></div>
                         <div><dt>Payment status</dt><dd>{statusLabel(invoice.paymentStatus) || 'Unavailable'}</dd></div>
                         {invoice.paymentMethod && <div><dt>Payment method</dt><dd>{invoice.paymentMethod}</dd></div>}
                         {invoice.paymentDueDate && <div><dt>Payment due date</dt><dd>{invoice.paymentDueDate}</dd></div>}

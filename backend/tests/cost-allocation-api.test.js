@@ -2,7 +2,6 @@
 
 const assert = require('node:assert/strict');
 const { once } = require('node:events');
-const http = require('node:http');
 const test = require('node:test');
 const express = require('express');
 const { errorHandler } = require('../src/middleware/errorHandler.js');
@@ -34,23 +33,10 @@ test('cost allocation permissions and CSRF separate reading, configuration, and 
   const loadPermissions = async (id, _role, codes) => codes.filter(code => accounts[Number(id) - 1].grants.includes(code));
   const policyService = createCostAllocationService({ database: () => assert.fail('Policy must block all database access.') });
   const calls = [];
-  const demoCalls = [];
-  const development = { NODE_ENV: 'development', DB_NAME: 'it_asset_management',
-    DB_HOST: '127.0.0.1', FRONTEND_ORIGIN: origin };
-  let environment = { ...development, NODE_ENV: 'production' };
-  const demo = {
-    async catalog() {
-      demoCalls.push(['catalog']);
-      return { subscriptions: [{ id: 48 }] };
-    },
-    async preview(id, body) {
-      demoCalls.push(['preview', id, body]);
-      return { subscriptionId: Number(id), mode: 'demo_snapshot' };
-    },
-  };
   const service = {
     async catalog() { return { subscriptions: [], departments: [] }; },
     async rules(id) { calls.push(['rules', id]); return []; },
+    overview: policyService.overview,
     async addRule(id, body, actor, audit) { calls.push(['add', id, actor, typeof audit.ipAddress === 'string']); return body; },
     async preview(id, query) { calls.push(['preview', id, query.month]); return { postingStatus: 'approval_required' }; },
     async ledger(id, query) { calls.push(['ledger', id, query.month]); return { status: 'unposted', items: [] }; },
@@ -60,7 +46,7 @@ test('cost allocation permissions and CSRF separate reading, configuration, and 
 
   const app = express();
   app.use(express.json());
-  app.use(base, createCostAllocationRoutes(auth, loadPermissions, service, { demo, environment: () => environment }));
+  app.use(base, createCostAllocationRoutes(auth, loadPermissions, service));
   app.use(errorHandler);
   const server = app.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -90,6 +76,10 @@ test('cost allocation permissions and CSRF separate reading, configuration, and 
     assert.equal(response.status, 200);
     assert.deepEqual((await response.json()).actions, { configure: false, post: false, close: false });
   }
+  assert.equal((await request('/overview?month=2026-12', 3)).status, 403);
+  const badMonth = await request('/overview?month=2026-13', 2);
+  assert.equal(badMonth.status, 400);
+  assert.equal((await request('/overview?month=2026-12&extra=1', 0)).status, 400);
   const rule = '/subscriptions/11/rules';
   const body = { method: 'seat_based', effectiveFrom: '2026-11-27', targets: [] };
   assert.equal((await request(rule, 1)).status, 200);
@@ -109,51 +99,8 @@ test('cost allocation permissions and CSRF separate reading, configuration, and 
   }
   assert.deepEqual(calls, [['rules', '11'], ['add', '11', '1', true], ['preview', '11', '2026-12'], ['ledger', '11', '2026-12']]);
 
-  const demoCatalog = '/demo/catalog';
-  const demoPreview = '/subscriptions/48/demo-preview';
-  for (const disallowed of [
-    { NODE_ENV: 'production' }, { DB_NAME: 'it_asset_management_license_demo' },
-    { DB_HOST: 'example.test' }, { FRONTEND_ORIGIN: 'http://localhost:5177' },
-  ]) {
-    environment = { ...development, ...disallowed };
-    assert.equal((await request(demoCatalog, 0)).status, 404);
-    assert.equal((await request(demoPreview, 0, { body: {} })).status, 404);
-    assert.equal((await (await request('/catalog', 0)).json()).actions.demoPreview, undefined);
-  }
-  assert.deepEqual(demoCalls, []);
-  environment = development;
-  assert.equal((await (await request('/catalog', 0)).json()).actions.demoPreview, true);
-  assert.equal((await request(demoCatalog)).status, 401);
-  for (const index of [3, 4, 5]) assert.equal((await request(demoCatalog, index)).status, 403);
-  assert.equal((await request(demoCatalog, 0, { extraHeaders: { 'X-Forwarded-For': '127.0.0.1' } })).status, 404);
-  function requestWithHost(host) {
-    return new Promise((resolve, reject) => {
-      const request = http.get('http://127.0.0.1:' + server.address().port + base + demoCatalog, {
-        headers: { Host: host, Origin: origin, Cookie: 'iam_session=' + accounts[0].token },
-      }, response => {
-        response.resume();
-        response.once('end', () => resolve(response.statusCode));
-      });
-      request.once('error', reject);
-    });
-  }
-  assert.equal(await requestWithHost('example.test'), 404);
-  assert.equal(await requestWithHost('127.0.0.1:5173'), 200);
-  assert.equal((await request(demoPreview, 0, { body: {}, verified: false })).status, 403);
-  assert.equal((await request(demoPreview, 0, { body: {}, requestOrigin: 'http://example.test' })).status, 403);
-  assert.equal((await request(demoPreview, 0, { body: [] })).status, 400);
-  assert.equal((await request(demoPreview, 2, { body: {} })).status, 200);
-  assert.equal((await request(demoPreview, 1, { body: {} })).status, 200);
-  const monthOnly = { month: '2027-01' };
-  assert.equal((await request(demoPreview, 2, { body: monthOnly })).status, 200);
-  const override = { monthlyCost: '12000.00', method: 'seat_based', targets: [] };
-  assert.equal((await request(demoPreview, 2, { body: { ...monthOnly, ...override } })).status, 403);
-  assert.equal((await request(demoPreview, 2, { body: override })).status, 403);
-  assert.equal((await request(demoPreview, 1, { body: override })).status, 403);
-  assert.equal((await request(demoPreview, 0, { body: override })).status, 200);
-  assert.deepEqual(demoCalls, [
-    ['catalog'], ['preview', '48', {}], ['preview', '48', {}], ['preview', '48', monthOnly], ['preview', '48', override],
-  ]);
+  assert.equal((await request('/demo/catalog', 0)).status, 404);
+  assert.equal((await request('/subscriptions/48/demo-preview', 0, { body: {} })).status, 404);
 });
 
 test('rule validation rejects duplicate departments, inexact percentage shares, and invalid manual periods', () => {

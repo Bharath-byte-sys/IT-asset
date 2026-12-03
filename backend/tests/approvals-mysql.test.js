@@ -11,6 +11,7 @@ const { loadEnvironment } = require('../src/config/env.js');
 const { createApprovalsService } = require('../src/modules/approvals/approvals.service.js');
 const { allocate } = require('../src/modules/licenses/license-allocation-mutations.js');
 const { createSubscriptionRepository } = require('../src/modules/subscriptions/subscription.repository.js');
+const { packDraftNotes } = require('../src/modules/subscriptions/subscription-draft.validation.js');
 const { createSubscriptionService } = require('../src/modules/subscriptions/subscription.service.js');
 
 async function migrateFixture(db) {
@@ -295,6 +296,47 @@ test('isolated MySQL approval rules and decisions preserve requests, audit, noti
     await submit(explicitlyDisabled);
     assert.equal(await status(explicitlyDisabled.id), 'active');
     assert.deepEqual(await requestRows(explicitlyDisabled.id), []);
+
+    const [websiteCategoryId] = await db('product_categories').insert({ category_name: 'Website Services' });
+    const [websiteProductId] = await db('products').insert({
+      vendor_id: explicitlyDisabled.fields.vendorId, category_id: websiteCategoryId, product_name: 'Fixture hosted website',
+    });
+    const website = await subscriptions.createDraft({ ...explicitlyDisabled.fields,
+      productId: websiteProductId, subscriptionName: 'Imported website requires Finance review', billingCycle: 'yearly',
+    }, options);
+    const notes = packDraftNotes({ scopeType: 'department' }, null, {
+      recordType: 'website_tracking',
+      workbookSources: [{ sourceKey: 'ROW-008', values: { Renewal: 'Yearly', 'Yearly INR Amount': 2400, 'Yearly USD Amount': 30 } }],
+    });
+    await db('subscriptions').where('id', website.id).update({ internal_notes: notes });
+    const [[websiteDates]] = await db.raw("SELECT DATE_FORMAT(DATE_ADD(UTC_DATE(), INTERVAL 1 YEAR), '%Y-%m-%d') AS renewal");
+    const websitePurchase = {
+      revision: (await subscriptions.get(website.id, options)).revision,
+      planName: 'Fixture annual hosting', licenseTypeId: null, purchasedQuantity: 0, pricingModel: 'fixed',
+      billingCycle: 'yearly', currency: 'INR', fixedPrice: '2400.00', effectiveFrom: today,
+      renewalDate: websiteDates.renewal, verified: true, reason: 'Verified fixture hosting contract',
+    };
+    const submitWebsite = () => approvals.submitSubscription(manager, website.id, websitePurchase);
+    const openingHistory = () => db('subscription_financial_history as f')
+      .join('subscription_terms as term', 'term.id', 'f.subscription_term_id').where('term.subscription_id', website.id)
+      .first('f.currency', 'f.total_amount', 'f.monthly_equivalent', 'f.pricing_model', 'f.quantity');
+    await assert.rejects(submitWebsite(), { code: 'APPROVAL_POLICY_UNCONFIGURED' });
+    assert.equal(await status(website.id), 'draft');
+    assert.deepEqual(await requestRows(website.id), []);
+    assert.equal(await openingHistory(), undefined);
+
+    await savePolicy('threshold', { thresholdAmount: '10000.00', currency: 'INR' });
+    const websitePending = await submitWebsite();
+    assert.equal(websitePending.subscriptionStatus, 'pending_approval');
+    assert.equal(await status(website.id), 'pending_approval');
+    assert.equal(await openingHistory(), undefined);
+    await approvals.decide(approver, websitePending.item.id, 'approve', {});
+    assert.equal(await status(website.id), 'active');
+    assert.deepEqual(await openingHistory(), {
+      currency: 'INR', total_amount: '2400.00', monthly_equivalent: '200.00', pricing_model: 'fixed', quantity: 0,
+    });
+    assert.equal(await db('subscription_license_pools').where('subscription_id', website.id).first('id'), undefined);
+    assert.equal((await db('subscriptions').where('id', website.id).first('internal_notes')).internal_notes, notes);
 
     await savePolicy('always_required', { ids: [approver.id, auditor.id] });
     const adminDraft = await draft('Admin submission subject to configured approval');

@@ -6,9 +6,15 @@ const engineering = { id: 11, departmentName: 'Engineering', divisionId: 21, div
 const it = { ...engineering, id: 12, departmentName: 'IT' };
 const operations = { ...engineering, id: 13, departmentName: 'Operations' };
 const subscriptions = [
-    { id: 41, subscriptionName: 'Fixture Fixed Subscription', pricingModel: 'fixed', departmentId: 11, status: 'active', isDemo: false },
-    { id: 42, subscriptionName: 'Fixture Seat Subscription', pricingModel: 'per_seat', departmentId: 11, status: 'active', isDemo: false },
+    { id: 41, subscriptionName: 'Fixture Fixed Subscription', pricingModel: 'fixed', departmentId: 11, status: 'active', isDemo: false,
+        vendorId: 7, vendorName: 'Fixture Vendor A', productName: 'Fixture Suite', currency: 'INR' },
+    { id: 42, subscriptionName: 'Fixture Seat Subscription', pricingModel: 'per_seat', departmentId: 11, status: 'active', isDemo: false,
+        vendorId: 8, vendorName: 'Fixture Vendor B', productName: 'Fixture Seats', currency: 'INR' },
     { id: 43, subscriptionName: 'Fixture Demo Subscription', pricingModel: 'per_seat', departmentId: 11, status: 'active', isDemo: true },
+    { id: 44, subscriptionName: 'Fixture Imported Domain', pricingModel: null, departmentId: null,
+        status: 'draft', isDemo: false, importedPurchase: true, seatlessPurchase: true },
+    { id: 45, subscriptionName: 'Fixture Unconfirmed Contract', pricingModel: null, departmentId: null,
+        status: 'draft', isDemo: false, importedPurchase: true },
 ];
 const amount = (department, amount, bucket = 'allocated') => ({
     bucket, method: 'seat_based', departmentId: department?.id, departmentName: department?.departmentName,
@@ -37,11 +43,11 @@ async function chooseRecordedSubscription(page, label) {
     await page.getByRole('option', { name: label, exact: true }).click();
 }
 
-async function allocationFixture(page, { role = 'admin', deny = false, demoEnabled = false,
+async function allocationFixture(page, { role = 'admin', deny = false,
     seatSnapshot = recordedSeatSnapshot, includeSavedSeatRule = false } = {}) {
     const slug = { admin: 'admin', it_manager: 'it-manager', business_user: 'business-user' }[role];
     const user = { id: 'fixture-user', email: 'fixture@example.test', displayName: 'Fixture Operator', role };
-    const requests = { catalogReads: 0, writes: [], preview: [], ledger: [] };
+    const requests = { catalogReads: 0, writes: [], preview: [], ledger: [], overview: [] };
     const rules = { 41: [{ id: 401, method: 'equal', effectiveFrom: '2026-09-01', effectiveTo: null,
         targets: [{ departmentId: 11, percentage: null, amount: null }] }] };
     if (includeSavedSeatRule) rules[42] = [{ id: 403, method: 'seat_based', effectiveFrom: '2026-11-01',
@@ -59,14 +65,27 @@ async function allocationFixture(page, { role = 'admin', deny = false, demoEnabl
         if (path === '/notifications') return route.fulfill({ json: { items: [], unreadCount: 0, availableTypes: [],
             configuration: { paymentReminderConfigured: false, unusedCapacityConfigured: false, missing: [] },
             pagination: { page: 1, pageSize: 5, total: 0, totalPages: 1 } } });
-        if (path === '/cost-allocation/demo/catalog') {
-            return route.fulfill({ json: { subscriptions: [], methods: [] } });
-        }
         if (path === '/cost-allocation/catalog') {
             requests.catalogReads++;
             if (deny) return route.fulfill({ status: 403, json: { error: { code: 'FORBIDDEN', message: 'Access denied.' } } });
             return route.fulfill({ json: { subscriptions, departments: [engineering, it, operations],
-                actions: { configure: role === 'admin', post: false, close: false, demoPreview: demoEnabled } } });
+                actions: { configure: role === 'admin', post: false, close: false } } });
+        }
+        if (path === '/cost-allocation/overview') {
+            const month = url.searchParams.get('month');
+            requests.overview.push(month);
+            return route.fulfill({ json: {
+                month, asOf: month + '-01', postingStatus: 'approval_required', excludedSampleCount: 1, estimateMissingCount: 0,
+                rules: Object.entries(rules).flatMap(([id, items]) => items.map(rule => ({ ...rule, subscriptionId: Number(id) }))),
+                items: subscriptions.map(item => ({ subscriptionId: item.id, isDemo: item.isDemo,
+                    monthStatus: role !== 'admin' && item.id === 42 ? 'closed' : 'unposted',
+                    approvalReference: role !== 'admin' && item.id === 42 ? 'FIXTURE-APPROVED-01' : null,
+                    postedAt: null, closedAt: null,
+                    estimate: item.id === 41 ? { currency: 'INR', amount: '10000.00' } : null,
+                    posted: role !== 'admin' && item.id === 42 ? [{ currency: 'INR', amount: '3920.00' }] : [],
+                    unallocated: [] })),
+                totals: { estimatedMonthly: [{ currency: 'INR', amount: '10000.00' }], posted: [], unallocated: [] },
+            } });
         }
         const match = /^\/cost-allocation\/subscriptions\/(\d+)\/(rules|preview|ledger)$/.exec(path);
         expect(match).not.toBeNull();
@@ -91,6 +110,16 @@ async function allocationFixture(page, { role = 'admin', deny = false, demoEnabl
                     closedAt: '2026-12-03T12:00:00.000Z', items: [{ id: 500, ...amount(engineering, '3920.00') }] }) } });
         }
         expect(url.searchParams.get('recognitionMethod')).toBe('calendar_days');
+        if (id === 44 || id === 45) return route.fulfill({ json: {
+            month, subscriptionId: id, postingStatus: 'approval_required', lines: [], totals: [], issues: [
+                { code: 'NO_FINANCIAL_PERIOD', message: 'No recorded financial period covers this month.' },
+            ],
+            ...(id === 44 && { importedEstimate: {
+                source: 'imported_workbook', currency: 'INR', amount: '21107.92', billingCycle: 'two_year',
+                monthlyEquivalent: '879.50', alternateAmounts: [{ currency: 'USD', amount: '9.15', billingCycle: 'monthly' }],
+                sourceCount: 1,
+            } }),
+        } });
         return route.fulfill({ json: {
             month, subscriptionId: id, postingStatus: 'approval_required',
             ...(id === 42 && { seatSnapshot }),
@@ -120,6 +149,10 @@ for (const [role, navigationName] of [['admin', 'Admin navigation'], ['it_manage
         await page.goto(fixture.home);
         await expect(page.getByText('Total Active Vendors', { exact: true })).toBeVisible();
         const sidebar = page.getByRole('navigation', { name: navigationName });
+        if (role === 'admin') {
+            const subscriptions = sidebar.getByRole('button', { name: 'Subscriptions', exact: true });
+            if (await subscriptions.getAttribute('aria-expanded') === 'false') await subscriptions.click();
+        }
         const link = sidebar.getByRole('link', { name: 'Cost Allocation', exact: true });
         await expect(link).toHaveAttribute('href', fixture.url);
         await link.click();
@@ -135,6 +168,20 @@ for (const [role, navigationName] of [['admin', 'Admin navigation'], ['it_manage
             await expect(page.getByRole('heading', { name: 'Page not found' })).toHaveCount(0);
         }
 
+        await verifyCostAllocation();
+        const sidebarHeader = page.locator('.admin-desktop-sidebar .admin-sidebar-header');
+        const collapse = sidebarHeader.getByRole('button', { name: 'Collapse sidebar', exact: true });
+        await expect(collapse).toHaveText('');
+        await collapse.click();
+        await expect(page.locator('.admin-desktop-sidebar .admin-sidebar-footer')).toHaveCount(0);
+        const expanded = sidebarHeader.getByRole('button', { name: 'Expand sidebar', exact: true });
+        await expect(expanded).toHaveAttribute('aria-expanded', 'false');
+        const activeGroup = sidebar.getByRole('button', { name: 'Subscriptions', exact: true });
+        await expect(activeGroup).toHaveClass(/admin-nav-item--group-active/);
+        await expect(activeGroup).toHaveAttribute('title', 'Subscriptions');
+        await expect(link).toBeHidden();
+        await expanded.press('Enter');
+        await expect(collapse).toHaveAttribute('aria-expanded', 'true');
         await verifyCostAllocation();
         await page.reload();
         await verifyCostAllocation();
@@ -197,8 +244,8 @@ test('explains an unselected preview and retains the selected contract while sea
     }
 });
 
-test('retries a failed recorded preview and drops results when the month or data mode changes', async ({ page }) => {
-    const fixture = await allocationFixture(page, { demoEnabled: true });
+test('retries a failed recorded preview and drops stale results when the month changes', async ({ page }) => {
+    const fixture = await allocationFixture(page);
     const pending = Promise.withResolvers();
     const finished = Promise.withResolvers();
     let previewAttempts = 0;
@@ -234,18 +281,16 @@ test('retries a failed recorded preview and drops results when the month or data
         await expect(result.getByText('Calculating allocation', { exact: false })).toBeVisible();
         await expect(page.getByRole('button', { name: /Calculating/ })).toBeDisabled();
         await expect.poll(() => previewAttempts).toBe(3);
-        await page.getByRole('button', { name: 'Demo Preview', exact: true }).click();
-        await expect(page.getByRole('button', { name: 'Demo Preview', exact: true })).toHaveAttribute('aria-pressed', 'true');
+        await month.fill('2026-09');
         await expect(result).toHaveCount(0);
         pending.resolve();
         await finished.promise;
-        await page.getByRole('button', { name: 'Recorded Data', exact: true }).click();
         await expect(page.getByRole('combobox', { name: 'Subscription', exact: true })).toHaveValue('Fixture Seat Subscription');
-        await expect(month).toHaveValue('2026-10');
+        await expect(month).toHaveValue('2026-09');
         await expect(result).toHaveCount(0);
         await calculate.click();
         await expect(result.getByText('INR 7,000.00', { exact: true })).toBeVisible();
-        await expect(result.getByText(/Fixture Seat Subscription.*2026-10/)).toBeVisible();
+        await expect(result.getByText(/Fixture Seat Subscription.*2026-09/)).toBeVisible();
         await chooseRecordedSubscription(page, 'Fixture Fixed Subscription');
         await expect(result).toHaveCount(0);
     } finally {
@@ -253,6 +298,45 @@ test('retries a failed recorded preview and drops results when the month or data
     }
 });
 
+
+test('keeps imported estimates separate from the ledger and leaves unconfirmed pricing pending', async ({ page }) => {
+    const fixture = await allocationFixture(page);
+    await page.goto(fixture.url);
+    await expect(page.getByRole('button', { name: 'Demo Preview', exact: true })).toHaveCount(0);
+    await chooseRecordedSubscription(page, 'Fixture Imported Domain (Draft)');
+    const month = page.getByLabel('Allocation month');
+    await month.fill('2026-11');
+    await calculateButton(page).click();
+
+    const estimate = page.getByRole('region', { name: 'Imported cost estimate' });
+    await expect(estimate.getByText('Unverified planning data')).toBeVisible();
+    await expect(estimate.getByText('\u20b921,107.92 / 2 years', { exact: true })).toBeVisible();
+    await expect(estimate.getByText('\u20b9879.50 / month', { exact: true })).toBeVisible();
+    await expect(estimate.getByText('$9.15 / month', { exact: true })).toBeVisible();
+    const recorded = page.getByRole('region', { name: 'Monthly allocation preview' });
+    await expect(recorded.getByText('No recognized cost is available for this month.')).toBeVisible();
+    await expect(recorded.getByText(/879\.50/)).toHaveCount(0);
+    const ledger = page.getByRole('region', { name: 'Official Ledger' });
+    await expect(ledger.getByText('Unposted', { exact: true })).toBeVisible();
+    await expect(ledger.getByText(/879\.50/)).toHaveCount(0);
+    await expect(page.getByRole('button', { name: /Post allocation|Close month/ })).toHaveCount(0);
+    expect(fixture.requests.writes).toEqual([]);
+
+    await page.getByRole('button', { name: 'Configure Allocation' }).click();
+    const rule = page.getByRole('dialog', { name: 'Add allocation rule' });
+    await expect(rule.getByRole('option')).toHaveText(['Select a method', 'Fixed shared equal', 'Fixed shared percentage']);
+    await rule.getByRole('button', { name: 'Cancel' }).click();
+
+    await chooseRecordedSubscription(page, 'Fixture Unconfirmed Contract (Draft)');
+    await expect(estimate).toHaveCount(0);
+    await expect(page.getByText('Confirm the pricing model before configuring shared allocation rules.')).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Configure Allocation' })).toHaveCount(0);
+    await calculateButton(page).click();
+    await expect(recorded.getByText('No recognized cost is available for this month.')).toBeVisible();
+    await expect(estimate).toHaveCount(0);
+    await expect(page.getByText('No imported cost estimate is available. Confirm the billing cycle and matching contract amount.')).toBeVisible();
+    expect(fixture.requests.writes).toEqual([]);
+});
 
 test('shows where to resolve missing recorded financial periods and allocation rules', async ({ page }) => {
     const fixture = await allocationFixture(page);
@@ -304,7 +388,7 @@ test('admin versions a percentage rule and reads a reconciled preview without po
     await page.goto(fixture.url);
     await expect(page.getByRole('heading', { name: 'Cost Allocation', exact: true })).toBeVisible();
     await chooseRecordedSubscription(page, 'Fixture Fixed Subscription');
-    const open = page.getByRole('button', { name: /Add Allocation Rule/i });
+    const open = page.getByRole('button', { name: /Configure Allocation/i });
     await open.click();
     const dialog = page.getByRole('dialog', { name: /Add Allocation Rule/i });
     const options = dialog.getByRole('option');
@@ -324,7 +408,7 @@ test('admin versions a percentage rule and reads a reconciled preview without po
     await dialog.getByRole('button', { name: 'Save allocation rule' }).click();
     await expect(page.getByText('Allocation rule saved.')).toBeVisible();
     await expect(open).toBeFocused();
-    await expect(page.getByRole('table', { name: /Saved Allocation Rules/i }).getByText('2026-10-31')).toBeVisible();
+    await expect(page.getByRole('table', { name: /^Allocation Rules$/i }).getByText('2026-10-31')).toBeVisible();
     expect(fixture.requests.writes).toEqual([{ id: 41, payload: {
         method: 'percentage', effectiveFrom: '2026-11-01', effectiveTo: null,
         targets: [{ departmentId: 11, percentage: '62.5000' }, { departmentId: 12, percentage: '37.5000' }],
@@ -391,7 +475,7 @@ test('admin versions a percentage rule and reads a reconciled preview without po
 test('admin configures a whole leap-month manual rule and sees per-seat methods on seated contracts', async ({ page }) => {
     const fixture = await allocationFixture(page);
     await page.goto(fixture.url + '?subscriptionId=41');
-    const add = page.getByRole('button', { name: /Add Allocation Rule/i });
+    const add = page.getByRole('button', { name: /Configure Allocation/i });
     const dialog = page.getByRole('dialog', { name: /Add Allocation Rule/i });
     await add.click();
     await dialog.getByRole('combobox', { name: 'Allocation method' }).selectOption('manual');
@@ -425,7 +509,7 @@ test('manager can read the locked ledger while configuration stays unavailable',
     await expect(ledger.getByText('FIXTURE-APPROVED-01')).toBeVisible();
     await expect(ledger.getByText('2026-12-03')).toBeVisible();
     await expect(ledger.getByText('INR 3,920.00', { exact: true })).toBeVisible();
-    await expect(page.getByRole('button', { name: /Add Allocation Rule/i })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: /Configure Allocation/i })).toHaveCount(0);
     expect(fixture.requests.writes).toHaveLength(0);
 });
 
@@ -458,11 +542,98 @@ test('manager without the required permission sees access denied', async ({ page
     expect(fixture.requests.writes).toHaveLength(0);
 });
 
+test('shows rule overview, filters, department preview panel, rule versioning, and month control', async ({ page }) => {
+    const fixture = await allocationFixture(page);
+    await page.goto(fixture.url);
+    await page.getByLabel('Allocation month').fill('2026-11');
+    const summary = page.locator('dl[aria-label="Cost allocation summary"]');
+    const card = label => page.locator('dl[aria-label="Cost allocation summary"] dt', { hasText: label })
+        .locator('xpath=following-sibling::dd[1]');
+    await expect(card('Active Rules')).toHaveText('1');
+    await expect(card('Estimated Monthly Cost')).toHaveText('INR 10,000.00');
+    await expect(card('Official Posted Cost')).toHaveText('\u2014');
+    await expect(summary).toContainText('No months posted for 2026-11');
+    await expect(summary).toContainText('1 sample subscription excluded');
+
+    const table = page.getByRole('table', { name: /^Allocation Rules$/i });
+    const row = table.getByRole('row', { name: /Fixture Fixed Subscription/ });
+    for (const text of ['Fixture Vendor A', 'Fixture Suite', 'Fixed shared equal', '2026-09-01', 'INR 10,000.00', 'Active']) {
+        await expect(row).toContainText(text);
+    }
+    await page.getByLabel('Vendor').selectOption({ label: 'Fixture Vendor B' });
+    await expect(page.getByText('No allocation rules match the selected filters.')).toBeVisible();
+    await page.getByRole('button', { name: 'Clear filters' }).click();
+    await page.getByLabel('Rule status').selectOption('scheduled');
+    await expect(card('Active Rules')).toHaveText('0');
+    await page.getByLabel('Rule status').selectOption('');
+    await expect(page.getByLabel('Division').getByRole('option', { name: 'Technology' })).toHaveCount(1);
+    await page.getByRole('combobox', { name: 'Department', exact: true }).selectOption({ label: 'IT' });
+    await expect(row).toHaveCount(0);
+    await page.getByRole('combobox', { name: 'Department', exact: true }).selectOption({ label: 'Engineering' });
+    await expect(row).toBeVisible();
+
+    await row.getByRole('button', { name: 'Preview calculation for Fixture Fixed Subscription' }).click();
+    await expect(page).toHaveURL(/subscriptionId=41/);
+    const panel = page.getByRole('complementary', { name: 'Department Cost Breakdown' });
+    await expect(panel.getByText('Preview \u00b7 not posted')).toBeVisible();
+    await expect(panel.getByRole('list', { name: 'Department split in INR' }).getByRole('listitem')).toHaveText([
+        /Engineering.*INR 2,000\.00/, /IT.*INR 1,000\.00/, /Operations.*INR 1,000\.00/]);
+    await expect(panel.getByText('Unallocated', { exact: true }).locator('xpath=following-sibling::dd')).toHaveText('INR 3,000.00');
+    expect(fixture.requests.preview).toEqual([{ id: 41, month: '2026-11' }]);
+
+    await row.getByRole('button', { name: 'Edit rule for Fixture Fixed Subscription' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Edit allocation rule' });
+    await expect(dialog.getByLabel('Allocation method')).toHaveValue('equal');
+    await expect(dialog.getByRole('combobox', { name: 'Department 1', exact: true })).toHaveValue('11');
+    await expect(dialog.getByRole('checkbox', { name: /End the previous open rule/ })).toHaveCount(0);
+    await dialog.getByLabel('Effective from').fill('2026-12-01');
+    await dialog.getByRole('button', { name: 'Save new rule version' }).click();
+    await expect(page.getByText('A new allocation rule version was saved.')).toBeVisible();
+    expect(fixture.requests.writes).toEqual([{ id: 41, payload: {
+        method: 'equal', effectiveFrom: '2026-12-01', effectiveTo: null, targets: [{ departmentId: 11 }], supersedeCurrent: true,
+    } }]);
+
+    const control = page.getByRole('region', { name: 'Posting & Month Control' });
+    await expect(control.getByText('Official posting requires Finance approval')).toBeVisible();
+    await expect(control.locator('[data-month-status="unposted"] dd').first()).toHaveText('1');
+    await expect(page.getByRole('button', { name: /Post|Close month|Lock/ })).toHaveCount(0);
+});
+
+test('Configure Allocation lets an admin choose an eligible subscription first', async ({ page }) => {
+    const fixture = await allocationFixture(page);
+    await page.goto(fixture.url);
+    await page.getByRole('button', { name: 'Configure Allocation' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Add allocation rule' });
+    await expect(dialog.getByLabel('Subscription', { exact: true }).getByRole('option'))
+        .toHaveText(['Select a subscription', 'Fixture Fixed Subscription', 'Fixture Seat Subscription', 'Fixture Imported Domain']);
+    await expect(dialog.getByLabel('Allocation method')).toBeDisabled();
+    await dialog.getByLabel('Subscription', { exact: true }).selectOption({ label: 'Fixture Seat Subscription' });
+    await dialog.getByLabel('Allocation method').selectOption('seat_based');
+    await dialog.getByLabel('Effective from').fill('2026-12-01');
+    await dialog.getByRole('button', { name: 'Save allocation rule' }).click();
+    await expect(page.getByText('Allocation rule saved.')).toBeVisible();
+    await expect(page).toHaveURL(/subscriptionId=42/);
+    expect(fixture.requests.writes).toEqual([{ id: 42, payload: {
+        method: 'seat_based', effectiveFrom: '2026-12-01', effectiveTo: null, targets: [] } }]);
+});
+
+test('manager sees posted and locked month states without configuration', async ({ page }) => {
+    const fixture = await allocationFixture(page, { role: 'it_manager' });
+    await page.goto(fixture.url);
+    await page.getByLabel('Allocation month').fill('2026-11');
+    const control = page.getByRole('region', { name: 'Posting & Month Control' });
+    await expect(control.locator('dl [data-month-status="closed"] dd')).toHaveText('1');
+    await expect(control.getByRole('row', { name: /Fixture Seat Subscription/ })).toContainText('Locked');
+    await expect(control.getByRole('row', { name: /Fixture Seat Subscription/ })).toContainText('FIXTURE-APPROVED-01');
+    await expect(page.getByRole('button', { name: /Configure Allocation|Edit rule/i })).toHaveCount(0);
+    expect(fixture.requests.writes).toHaveLength(0);
+});
+
 
 test('captures the desktop Cost Allocation workspace with isolated browser fixtures', async ({ page }, testInfo) => {
     test.skip(process.env.COST_ALLOCATION_CAPTURE !== '1', 'Desktop screenshot capture is opt-in');
     testInfo.annotations.push({ type: 'data source', description: 'Isolated browser fixture; API responses are intercepted' });
-    const fixture = await allocationFixture(page, { demoEnabled: true, includeSavedSeatRule: true });
+    const fixture = await allocationFixture(page, { includeSavedSeatRule: true });
     await page.emulateMedia({ colorScheme: 'dark' });
     await page.setViewportSize({ width: 1920, height: 1080 });
     await page.goto(fixture.url + '?subscriptionId=42');
@@ -470,7 +641,7 @@ test('captures the desktop Cost Allocation workspace with isolated browser fixtu
     await expect(recordedPicker(page)).toHaveValue('Fixture Seat Subscription');
     await page.getByLabel('Allocation month').fill('2026-12');
     await expect(calculateButton(page)).toBeEnabled();
-    await expect(page.getByRole('table', { name: /Saved Allocation Rules/i }).getByText('Shared per-seat')).toBeVisible();
+    await expect(page.getByRole('table', { name: /^Allocation Rules$/i }).getByText('Shared per-seat')).toBeVisible();
     await expect(page.getByRole('region', { name: 'Official Ledger' }).getByText(/Accounting approval pending/i)).toBeVisible();
     await page.screenshot({ path: testInfo.outputPath('updated-cost-allocation.png'), animations: 'disabled' });
     await calculateButton(page).click();

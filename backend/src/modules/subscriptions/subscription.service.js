@@ -52,6 +52,7 @@ function createSubscriptionService(repository = createSubscriptionRepository(), 
         return item;
       });
     },
+    previewOpeningPurchase: (id, body) => subscriptionOperation(() => purchase.preview(id, body)),
     activateLicensePurchase: (id, body, actorUserId, audit) => purchase.activate(id, body, actorUserId, audit),
     createDraft(value, options) {
       const draft = readDraft(value, options);

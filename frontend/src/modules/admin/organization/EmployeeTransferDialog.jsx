@@ -97,8 +97,8 @@ export function EmployeeTransferDialog({ employee, codeLabel, data, onClose, onS
                     <div><dt>Employee name</dt><dd>{employee.fullName}</dd></div>
                     <div><dt>Employee ID</dt><dd>{codeLabel}</dd></div>
                     <div><dt>Current BUH</dt><dd>{employee.buh?.buhName ?? buhLabel(employee.buh)}</dd></div>
-                    <div><dt>Current division</dt><dd>{employee.division?.divisionName ?? 'Unassigned'}</dd></div>
-                    <div><dt>Current department</dt><dd>{employee.department?.departmentName ?? 'Unassigned'}</dd></div>
+                    <div><dt>Current division</dt><dd>{employee.division?.divisionName ?? '—'}</dd></div>
+                    <div><dt>Current department</dt><dd>{employee.department?.departmentName ?? '—'}</dd></div>
                 </dl>
                 {history.loading && <p role="status">Loading available transfer dates...</p>}
                 {history.error && <div>

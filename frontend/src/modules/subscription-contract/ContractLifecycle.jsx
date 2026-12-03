@@ -1,7 +1,7 @@
 import { useCallback, useRef, useState } from 'react';
 import { contractApi } from '../../api/subscription-contract.api.js';
 import { statusLabel } from '../admin/records/subscriptionPresentation.js';
-import { formatFinanceMoney } from '../finance/finance-presentation.js';
+import { formatSubscriptionMoney } from '../admin/records/subscriptionPresentation.js';
 import { AllocationActionDialog } from '../licenses/AllocationActionDialog.jsx';
 import { ContractActionButtons, ContractResourceStatus, stringFields, useContractResource } from './ContractResource.jsx';
 
@@ -122,7 +122,7 @@ export function ContractLifecycle({ subscriptionId, subscriptionName, domain = f
                     {impact.financialPeriods?.length ? <ul className="contract-list">
                         {impact.financialPeriods.map(period => <li key={period.id}>
                             <span>Period #{period.id} · {period.effectiveFrom}</span>
-                            <span>{formatFinanceMoney(period.currency, period.monthlyEquivalent) ?? 'Monthly equivalent unavailable'}</span>
+                            <span>{formatSubscriptionMoney(period.currency, period.monthlyEquivalent, 'monthly') ?? '\u2014'}</span>
                         </li>)}
                     </ul> : <p>No open financial periods were found.</p>}
                     <label>Cancellation date (UTC)

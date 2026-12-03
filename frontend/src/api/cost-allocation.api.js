@@ -51,27 +51,13 @@ async function ledger(id, month, signal) {
     return data;
 }
 
-async function demoCatalog(signal) {
-    const { data } = await apiClient.get(path + '/demo/catalog', { signal });
-    if (!Array.isArray(data?.subscriptions) || !Array.isArray(data.methods)
-        || !data.subscriptions.every(item => item.id != null && Array.isArray(item.departments)
-            && Array.isArray(item.defaultRule?.targets) && data.methods.includes(item.defaultRule.method))) {
-        throw new Error('The API did not return valid demo scenarios.');
+async function overview(month, signal) {
+    const { data } = await apiClient.get(path + '/overview', { signal, params: { month } });
+    if (data?.month !== month || !Array.isArray(data.rules) || !Array.isArray(data.items)
+        || !data.totals || !['estimatedMonthly', 'posted', 'unallocated'].every(key => Array.isArray(data.totals[key]))) {
+        throw new Error('The API did not return the requested cost allocation overview.');
     }
     return data;
 }
 
-async function demoPreview(id, draft, signal) {
-    const { data: { csrfToken } } = await apiClient.get('/auth/csrf', { signal });
-    const { data } = await apiClient.post(subscriptionPath(id) + '/demo-preview', draft, {
-        signal, headers: { 'X-CSRF-Token': csrfToken },
-    });
-    if (data?.mode !== 'demo_snapshot' || String(data.subscriptionId) !== String(id) || !/^\d{4}-\d{2}-\d{2}$/u.test(data.asOf)
-        || (draft.month && data.month !== draft.month)
-        || !data.metrics || !data.seats || ![data.lines, data.totals, data.issues].every(Array.isArray)) {
-        throw new Error('The API did not return the requested demo preview.');
-    }
-    return data;
-}
-
-export const costAllocationApi = { catalog, rules, saveRule, preview, ledger, demoCatalog, demoPreview };
+export const costAllocationApi = { catalog, overview, rules, saveRule, preview, ledger };

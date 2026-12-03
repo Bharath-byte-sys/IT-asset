@@ -11,18 +11,15 @@ function monthBounds(month) {
     return { effectiveFrom: month + '-01', effectiveTo: month + '-' + lastDay };
 }
 
-function RuleTargets({ targets, departments, method, replaceTargets, addTarget, demo }) {
+function RuleTargets({ targets, departments, method, replaceTargets, addTarget }) {
     const share = { percentage: ['Percentage', '[0-9]{1,3}([.][0-9]{1,4})?'],
         manual: ['Manual amount', '[0-9]{1,12}([.][0-9]{1,2})?'] }[method];
     const shareName = method === 'percentage' ? 'percentage' : 'amount';
     return <fieldset className="allocation-rule-targets">
         <legend>Target departments</legend>
         {method === 'percentage' && <p>Enter positive percentages that total 100%.</p>}
-        {method === 'manual' && <p>{demo
-            ? 'Enter amounts in the preset currency that add up to the simulated monthly cost.'
-            : 'Use amounts in the subscription currency. The total must reconcile with the recognized cost for the selected month.'}</p>}
-        {method === 'license_based' && <p>{demo
-            ? 'Department weights come from currently allocated seats.' : 'Department weights come from dated seat usage.'}</p>}
+        {method === 'manual' && <p>Use amounts in the subscription currency. The total must reconcile with the recognized cost for the selected month.</p>}
+        {method === 'license_based' && <p>Department weights come from dated seat usage.</p>}
         {!departments.length && <p>No target departments are available.</p>}
         {targets.map((target, index) => <div className={'allocation-rule-target' + (share ? ' allocation-rule-target-with-share' : '')} key={target.key}>
             <label>Department {index + 1}
@@ -50,22 +47,36 @@ function RuleTargets({ targets, departments, method, replaceTargets, addTarget, 
     </fieldset>;
 }
 
-export function AllocationRuleDialog({ subscription, departments, canSupersede, onClose, onSaved, handleSessionError, demo }) {
+function nextDay(date) {
+    const day = new Date(date + 'T00:00:00.000Z');
+    day.setUTCDate(day.getUTCDate() + 1);
+    return day.toISOString().slice(0, 10);
+}
+
+// Saved rules are never changed in place. Editing saves a new effective-dated version and ends the
+// open rule the day before, so allocation history and the audit trail stay intact.
+export function AllocationRuleDialog({ subscription: fixedSubscription, choices = [], departments, canSupersede: canSupersedeFor,
+    initialRule, onClose, onSaved, handleSessionError }) {
     const dialog = useRef(null);
     const titleId = useId();
     const pending = useRef(false);
-    const [method, setMethod] = useState(demo?.rule.method ?? '');
-    const [targets, setTargets] = useState(() => demo?.rule.targets.length ? demo.rule.targets.map((target, key) => ({
-        ...target, key, departmentId: String(target.departmentId),
-    })) : [newTarget(0)]);
+    const [chosenId, setChosenId] = useState('');
+    const subscription = fixedSubscription ?? choices.find(item => String(item.id) === chosenId) ?? null;
+    const editing = Boolean(initialRule);
+    const [method, setMethod] = useState(initialRule?.method ?? '');
+    const [targets, setTargets] = useState(() => initialRule?.targets.length
+        ? initialRule.targets.map((target, key) => ({ key, departmentId: String(target.departmentId),
+            percentage: target.percentage ?? undefined, amount: target.amount ?? undefined }))
+        : [newTarget(0)]);
     const nextKey = useRef(targets.length);
     const [saving, setSaving] = useState(false);
     const [error, setError] = useState(null);
-    const methods = demo?.methods ?? availableMethods(subscription);
+    const methods = subscription ? availableMethods(subscription) : [];
+    const canSupersede = Boolean(subscription) && (typeof canSupersedeFor === 'function'
+        ? canSupersedeFor(subscription) : Boolean(canSupersedeFor));
     const withTargets = targetMethods.has(method);
-    const departmentId = demo ? subscription.owningDepartmentId : subscription.departmentId;
+    const departmentId = subscription?.departmentId;
     const owner = departments.find(department => String(department.id) === String(departmentId));
-    const chooseDemoOwner = demo && method === 'dedicated' && departmentId == null;
     const reloadRequired = error?.code === 'COST_ALLOCATION_SAVE_UNCONFIRMED';
 
     useLayoutEffect(() => {
@@ -88,10 +99,10 @@ export function AllocationRuleDialog({ subscription, departments, canSupersede, 
 
     async function submit(event) {
         event.preventDefault();
-        if (pending.current || reloadRequired || !methods.includes(method) || (withTargets && !departments.length)) return;
+        if (pending.current || reloadRequired || !subscription || !methods.includes(method) || (withTargets && !departments.length)) return;
         const fields = new FormData(event.currentTarget);
         const read = name => String(fields.get(name) ?? '').trim();
-        const range = demo ? {} : method === 'manual' ? monthBounds(read('month')) : {
+        const range = method === 'manual' ? monthBounds(read('month')) : {
             effectiveFrom: read('effectiveFrom'), effectiveTo: read('effectiveTo') || null,
         };
         if (range.effectiveTo && range.effectiveTo < range.effectiveFrom) {
@@ -105,19 +116,15 @@ export function AllocationRuleDialog({ subscription, departments, canSupersede, 
                 ...(method === 'percentage' && { percentage: read('share-' + key) }),
                 ...(method === 'manual' && { amount: read('share-' + key) }),
             })) : [],
-            ...(fields.has('supersedeCurrent') && { supersedeCurrent: true }),
-            ...(demo && { monthlyCost: read('monthlyCost') }),
-            ...(chooseDemoOwner && { dedicatedDepartmentId: Number(read('dedicatedDepartmentId')) }),
+            ...((editing || fields.has('supersedeCurrent')) && { supersedeCurrent: true }),
         };
         pending.current = true;
         setSaving(true);
         setError(null);
         try {
-            if (demo) await demo.apply(draft);
-            else await costAllocationApi.saveRule(subscription.id, draft);
+            await costAllocationApi.saveRule(subscription.id, draft);
             dialog.current?.close();
-            if (demo) onClose();
-            else onSaved('Allocation rule saved.');
+            onSaved(editing ? 'A new allocation rule version was saved.' : 'Allocation rule saved.', subscription.id);
         } catch (failure) {
             if (!handleSessionError(failure)) setError(failure);
         } finally {
@@ -136,53 +143,57 @@ export function AllocationRuleDialog({ subscription, departments, canSupersede, 
         <div className="admin-records-dialog-content">
             <button type="button" className="admin-records-dialog-dismiss" aria-label="Close rule editor" disabled={saving}
                 onClick={close}><X size={20} aria-hidden="true"/></button>
-            <h2 id={titleId}>{demo ? 'Configure demo rule' : 'Add allocation rule'}</h2>
-            <p>{subscriptionLabel(subscription)}</p>
+            <h2 id={titleId}>{editing ? 'Edit allocation rule' : 'Add allocation rule'}</h2>
+            {fixedSubscription && <p>{subscriptionLabel(fixedSubscription)}</p>}
+            {editing && <p className="allocation-muted">
+                Saved rules keep their history. Saving creates a new version from the date you choose and ends the
+                current rule (effective {initialRule.effectiveFrom}) the day before.
+            </p>}
             <form className="subscription-form" onSubmit={submit}>
                 <fieldset className="subscription-form-fields" disabled={saving || reloadRequired}>
+                    {!fixedSubscription && <label>Subscription
+                        <select aria-label="Subscription" value={chosenId} autoFocus required onChange={event => {
+                            setChosenId(event.target.value);
+                            changeMethod('');
+                        }}>
+                            <option value="">Select a subscription</option>
+                            {choices.map(item => <option key={item.id} value={item.id}>{subscriptionLabel(item)}</option>)}
+                        </select>
+                    </label>}
                     <label>Allocation method
-                        <select value={method} onChange={event => changeMethod(event.target.value)} autoFocus required>
+                        <select value={method} onChange={event => changeMethod(event.target.value)} autoFocus={Boolean(fixedSubscription)}
+                            required disabled={!subscription}>
                             <option value="">Select a method</option>
                             {methods.map(value => <option key={value} value={value}>{allocationMethods[value]}</option>)}
                         </select>
                     </label>
-                    {chooseDemoOwner ? <label>Demo owning department
-                        <select name="dedicatedDepartmentId" defaultValue={demo.rule.dedicatedDepartmentId ?? ''} required>
-                            <option value="">Select a department with allocated seats</option>
-                            {departments.filter(item => item.allocatedSeats > 0).map(item => <option key={item.id} value={item.id}>
-                                {departmentLabel(item)}
-                            </option>)}
-                        </select>
-                    </label> : method === 'dedicated' && <p>
+                    {method === 'dedicated' && <p>
                         Owning department &middot; {owner ? departmentLabel(owner) : 'Department #' + departmentId}
                     </p>}
-                    {method === 'seat_based' && <p>{demo ? 'Department attribution uses current allocated seats.'
-                        : 'Department attribution follows effective-dated seat assignments.'}</p>}
-                    {demo ? <label>Simulated monthly cost ({subscription.currency})
-                        <input name="monthlyCost" inputMode="decimal" pattern="[0-9]{1,12}([.][0-9]{1,2})?"
-                            maxLength={15} defaultValue={demo.rule.monthlyCost} required/>
-                    </label> : method === 'manual' ? <label>Rule month
+                    {method === 'seat_based' && <p>Department attribution follows effective-dated seat assignments.</p>}
+                    {method === 'manual' ? <label>Rule month
                         <input type="month" name="month" min="1000-01" max="9999-12" required/>
                     </label> : <div className="subscription-form-row">
                         <label>Effective from
-                            <input type="date" name="effectiveFrom" min="1000-01-01" max="9999-12-31" required/>
+                            <input type="date" name="effectiveFrom" max="9999-12-31" required
+                                min={editing ? nextDay(initialRule.effectiveFrom) : '1000-01-01'}/>
                         </label>
                         <label>Effective through (optional)
                             <input type="date" name="effectiveTo" min="1000-01-01" max="9999-12-31"/>
                         </label>
                     </div>}
                     {withTargets && <RuleTargets targets={targets} departments={departments} method={method}
-                        replaceTargets={setTargets} addTarget={addTarget} demo={Boolean(demo)}/>}
-                    {!demo && canSupersede && <label className="subscription-purchase-verification">
+                        replaceTargets={setTargets} addTarget={addTarget}/>}
+                    {canSupersede && !editing && <label className="subscription-purchase-verification">
                         <input name="supersedeCurrent" type="checkbox"/>
                         End the previous open rule the day before this rule takes effect.
                     </label>}
                 </fieldset>
-                {error && <p role="alert" className="subscription-form-error">{error.message || (demo ? 'Could not calculate the demo preview.' : 'Could not save the allocation rule.')}</p>}
+                {error && <p role="alert" className="subscription-form-error">{error.message || 'Could not save the allocation rule.'}</p>}
                 <div className="admin-records-actions">
                     <button type="submit" className="admin-records-button admin-records-primary"
-                        disabled={saving || reloadRequired || !method || (withTargets && !departments.length)}>
-                        {demo ? (saving ? 'Calculating\u2026' : 'Apply and preview') : (saving ? 'Saving\u2026' : 'Save allocation rule')}
+                        disabled={saving || reloadRequired || !subscription || !method || (withTargets && !departments.length)}>
+                        {saving ? 'Saving\u2026' : editing ? 'Save new rule version' : 'Save allocation rule'}
                     </button>
                     <button type="button" className="admin-records-button" disabled={saving} onClick={close}>
                         {reloadRequired ? 'Close editor' : 'Cancel'}

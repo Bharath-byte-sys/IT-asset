@@ -6,7 +6,7 @@ const path = require('node:path');
 const knex = require('knex');
 const { readDatabaseConfig } = require('../config/database.js');
 const {
-  assertDashboardFinanceFixtureDatabase, fixtureApprovalReference, fixtureClock, fixtureDatabaseName,
+  assertDashboardFinanceFixtureDatabase, fixtureApprovalReference, fixtureClock, fixtureDatabaseName, fixtureFrontendOrigin,
   fixtureFinancialReason, fixtureMonth, fixturePresets,
 } = require('../config/dashboard-finance-fixture.js');
 const { loadEnvironment } = require('../config/env.js');
@@ -15,7 +15,6 @@ const { decimalText, readMoney, sumMoney } = require('../modules/finance/cost-ca
 const { readPoolFinancial, revisePoolCapacity, revisionState } = require('../modules/licenses/license-capacity-revision.js');
 
 const mainDatabase = 'it_asset_management';
-const fixtureOrigin = 'http://localhost:5173';
 const localHosts = ['127.0.0.1', 'localhost', '::1'];
 const dateStrings = ['DATE', 'TIMESTAMP', 'DATETIME'];
 const mysqlBin = 'C:/Program Files/MySQL/MySQL Server 8.0/bin';
@@ -176,7 +175,7 @@ async function main() {
   assert.equal(sourceConfig.database, mainDatabase, 'Use the original schema only as the source of this clone.');
   assert.ok(localHosts.includes(sourceConfig.host), 'Use a loopback MySQL connection.');
   const fixtureEnvironment = { ...environment, NODE_ENV: 'development', DB_NAME: fixtureDatabaseName,
-    FRONTEND_ORIGIN: fixtureOrigin, DASHBOARD_FINANCE_FIXTURE: '1' };
+    FRONTEND_ORIGIN: fixtureFrontendOrigin, DASHBOARD_FINANCE_FIXTURE: '1' };
   const destConfig = readDatabaseConfig(fixtureEnvironment, { useFixtureSetupClock: true });
   const source = knex({ client: 'mysql2', connection: { ...sourceConfig, dateStrings } });
   const server = knex({ client: 'mysql2', connection: { ...sourceConfig, database: undefined } });
@@ -185,7 +184,7 @@ async function main() {
   try {
     const input = await readSource(source);
     const existing = await server('information_schema.SCHEMATA').where('SCHEMA_NAME', fixtureDatabaseName).first('SCHEMA_NAME');
-    Object.assign(environment, { DB_NAME: fixtureDatabaseName, FRONTEND_ORIGIN: fixtureOrigin, DASHBOARD_FINANCE_FIXTURE: '1' });
+    Object.assign(environment, { DB_NAME: fixtureDatabaseName, FRONTEND_ORIGIN: fixtureFrontendOrigin, DASHBOARD_FINANCE_FIXTURE: '1' });
     if (existing) {
       return { status: 'already_prepared', schema: fixtureDatabaseName, ...await verifyFixture(destination, input.inventory) };
     }

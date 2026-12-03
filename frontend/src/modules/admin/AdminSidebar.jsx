@@ -4,6 +4,7 @@ import { Link, NavLink } from 'react-router-dom';
 export function AdminSidebar({ layout, activePage, collapsed = false, onToggleCollapse, onNavigate }) {
     const { home, navigation, workspaceLabel, navigationLabel } = layout;
     const id = useId();
+    const collapseLabel = collapsed ? 'Expand sidebar' : 'Collapse sidebar';
     const [openGroups, setOpenGroups] = useState(layout.defaultOpenGroups ?? ['Subscriptions']);
     const [closedActiveGroup, setClosedActiveGroup] = useState(null);
     function toggleGroup(label, expanded, active) {
@@ -19,10 +20,17 @@ export function AdminSidebar({ layout, activePage, collapsed = false, onToggleCo
         }
     }
     return (<div className="admin-sidebar-inner">
-      <Link className="admin-brand" to={home} aria-label="IT Asset Management home" onClick={onNavigate}>
-        <span className="admin-brand-mark"><ShieldCheck size={23} strokeWidth={1.8} aria-hidden="true"/></span>
-        <span className="admin-brand-label"><strong>IT Asset Management</strong><small>{workspaceLabel}</small></span>
-      </Link>
+      <div className="admin-sidebar-header">
+        <Link className="admin-brand" to={home} aria-label="IT Asset Management home" onClick={onNavigate}>
+          <span className="admin-brand-mark"><ShieldCheck size={23} strokeWidth={1.8} aria-hidden="true"/></span>
+          <span className="admin-brand-label"><strong>IT Asset Management</strong><small>{workspaceLabel}</small></span>
+        </Link>
+        {onToggleCollapse && <button type="button" className="admin-sidebar-toggle"
+            aria-label={collapseLabel} title={collapseLabel} aria-controls={id + '-links'}
+            aria-expanded={!collapsed} onClick={onToggleCollapse}>
+            {collapsed ? <PanelLeftOpen size={17} aria-hidden="true"/> : <PanelLeftClose size={17} aria-hidden="true"/>}
+        </button>}
+      </div>
       <nav className="admin-nav" id={id + '-links'} aria-label={navigationLabel}>
         {navigation.map(({ label, icon: Icon, pages }, index) => {
             const active = pages.some(page => page.key === activePage);
@@ -53,11 +61,5 @@ export function AdminSidebar({ layout, activePage, collapsed = false, onToggleCo
             </div>);
         })}
       </nav>
-      {onToggleCollapse && (<div className="admin-sidebar-footer">
-          <button type="button" className="admin-nav-item admin-collapse" aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'} aria-controls={id + '-links'} aria-expanded={!collapsed} title={collapsed ? 'Expand sidebar' : undefined} onClick={onToggleCollapse}>
-            {collapsed ? <PanelLeftOpen size={19} aria-hidden="true"/> : <PanelLeftClose size={19} aria-hidden="true"/>}
-            <span className="admin-nav-text">Collapse sidebar</span>
-          </button>
-        </div>)}
     </div>);
 }

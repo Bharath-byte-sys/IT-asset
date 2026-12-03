@@ -8,7 +8,7 @@
   },
   "scripts": {
     "dev": "node start-main.js",
-    "dev:demo": "vite --mode license-demo",
+    "dev:dashboard-fixture": "vite --mode dashboard-fixture",
     "build": "vite build",
     "preview": "vite preview",
     "test": "vitest run",

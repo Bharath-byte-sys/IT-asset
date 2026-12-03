@@ -52,9 +52,9 @@ export function ProductCategoriesPage({ workspace }) {
     const canEdit = workspace !== 'manager' && result?.data?.actions?.edit === true;
     const rows = (items ?? []).filter(item => {
         const status = statusLabel(item.status);
-        return (!statusFilter || status === statusFilter) && [
-            item.id, item.categoryName, item.description, item.productCount, status,
-        ].some(value => String(value ?? '').toLowerCase().includes(query));
+        return (!statusFilter || status === statusFilter) && (String(item.id) === query || [
+            item.categoryName, item.description, item.productCount, status,
+        ].some(value => String(value ?? '').toLowerCase().includes(query)));
     });
 
     function reload() {
@@ -106,7 +106,6 @@ export function ProductCategoriesPage({ workspace }) {
                 {rows.map(category => {
                     const statusAction = category.status === 'active' ? 'Deactivate' : 'Activate';
                     return <tr key={category.id}>
-                        <td>{category.id}</td>
                         <td>{category.categoryName}</td>
                         <td>{displayedValue(category.description)}</td>
                         <td>{category.productCount ?? '\u2014'}</td>

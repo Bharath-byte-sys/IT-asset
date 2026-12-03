@@ -61,9 +61,9 @@ it.each(['admin', 'it_manager'])('explains the unpriced draft and excluded demo 
     expect(notes.getByText('6 demo purchases excluded from cost totals')).toBeVisible();
     if (role === 'admin') {
         expect(notes.getByRole('link', { name: 'All Subscriptions' })).toHaveAttribute('href', '/dashboard/admin/subscriptions?status=draft');
-        expect(notes.getByText(/review verified pricing in Opening Purchase and confirm the required approval before activation/)).toBeVisible();
+        expect(notes.getByText(/open Edit to review verified pricing in the Opening purchase section and confirm the required approval before activation/)).toBeVisible();
     } else {
-        expect(notes.getByText(/Coordinate verified pricing with an IT Admin before submitting an Opening Purchase for approval/)).toBeVisible();
+        expect(notes.getByText(/Coordinate verified pricing with an IT Admin before submitting the opening purchase for approval from Edit Subscription/)).toBeVisible();
         expect(notes.queryByRole('link')).not.toBeInTheDocument();
     }
 });

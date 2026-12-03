@@ -3,7 +3,7 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { configureDashboardFixtureEnvironment } = require('../src/scripts/start-dashboard-fixture.js');
-const { assertDashboardFinanceFixtureDatabase, fixtureDatabaseName } = require('../src/config/dashboard-finance-fixture.js');
+const { assertDashboardFinanceFixtureDatabase, fixtureDatabaseName, fixtureFrontendOrigin } = require('../src/config/dashboard-finance-fixture.js');
 const { cookieSettings } = require('../src/modules/auth/auth.http.js');
 
 const local = {
@@ -14,12 +14,14 @@ const local = {
 test('the fixture launcher selects its dedicated schema, localhost ports, and ordinary authentication', () => {
   const configured = configureDashboardFixtureEnvironment({ ...local, AUTH_DEV_EMPLOYEE_CODE_DIRECT_LOGIN: 'true' });
   assert.equal(configured.DB_NAME, fixtureDatabaseName);
-  assert.equal(configured.PORT, '5000');
+  assert.equal(configured.PORT, '5018');
+  assert.equal(configured.FRONTEND_ORIGIN, 'http://localhost:5178');
   assert.equal(configured.DASHBOARD_FINANCE_FIXTURE, '1');
   assert.equal(configured.AUTH_ENABLED, 'true');
   assert.equal(configured.AUTH_DEV_EMPLOYEE_CODE_DIRECT_LOGIN, 'false');
   assert.equal(configured.AUTH_LOCAL_EMPLOYEE_CODE_PASSWORDS, 'false');
   assert.equal(configured.AUTH_LOCAL_EXPIRED_PASSWORD_RECOVERY, 'false');
+  assert.equal(configureDashboardFixtureEnvironment({ ...local, PORT: '5000', FRONTEND_ORIGIN: fixtureFrontendOrigin }).PORT, '5018');
 });
 
 test('the launcher rejects both remote and production configuration and the physical main schema', async () => {

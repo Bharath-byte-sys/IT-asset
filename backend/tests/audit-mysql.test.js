@@ -279,12 +279,55 @@ test('isolated MySQL central audit writes are redacted, filterable and append-on
       { nonDomainOnly: true, userId, ipAddress: '127.0.0.1' });
     await subscriptions.updateDraft(draft.id, { ...fields, subscriptionName: 'Audited draft renamed', revision: unchanged.revision },
       { nonDomainOnly: true, userId, ipAddress: '127.0.0.1' });
+    // A draft's currency and monthly amount are saved as unverified source cost, never as a financial period.
+    const costOptions = { nonDomainOnly: true, userId, ipAddress: '127.0.0.1' };
+    const costed = await subscriptions.createDraft({ ...fields, subscriptionName: 'Source cost draft',
+      sourceCost: { currency: 'USD', monthlyAmount: '12.00' } }, costOptions);
+    const sourceCost = { currency: 'INR', monthlyAmount: '849.50', equivalentCurrency: 'USD', equivalentAmount: '10.50' };
+    await subscriptions.updateDraft(costed.id, { ...fields, subscriptionName: 'Source cost draft', sourceCost,
+      revision: costed.revision }, costOptions);
+    assert.deepEqual((await subscriptions.get(costed.id, { nonDomainOnly: true })).sourceCost, sourceCost);
+    const storedNotes = (await db('subscriptions').where({ id: costed.id }).first('internal_notes')).internal_notes;
+    assert.match(storedNotes, /"currency":"INR".*"monthlyAmount":"849.50"/su);
+    assert.equal(Number((await db('subscription_financial_history as f').join('subscription_terms as t', 't.id', 'f.subscription_term_id')
+      .where('t.subscription_id', costed.id).count({ n: '*' }))[0].n), 0);
     await catalog.updateProduct(product.id, { defaultLicenseTypeId: null, defaultBillingType: 'annual' }, actor);
     assert.equal((await catalog.getProduct(product.id)).defaultLicenseTypeId, null);
     assert.equal((await subscriptions.get(draft.id, { nonDomainOnly: true })).billingCycle, 'monthly');
-    await catalog.updateVendorStatus(vendor.id, { status: 'inactive', reason: 'Agreement ended.' }, actor);
+    const existingDomainCategory = await db('product_categories').where({ category_name: 'Domain Registration' }).first('id');
+    const [domainCategoryId] = existingDomainCategory ? [existingDomainCategory.id]
+      : await db('product_categories').insert({ category_name: 'Domain Registration', status: 'active' });
+    const [domainProductId] = await db('products').insert({
+      product_name: 'Fixture Domain', vendor_id: vendor.id, category_id: domainCategoryId, status: 'active',
+    });
+    const protectedTables = ['products', 'subscriptions', 'subscription_terms', 'subscription_invoices',
+      'subscription_renewals', 'subscription_financial_history'];
+    const snapshot = () => Promise.all(protectedTables.map(table => db(table).select('*').orderBy('id')));
+    const linkedRows = await snapshot();
+
+    const catalogChoices = domainOnly => subscriptions.catalogChoices({ kind: 'vendors', q: 'Audit Vendor' },
+      { domainOnly, nonDomainOnly: !domainOnly });
+    assert.ok((await catalogChoices(false)).items.some(item => item.id === vendor.id));
+    assert.ok((await catalogChoices(true)).items.some(item => item.id === vendor.id));
+    assert.equal((await catalog.updateVendorStatus(vendor.id, { status: 'inactive', reason: ' Agreement ended. ' }, actor)).status, 'inactive');
+    assert.equal((await catalog.listVendors({})).find(item => item.id === vendor.id).status, 'inactive');
+    for (const domainOnly of [false, true]) {
+      assert.ok(!(await catalogChoices(domainOnly)).items.some(item => item.id === vendor.id));
+      await assert.rejects(subscriptions.createDraft({
+        ...fields, subscriptionName: 'Blocked new vendor draft', productId: domainOnly ? domainProductId : product.id,
+      }, { userId, domainOnly, nonDomainOnly: !domainOnly }), { code: 'INVALID_SUBSCRIPTION_VENDOR' });
+    }
     await assert.rejects(() => catalog.createProduct({ productName: 'Inactive fixture vendor', vendorId: vendor.id,
       categoryId }, actor), { code: 'INACTIVE_PRODUCT_VENDOR' });
+    await assert.rejects(() => catalog.updateVendorStatus(vendor.id, { status: 'active', reason: '   ' }, actor),
+      { code: 'INVALID_VENDOR' });
+    assert.equal((await catalog.getVendor(vendor.id)).status, 'inactive');
+    assert.deepEqual(await snapshot(), linkedRows);
+    assert.equal((await catalog.updateVendorStatus(vendor.id, { status: 'active', reason: 'Agreement renewed.' }, actor)).status, 'active');
+    assert.equal((await catalog.listVendors({})).find(item => item.id === vendor.id).status, 'active');
+    assert.ok((await catalogChoices(false)).items.some(item => item.id === vendor.id));
+    assert.ok((await catalogChoices(true)).items.some(item => item.id === vendor.id));
+    assert.deepEqual(await snapshot(), linkedRows);
     const allocations = createCostAllocationRepository(() => db);
     await allocations.addRule(draft.id, { method: 'dedicated', effectiveFrom: '2026-11-01', effectiveTo: null,
       targets: [], supersedeCurrent: false }, userId);
@@ -294,7 +337,8 @@ test('isolated MySQL central audit writes are redacted, filterable and append-on
       .orderBy('id');
     assert.deepEqual(mutationAudits.map(row => row.action), [
       'vendor_created', 'vendor_updated', 'product_created', 'product_updated',
-      'draft_created', 'draft_updated', 'product_updated', 'vendor_status_changed', 'rule_created',
+      'draft_created', 'draft_updated', 'draft_created', 'draft_updated', 'product_updated', 'vendor_status_changed',
+      'vendor_status_changed', 'rule_created',
     ]);
     const catalogValues = (row, key) => typeof row[key] === 'string' ? JSON.parse(row[key]) : row[key];
     const vendorUpdate = mutationAudits.find(row => row.action === 'vendor_updated');
@@ -305,7 +349,15 @@ test('isolated MySQL central audit writes are redacted, filterable and append-on
     const productUpdate = mutationAudits.filter(row => row.action === 'product_updated').at(-1);
     assert.equal(catalogValues(productUpdate, 'previous_values').defaultLicenseTypeId, typeId);
     assert.equal(catalogValues(productUpdate, 'new_values').defaultLicenseTypeId, null);
-    assert.equal(mutationAudits.find(row => row.action === 'vendor_status_changed').remarks, 'Agreement ended.');
+    const transitions = mutationAudits.filter(row => row.action === 'vendor_status_changed');
+    assert.deepEqual(transitions.map(row => [
+      String(row.record_id), Number(row.actor_user_id), catalogValues(row, 'previous_values'),
+      catalogValues(row, 'new_values'), row.remarks,
+    ]), [
+      [String(vendor.id), userId, { status: 'active' }, { status: 'inactive' }, 'Agreement ended.'],
+      [String(vendor.id), userId, { status: 'inactive' }, { status: 'active' }, 'Agreement renewed.'],
+    ]);
+    assert.ok(transitions.every(row => Number.isFinite(Date.parse(row.occurred_at))));
     const draftUpdate = mutationAudits.find(row => row.action === 'draft_updated');
     const draftBefore = typeof draftUpdate.previous_values === 'string'
       ? JSON.parse(draftUpdate.previous_values) : draftUpdate.previous_values;

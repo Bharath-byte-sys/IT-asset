@@ -16,11 +16,13 @@ const demoReasonPrefix = 'DEMO / NOT REAL PROCUREMENT';
 const pricingModels = new Set(['fixed', 'per_seat']);
 const currentTermCondition = "TRIM(t.status) = 'current'";
 
-function subscriptionScope(db) {
+function subscriptionScope(db, { includeDomains = false } = {}) {
   return db('subscriptions as s')
     .innerJoin('products as p', 'p.id', 's.product_id')
     .innerJoin('product_categories as pc', 'pc.id', 'p.category_id')
-    .where('pc.category_name', '<>', 'Domain Registration');
+    .modify(query => {
+      if (!includeDomains) query.where('pc.category_name', '<>', 'Domain Registration');
+    });
 }
 
 function demoCondition(db, { indexBySubscription = false } = {}) {
@@ -161,7 +163,7 @@ function previewView(periods, options) {
 
 async function financialDetails(db, subscriptionId, poolId, preview) {
   const asOf = await readAsOf(db);
-  const subscription = await subscriptionScope(db).where('s.id', subscriptionId)
+  const subscription = await subscriptionScope(db, { includeDomains: poolId == null }).where('s.id', subscriptionId)
     .first('s.pricing_model as pricingModel', db.raw('?? AS isDemo', [demoCondition(db)]));
   if (!subscription) throw new AuthError(404, 'SUBSCRIPTION_NOT_FOUND', 'The subscription could not be found.');
 
@@ -272,6 +274,6 @@ async function readDashboardFinancialSummary(database) {
 }
 
 module.exports = {
-  createFinancialReadService, dateColumn, demoCondition, periodRows, readDashboardFinancialSummary,
+  createFinancialReadService, currentPeriod, dateColumn, demoCondition, periodRows, readDashboardFinancialSummary,
   readDashboardRecurringCosts, subscriptionScope,
 };

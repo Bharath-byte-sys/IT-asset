@@ -16,7 +16,7 @@ function isoDay(day) {
 }
 
 async function readSubscription(db, subscriptionId) {
-  const subscription = await subscriptionScope(db).where('s.id', subscriptionId)
+  const subscription = await subscriptionScope(db, { includeDomains: true }).where('s.id', subscriptionId)
     .leftJoin('cost_centers as cc', join => join.on('cc.id', 's.cost_center_id').andOn('cc.department_id', 's.department_id'))
     .first('s.id', 's.department_id as owningDepartmentId', 'cc.id as costCenterId',
       'cc.cost_center_name as costCenterName', 'cc.cost_center_code as costCenterCode', db.raw('?? AS isDemo', [demoCondition(db)]));

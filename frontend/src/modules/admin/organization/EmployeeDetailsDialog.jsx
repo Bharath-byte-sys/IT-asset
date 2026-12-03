@@ -72,11 +72,11 @@ export function EmployeeDetailsDialog({ id, developmentPreview, employeeCodesHid
                         <div><dt>Employee ID</dt><dd>{employeeCodeLabel(employee.employeeCode, developmentPreview, employeeCodesHidden)}</dd></div>
                         <div><dt>Official Email</dt><dd>{employee.workEmail ?? '—'}</dd></div>
                         <div><dt>Designation</dt><dd>{employee.designation ?? '—'}</dd></div>
-                        <div><dt>Reporting Manager</dt><dd>{employee.reportingManager?.fullName ?? 'Unassigned'}</dd></div>
+                        <div><dt>Reporting Manager</dt><dd>{employee.reportingManager?.fullName ?? '—'}</dd></div>
                         <div><dt>Employment Status</dt><dd>{statusLabel(employee.employmentStatus)}</dd></div>
                         <div><dt>BUH</dt><dd>{buhNameLabel(employee.buh)}</dd></div>
-                        <div><dt>Division</dt><dd>{employee.division?.divisionName ?? 'Unassigned'}</dd></div>
-                        <div><dt>Department</dt><dd>{employee.department?.departmentName ?? 'Unassigned'}</dd></div>
+                        <div><dt>Division</dt><dd>{employee.division?.divisionName ?? '—'}</dd></div>
+                        <div><dt>Department</dt><dd>{employee.department?.departmentName ?? '—'}</dd></div>
                         {employee.exitDate && <div><dt>Exit Date</dt><dd>{employee.exitDate}</dd></div>}
                         {employee.exitRemarks && <div><dt>Exit Remarks</dt><dd>{employee.exitRemarks}</dd></div>}
                     </dl>

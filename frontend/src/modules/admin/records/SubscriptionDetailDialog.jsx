@@ -4,7 +4,7 @@ import { domainsApi, subscriptionApi } from '../../../api/subscription.api.js';
 import { FinancialDetails } from '../../finance/FinancialDetails.jsx';
 import { SubscriptionApprovalHistory } from '../../approvals/ApprovalHistory.jsx';
 import { SubscriptionSourceEntries } from './SubscriptionSourceEntries.jsx';
-import { costCenterLabel, displayedValue, domainValues, statusLabel, subscriptionValues } from './subscriptionPresentation.js';
+import { costCenterLabel, displayedValue, domainValues, formatSubscriptionMoney, statusLabel, subscriptionValues } from './subscriptionPresentation.js';
 import { SubscriptionDocuments } from '../../subscription-contract/SubscriptionDocuments.jsx';
 import { ContractLifecycle } from '../../subscription-contract/ContractLifecycle.jsx';
 import { SubscriptionInvoices } from '../../subscription-contract/SubscriptionInvoices.jsx';
@@ -13,8 +13,13 @@ import { SubscriptionAdjustments } from '../../subscription-contract/Subscriptio
 const tabs = [['overview', 'Overview'], ['lifecycle', 'Lifecycle'], ['documents', 'Documents'],
     ['invoices', 'Invoices'], ['adjustments', 'Adjustments']];
 const domainTabs = [['overview', 'Overview'], ['lifecycle', 'Lifecycle'], ['financial', 'Financial History'],
-    ['documents', 'Documents'], ['approval', 'Approval History']];
+    ['invoices', 'Invoices'], ['documents', 'Documents'], ['approval', 'Approval History']];
 const lifecycleStates = new Set(['draft', 'active', 'suspended', 'expired', 'cancelled', 'archived']);
+
+function formatSourceAttribution(attribution) {
+    return attribution.replace(/\b(INR|USD) (-?\d+(?:\.\d+)?)(?![\d,]|\.\d)/gu,
+        (original, currency, amount) => formatSubscriptionMoney(currency, amount) ?? original);
+}
 
 export function SubscriptionDetailDialog({ record, columns, domain = false, onClose, onLifecycleChanged, handleSessionError, workspace }) {
     const dialog = useRef(null);
@@ -53,8 +58,8 @@ export function SubscriptionDetailDialog({ record, columns, domain = false, onCl
     const values = item ? [...valueFor(item), statusLabel(item.status)] : null;
     const titleRecord = item ?? record;
     const name = domain ? titleRecord.domainName ?? titleRecord.subscriptionName : titleRecord.subscriptionName;
-    const sourceEntries = !domain ? item?.sourceEntries ?? [] : [];
-    const withEntries = !domain && Boolean((item ?? record).sourceEntries?.length);
+    const sourceEntries = item?.sourceEntries ?? [];
+    const withEntries = Boolean((item ?? record).sourceEntries?.length);
     const visibleTabs = (domain ? domainTabs : tabs).filter(([key]) => key !== 'lifecycle' || lifecycleStates.has(item?.status));
     const selectedTab = visibleTabs.some(([key]) => key === tab) ? tab : 'overview';
     const showTabs = Boolean(item);
@@ -119,7 +124,7 @@ export function SubscriptionDetailDialog({ record, columns, domain = false, onCl
                     })}</dd>
                 </div>}
                 {item.sourceCostAttribution && <div>
-                    <dt>Source cost attribution</dt><dd>{item.sourceCostAttribution}</dd>
+                    <dt>Source cost attribution</dt><dd>{formatSourceAttribution(item.sourceCostAttribution)}</dd>
                 </div>}
                 {['domain_tracking', 'website_tracking'].includes(item.sourceRecordType) && <div>
                     <dt>Record type</dt><dd>{item.sourceRecordType === 'domain_tracking'
@@ -152,7 +157,7 @@ export function SubscriptionDetailDialog({ record, columns, domain = false, onCl
                     ['Created date', item.createdAt],
                 ].map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value ?? '—'}</dd></div>)}
               </dl>}
-              {!domain && <FinancialDetails key={financeRevision} subscriptionId={id} handleSessionError={handleSessionError}
+              {!domain && <FinancialDetails key={financeRevision} subscriptionCurrency subscriptionId={id} handleSessionError={handleSessionError}
                   onOpenPeriodDocuments={showPeriodDocuments}/>}
               {!domain && <SubscriptionApprovalHistory subscriptionId={id} workspace={workspace} handleSessionError={handleSessionError}/>}
               {sourceEntries.length > 0 && <SubscriptionSourceEntries entries={sourceEntries} scrollable/>}
@@ -167,7 +172,7 @@ export function SubscriptionDetailDialog({ record, columns, domain = false, onCl
                             setFinanceRevision(value => value + 1);
                             onLifecycleChanged?.();
                         }}/>}
-                    {selectedTab === key && key === 'financial' && <FinancialDetails key={financeRevision}
+                    {selectedTab === key && key === 'financial' && <FinancialDetails key={financeRevision} subscriptionCurrency
                         subscriptionId={id} handleSessionError={handleSessionError} onOpenPeriodDocuments={showPeriodDocuments}/>}
                     {selectedTab === key && key === 'approval' && <SubscriptionApprovalHistory subscriptionId={id}
                         workspace={workspace} handleSessionError={handleSessionError}/>}

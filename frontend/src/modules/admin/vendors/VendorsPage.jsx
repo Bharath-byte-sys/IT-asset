@@ -9,19 +9,22 @@ import { AdminDataTable } from '../records/AdminDataTable.jsx';
 import { FilterControls, SearchBar } from '../records/AdminRecordsPage.jsx';
 import { recordPages } from '../records/recordPages.js';
 import { VendorDialog } from './VendorDialog.jsx';
-import { monthlyCostText, preferredContact, statusLabel, vendorText } from './vendorValues.js';
+import { MonthlyCost } from './MonthlyCost.jsx';
+import { monthlyCostState, preferredContact, statusLabel, vendorCategories, vendorText } from './vendorValues.js';
 import '../records/records.css';
 import './vendors.css';
 
 const { columns, description, filter, heading, subject } = recordPages.vendors;
+const uncategorized = 'Not provided';
+const costColumn = columns.indexOf('Monthly Cost');
 
-function vendorValues(vendor) {
+function vendorRow(vendor) {
     const contact = preferredContact(vendor.contacts);
-    return [
-        vendor.id, vendor.vendorName, vendor.vendorCategory, vendor.website,
-        contact?.contactName, contact?.contactEmail, contact?.contactPhone,
-        vendor.subscriptionCount, monthlyCostText(vendor.monthlyCost),
+    const values = [
+        vendor.vendorName, vendor.vendorCategory, contact?.contactName, contact?.contactEmail,
+        vendor.subscriptionCount, monthlyCostState(vendor).text,
     ];
+    return { vendor, contact, values };
 }
 
 export function VendorsPage({ workspace }) {
@@ -43,10 +46,15 @@ function VendorDirectory({ workspace, selection, setParams }) {
     const [input, setInput] = useState('');
     const [query, setQuery] = useState('');
     const [statusFilter, setStatusFilter] = useState(selection.status ? statusLabel(selection.status) : '');
+    const [categoryFilter, setCategoryFilter] = useState('');
+    const categoryFilterId = useId();
     const [dialog, setDialog] = useState(null);
     const [notice, setNotice] = useState('');
     const { items, loading, error } = state;
     const canEdit = workspace !== 'manager' && state.canEdit;
+    const categoryOptions = [...vendorCategories,
+        ...new Set(items.map(vendor => vendor.vendorCategory?.trim()).filter(value => value && !vendorCategories.includes(value))),
+        uncategorized];
 
     const handleSessionError = useCallback(failure => {
         if (!(failure instanceof ApiError)) return false;
@@ -75,9 +83,11 @@ function VendorDirectory({ workspace, selection, setParams }) {
         return () => controller.abort();
     }, [attempt, handleSessionError, selection]);
 
-    const rows = items.map(vendor => ({ vendor, values: vendorValues(vendor) }))
-        .filter(({ vendor, values }) => (!statusFilter || statusLabel(vendor.status) === statusFilter)
-            && (!query || values.some(value => String(value ?? '').toLowerCase().includes(query))));
+    const rows = items.map(vendorRow)
+        .filter(({ vendor, contact, values }) => (!statusFilter || statusLabel(vendor.status) === statusFilter)
+            && (!categoryFilter || (categoryFilter === uncategorized ? !vendor.vendorCategory?.trim() : vendor.vendorCategory === categoryFilter))
+            && (!query || String(vendor.id) === query || [...values, vendor.website, contact?.contactPhone]
+                .some(value => String(value ?? '').toLowerCase().includes(query))));
 
     function reload() {
         setState(current => ({ ...current, loading: true, error: '' }));
@@ -108,6 +118,7 @@ function VendorDirectory({ workspace, selection, setParams }) {
         setInput('');
         setQuery('');
         setStatusFilter('');
+        setCategoryFilter('');
         if (Object.keys(selection).length) setParams({});
         searchRef.current?.focus();
     }
@@ -133,17 +144,25 @@ function VendorDirectory({ workspace, selection, setParams }) {
             <div className="admin-records-toolbar">
                 <SearchBar subject={subject} input={input} inputRef={searchRef} onInput={setInput}
                     onSubmit={event => { event.preventDefault(); setQuery(input.trim().toLowerCase()); }}/>
-                <FilterControls filter={filter} value={statusFilter} onChange={changeStatus}/>
-                {(input || query || statusFilter || Object.keys(selection).length > 0) &&
+                <FilterControls filter={filter} value={statusFilter} onChange={changeStatus}>
+                    <label htmlFor={categoryFilterId}>Vendor Category</label>
+                    <select id={categoryFilterId} value={categoryFilter} onChange={event => setCategoryFilter(event.target.value)}>
+                        <option value="">All</option>
+                        {categoryOptions.map(option => <option key={option}>{option}</option>)}
+                    </select>
+                </FilterControls>
+                {(input || query || statusFilter || categoryFilter || Object.keys(selection).length > 0) &&
                     <button className="admin-records-clear" type="button" onClick={clear}>Clear search and filters</button>}
             </div>
             {Object.keys(selection).length > 0 && <p className="vendor-saved-message">Portfolio filters from the IT Dashboard are applied.</p>}
             {notice && <p className="vendor-saved-message" role="status">{notice}</p>}
             <AdminDataTable headingId={headingId} columns={columns} className="vendor-table" loading={loading}
-                paginationKey={JSON.stringify([query, statusFilter])}
+                paginationKey={JSON.stringify([query, statusFilter, categoryFilter])}
                 descriptionId={rows.length ? undefined : feedbackId}>
                 {rows.map(({ vendor, values }) => <tr key={vendor.id}>
-                    {values.map((value, index) => <td key={columns[index]}>{vendorText(value)}</td>)}
+                    {values.map((value, index) => <td key={columns[index]}>
+                        {index === costColumn ? <MonthlyCost vendor={vendor}/> : vendorText(value)}
+                    </td>)}
                     <td><span className="admin-records-status-badge" data-status={vendor.status}>{statusLabel(vendor.status)}</span></td>
                     <td><div className="admin-records-actions admin-records-nowrap-actions">
                         <button className="admin-records-button" type="button" aria-label={'View ' + vendor.vendorName}
@@ -173,10 +192,11 @@ function VendorDirectory({ workspace, selection, setParams }) {
                     {loading ? <LoaderCircle className="admin-records-spinner" size={25}/> : <FolderOpen size={25}/>}
                 </span>
                 <p className="admin-records-empty-title">
-                    {loading ? 'Loading vendors…' : query || statusFilter ? 'No records match your search or filters.' : 'No vendors found.'}
+                    {loading ? 'Loading vendors…' : query || statusFilter || categoryFilter ? 'No records match your search or filters.' : 'No vendors found.'}
                 </p>
             </div>}
-            {dialog && <VendorDialog {...dialog} onClose={close} onSaved={saved} handleSessionError={handleSessionError}/>}
+            {dialog && <VendorDialog {...dialog} directoryVendors={Object.keys(selection).length ? undefined : items}
+                onClose={close} onSaved={saved} handleSessionError={handleSessionError}/>}
         </section>
     );
 }

@@ -1,7 +1,8 @@
 import { X } from 'lucide-react';
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { vendorApi } from '../../../api/vendor.api.js';
-import { PagedSelect } from '../../../components/common/PagedSelect.jsx';
+import { SearchableSelect } from '../../../components/common/SearchableSelect.jsx';
+import { subscriptionBillingLabel, subscriptionCycles } from './subscriptionPresentation.js';
 import './product-editor.css';
 
 const sameId = (left, right) => String(left) === String(right);
@@ -20,8 +21,12 @@ function productFields(product) {
     };
 }
 
+const vendorLabel = vendor => vendor.vendorName + (vendor.status === 'inactive' ? ' (Inactive)' : '');
+
 function ProductForm({ product, categories, licenseTypes, saving, onSave, onCancel, handleSessionError }) {
     const [fields, setFields] = useState(() => productFields(product));
+    const billingCyclesHintId = useId();
+    const mixedBillingCycles = product?.billingCycles?.length > 1;
     const [vendor, setVendor] = useState(() => product ? {
         id: product.vendorId, vendorName: product.vendorName, status: product.vendorStatus,
     } : null);
@@ -34,6 +39,8 @@ function ProductForm({ product, categories, licenseTypes, saving, onSave, onCanc
         if (sameId(category.id, product?.categoryId)) return true;
         return !categoryLocked && category.status === 'active' && (!classificationLocked || !category.isProtected);
     });
+    const savedBillingUnlisted = Boolean(product?.defaultBillingType)
+        && !subscriptionCycles.some(([value]) => value === product.defaultBillingType);
     const update = ({ target }) => setFields(current => ({ ...current, [target.name]: target.value }));
 
     function submit(event) {
@@ -63,9 +70,9 @@ function ProductForm({ product, categories, licenseTypes, saving, onSave, onCanc
             <label>Product Name<input name="productName" required maxLength={255}
                 value={fields.productName} onChange={update}/></label>
             <div className="product-form-row">
-                <PagedSelect label="Vendor" placeholder="Select vendor" name="vendorId" load={vendorApi.vendorChoices}
-                    selected={vendor} required disabled={classificationLocked || saving} handleSessionError={handleSessionError}
-                    optionLabel={item => item.vendorName + (item.status === 'inactive' ? ' (Inactive)' : '')}
+                <SearchableSelect label="Vendor" placeholder="Search and select vendor" load={vendorApi.vendorChoices} required
+                    selected={vendor} optionLabel={vendorLabel} disabled={classificationLocked || saving}
+                    handleSessionError={handleSessionError} emptyMessage="No vendors match your search."
                     onChange={item => {
                         setVendor(item);
                         setFields(current => ({ ...current, vendorId: String(item?.id ?? '') }));
@@ -80,13 +87,24 @@ function ProductForm({ product, categories, licenseTypes, saving, onSave, onCanc
             </div>
             {categoryLocked && <p>Domain Registration is required for this product.</p>}
             <div className="product-form-row">
-                <label>Default Billing Type<input name="defaultBillingType" maxLength={30}
-                    value={fields.defaultBillingType} onChange={update}/></label>
+                <label>Default Billing Type<select name="defaultBillingType"
+                    value={fields.defaultBillingType} onChange={update}
+                    aria-describedby={mixedBillingCycles ? billingCyclesHintId : undefined}>
+                    <option value="">Not set</option>
+                    {savedBillingUnlisted && <option value={product.defaultBillingType}>{product.defaultBillingType} (saved value)</option>}
+                    {subscriptionCycles.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                </select></label>
                 <label>Status<select name="status" value={fields.status} onChange={update}>
                     <option value="active">Active</option>
                     <option value="inactive">Inactive</option>
                 </select></label>
             </div>
+            {mixedBillingCycles && <small id={billingCyclesHintId}>
+                Verified subscription cycles are {product.billingCycles.map(subscriptionBillingLabel).join(', ')}.
+            </small>}
+            <details className="product-form-more">
+                <summary>Additional details</summary>
+                <div className="product-form-more-fields">
             <label>Default License Type<select name="defaultLicenseTypeId" value={fields.defaultLicenseTypeId} onChange={update}>
                 <option value="">No default</option>
                 {savedTypeUnavailable && <option value={product.defaultLicenseTypeId}>{product.defaultLicenseTypeName} (Unavailable)</option>}
@@ -95,6 +113,8 @@ function ProductForm({ product, categories, licenseTypes, saving, onSave, onCanc
             <label>Website<input name="productWebsite" inputMode="url" maxLength={255}
                 value={fields.productWebsite} onChange={update}/></label>
             <label>Description<textarea name="description" rows={3} value={fields.description} onChange={update}/></label>
+                </div>
+            </details>
         </fieldset>
         <div className="admin-records-actions">
             <button className="admin-records-button admin-records-primary" type="submit" disabled={saving}>

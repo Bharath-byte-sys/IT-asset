@@ -237,7 +237,7 @@ test('preview Admin can read authorized directories but cannot mutate or obtain 
     async listBuh(options) { return [{ ...unit(options), ...buhFields }, headless]; },
     async getBuh(_id, options) { return { ...unit(options), ...buhFields }; },
     async getDivision(id, options) { return { id, buh: unit(options) }; },
-    async listDepartments(options) { return [{ id: 2, buh: unit(options) }]; },
+    async listDepartments(options) { return [{ id: 2, buh: unit(options), headEmployee: head }]; },
     async listEmployees(filters) {
       return employeeDirectory([{ id: 1, employeeCode: filters.hideEmployeeCode ? null : head.employeeCode, buh: unit(filters) }]);
     },
@@ -260,7 +260,9 @@ test('preview Admin can read authorized directories but cannot mutate or obtain 
   const division = await request('/org/divisions/3', { token: admin });
   assert.deepEqual(await division.json(), { item: { id: 3, buh: safeBuh }, actions: { view: true, edit: false } });
   const departments = await request('/org/departments', { token: admin });
-  assert.deepEqual(await departments.json(), { items: [{ id: 2, buh: safeBuh }], actions: { view: true, edit: false } });
+  assert.deepEqual(await departments.json(), {
+    items: [{ id: 2, buh: safeBuh, headEmployee: safeDetails.headEmployee }], actions: { view: true, edit: false },
+  });
   const employees = await request('/employees?q=SYNTHETIC-CODE', { token: admin });
   assert.deepEqual(await employees.json(), { ...employeeDirectory([{ id: 1, employeeCode: null, buh: safeBuh }]), actions: employeeActions(false) });
   const authorizedDetails = { id: 7, buhCode: head.employeeCode, buhName: displayLabel, ...buhFields };
@@ -671,14 +673,15 @@ for (const employeeCodePasswordsEnabled of [true, false]) {
       async getBuh(_id, options) { return { ...buh(options), headEmployee: head }; },
       async listDivisions(options) { return [{ id: 1, buh: buh(options), headEmployee: head }]; },
       async getDivision(_id, options) { return { id: 1, buh: buh(options), headEmployee: head }; },
-      async listDepartments(options) { return [{ id: 1, buh: buh(options) }]; },
-      async getDepartment(_id, options) { return { id: 1, buh: buh(options) }; },
+      async listDepartments(options) { return [{ id: 1, buh: buh(options), headEmployee: head }]; },
+      async getDepartment(_id, options) { return { id: 1, buh: buh(options), headEmployee: head }; },
       async listEmployees(options) { return employeeDirectory([employee(options)]); },
       async createBuh(_data, options) { return { ...buh(options), headEmployee: head }; },
       async updateBuh(_id, _data, options) { return { ...buh(options), headEmployee: head }; },
       async updateDivision(_id, _buhId, _impact, options) { return { id: 1, buh: buh(options), headEmployee: head }; },
-      async createDepartment(_data, options) { return { id: 1, buh: buh(options) }; },
-      async updateDepartment(_id, _data, options) { return { id: 1, buh: buh(options) }; },
+      async createDepartment(_data, options) { return { id: 1, buh: buh(options), headEmployee: head }; },
+      async updateDepartment(_id, _data, options) { return { id: 1, buh: buh(options), headEmployee: head }; },
+      async updateDepartmentStatus(_id, _data, options) { return { id: 1, buh: buh(options), headEmployee: head }; },
       async updateEmployee(_id, _departmentId, options) { return employee(options); },
     }, { employeeCodePasswordsEnabled });
     const admin = grant('admin', ['employees.view', 'users.manage']);
@@ -695,6 +698,7 @@ for (const employeeCodePasswordsEnabled of [true, false]) {
       ['PUT', '/org/divisions/1', { buhId: 1 }],
       ['POST', '/org/departments', { departmentName: 'Synthetic Department', divisionId: 1 }],
       ['PUT', '/org/departments/1', { departmentName: 'Synthetic Department', divisionId: 1 }],
+      ['PATCH', '/org/departments/1/status', { status: 'inactive', reason: 'Synthetic department closed.' }],
       ['PUT', '/employees/42', { departmentId: 1 }],
     ]) {
       const response = await request(path, { method, token: admin, csrf: true, body });
@@ -711,6 +715,38 @@ for (const employeeCodePasswordsEnabled of [true, false]) {
     }
   });
 }
+
+test('BUH writes reject appointing an employee who already heads another BUH', async () => {
+  const headedBy = new Map([[20, 1]]);
+  const lookups = [];
+  const writes = [];
+  const service = createOrganizationService({
+    transaction: work => work({
+      findEmployee: async () => ({ is_active: true }),
+      findBuh: async id => ({ id, buh_code: 'SYN-' + id, buh_name: null, head_employee_id: id === 1 ? 20 : null, status: 'Active' }),
+      findBuhHeadedBy: async (employeeId, excludeId) => {
+        lookups.push([employeeId, excludeId]);
+        const owner = headedBy.get(employeeId);
+        return owner != null && owner !== excludeId ? { id: owner } : undefined;
+      },
+      insertBuh: async data => { writes.push(['insert', data]); return 9; },
+      updateBuh: async (id, data) => { writes.push(['update', id, data]); return 1; },
+      listBuh: async ({ id }) => [{ id }],
+      addCentralAuditEvent: async () => {},
+    }),
+  });
+  const duplicate = { status: 409, code: 'DUPLICATE_BUH_HEAD', message: 'The selected employee is already the head of another BUH.' };
+
+  await assert.rejects(service.createBuh({ buhCode: 'SYN-NEW', headEmployeeId: 20, status: 'Active' }), duplicate);
+  await assert.rejects(service.updateBuh(2, { buhCode: 'SYN-2', headEmployeeId: 20, status: 'Active' }), duplicate);
+  assert.deepEqual(writes, []);
+
+  // The BUH that already has this head can still be saved, and other heads remain available.
+  await service.updateBuh(1, { buhCode: 'SYN-1', buhName: 'Renamed', headEmployeeId: 20, status: 'Active' });
+  await service.createBuh({ buhCode: 'SYN-NEW', headEmployeeId: 21, status: 'Active' });
+  assert.deepEqual(lookups, [[20, null], [20, 2], [21, null]]);
+  assert.deepEqual(writes.map(([kind]) => kind), ['update', 'insert']);
+});
 
 test('Organization mutations preserve code-protection options when rereading their saved records', async () => {
   const options = { hideEmployeeBuhCodes: true, hideEmployeeCode: true };

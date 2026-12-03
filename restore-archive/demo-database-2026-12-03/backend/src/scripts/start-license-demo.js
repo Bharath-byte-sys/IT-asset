@@ -1,6 +1,8 @@
 'use strict';
 
 const { once } = require('node:events');
+const { homedir } = require('node:os');
+const path = require('node:path');
 const { loadEnvironment } = require('../config/env.js');
 const { getDatabase } = require('../config/database.js');
 const { existingLocalApi, closeStartupDatabase } = require('../config/local-api-startup.js');
@@ -23,6 +25,8 @@ function configureDemoEnvironment() {
     AUTH_LOCAL_EMPLOYEE_CODE_PASSWORDS: 'false',
     AUTH_LOCAL_EXPIRED_PASSWORD_RECOVERY: 'false',
     AUTH_DEV_EMPLOYEE_CODE_DIRECT_LOGIN: 'false',
+    SUBSCRIPTION_DOCUMENT_STORAGE: path.join(environment.LOCALAPPDATA || homedir(),
+      'AssetCentral', 'private', 'demo-subscription-documents'),
   });
 }
 

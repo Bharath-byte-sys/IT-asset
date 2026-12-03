@@ -198,7 +198,7 @@ test('subscription reads expose Finance Terms and calendar renewal dates and kee
   assert.equal(Object.hasOwn(item, 'workbookSource'), false);
 });
 
-test('subscription list and detail provide individual workbook entries without exposing private import metadata', async t => {
+test('subscription listings and subscription or domain details provide workbook entries without private import metadata', async t => {
   const builder = knex({ client: 'mysql2' });
   t.after(() => builder.destroy());
   const grouped = {
@@ -225,7 +225,7 @@ test('subscription list and detail provide individual workbook entries without e
   const { request, grant } = await api(t, createSubscriptionRepository(() => builder));
   const token = grant('admin');
 
-  for (const path of ['/subscriptions', '/subscriptions/9']) {
+  for (const path of ['/subscriptions', '/subscriptions/9', '/subscriptions/domains/9']) {
     await expectError(await request(path), 401, 'UNAUTHENTICATED');
     const response = await request(path, { token });
     assert.equal(response.status, 200);
@@ -875,6 +875,25 @@ test('Domain purchase and editing use existing staff permissions and the configu
   assert.equal((await patch(manager, { ...body, status: 'cancelled' })).status, 400);
   assert.equal((await patch(manager, body)).status, 200);
   assert.deepEqual(edits, [{ id: 5, input: body, domainOnly: true }]);
+});
+
+
+test('authorized staff can prepare imported Drafts without Finance policy, with no direct activation action', async t => {
+  const draft = { id: 4, status: 'draft', importedPurchase: true };
+  const preview = { currency: 'INR', totalAmount: '21107.92', monthlyEquivalent: '879.50' };
+  const payload = { revision: 'a'.repeat(64), billingCycle: 'two_year', pricingModel: 'fixed', currency: 'INR', fixedPrice: '21107.92' };
+  const { request, grant } = await api(t, { get: async () => draft }, { purchase: {
+    async preview(id, body) { assert.equal(id, '4'); assert.deepEqual(body, payload); return preview; },
+  } });
+  const admin = grant('admin', [permission, 'settings.manage', 'licenses.view', 'requests.monitor']);
+  const readOnly = grant('admin');
+  const detail = await request('/subscriptions/4', { token: admin });
+  assert.deepEqual((await detail.json()).actions, { create: true, edit: true, editActive: true, preparePurchase: true });
+  const path = '/subscriptions/4/opening-purchase/preview';
+  const post = (token, csrf) => request(path, { method: 'POST', body: payload, token, csrf });
+  await expectError(await post(admin, false), 403, 'CSRF_REJECTED');
+  await expectError(await post(readOnly, true), 403, 'FORBIDDEN');
+  assert.deepEqual(await (await post(admin, true)).json(), preview);
 });
 
 test('Save & Activate is advertised only to fully authorized Admins and requires CSRF', async t => {

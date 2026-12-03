@@ -72,6 +72,34 @@
   border: 0;
 }
 
+.organization-field input[readonly] {
+  color: var(--ui-muted);
+  background: var(--ui-subtle, var(--ui-canvas));
+}
+
+.organization-field-hint {
+  margin: -6px 0 0;
+  color: var(--ui-muted);
+  font-size: .8125rem;
+  font-weight: 400;
+}
+
+.organization-additional-details {
+  border: 1px solid var(--ui-border);
+  border-radius: var(--ui-radius-sm);
+}
+
+.organization-additional-details summary {
+  padding: 9px 11px;
+  cursor: pointer;
+  font-size: .875rem;
+  font-weight: 650;
+}
+
+.organization-additional-details > .organization-field {
+  padding: 0 11px 11px;
+}
+
 .organization-check {
   display: flex;
   align-items: start;
@@ -93,15 +121,15 @@
 }
 
 .organization-buh-table th:first-child {
-  inline-size: 22%;
-  min-inline-size: 7.5rem;
+  inline-size: 11rem;
+  min-inline-size: 9rem;
 }
 
-.organization-buh-table :is(th, td):nth-child(4) {
+.organization-buh-table :is(th, td):nth-last-child(2) {
   text-align: center;
 }
 
-.organization-buh-table th:nth-child(4) {
+.organization-buh-table th:nth-last-child(2) {
   inline-size: 7.25rem;
   min-inline-size: 7.25rem;
 }

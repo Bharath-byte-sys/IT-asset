@@ -39,45 +39,14 @@ on a separate port with `npm.cmd --prefix .\frontend run dev -- --port 5175`.
 The preview validates sample inputs in the browser and stays on `/login`.
 Use the standard port 5173 for real sign-in.
 
-## License module demo
+## Sample data
 
-The demo uses `it_asset_management_demo` and a copy of saved subscription
-48. Its Active status, seat quantities, financial example, and employee exit
-are isolated fixtures. The main subscription lifecycle remains independent.
-
-From the project root, start the backend in one PowerShell terminal.
-
-```powershell
-node backend/src/scripts/start-license-demo.js
-```
-
-Start the frontend in a second PowerShell terminal from the project root.
-
-```powershell
-cd frontend
-npm.cmd run dev:demo
-```
-
-Open `http://localhost:5177/login` and look for **Demo data**. The numeric
-address `http://127.0.0.1:5177/` redirects there for sign-in. The frontend
-forwards its API calls to port 5017. Demo and main use distinct session and CSRF cookies.
-The demo API checks MySQL at
-`http://localhost:5017/api/v1/health`. The Admin,
-Manager, and Business User credentials are in the private local file
-`%LOCALAPPDATA%\ITAssetManagement\Demo\license-demo-logins.json`.
-
-| Action | Purchased | Reserved | Available |
-| --- | ---: | ---: | ---: |
-| Open the seeded Active pool and review the queued exit | 3 | 2 | 1 |
-| Allocate the remaining seat to another active employee | 3 | 3 | 0 |
-| Reassign that seat to a different eligible employee | 3 | 3 | 0 |
-| Revoke the replacement allocation | 3 | 2 | 1 |
-| Use Revoke All for the seeded exit | 3 | 1 | 2 |
-
-Pool counts above assume the three-seat demo pool before capacity changes.
-Try the separate saved Draft in Add Pool to see the allocation block. The
-one-time `node backend/src/scripts/setup-license-demo.js` command creates a
-demo only when the demo schema and credentials file are absent.
+The fictional sample records (references `SMP-`, employees `SMP0001`–`SMP0036`) live in the main
+`it_asset_management` database alongside real data, for local testing on `http://localhost:5173`.
+Their financial records carry the application's `DEMO / NOT REAL PROCUREMENT` marker, so they are
+excluded from official expenditure and cannot be posted. The four sample sign-in accounts are disabled.
+The separate `it_asset_management_demo` database was removed on 2026-12-03; its launchers are archived in
+`restore-archive/demo-database-2026-12-03/`.
 
 ## Check and build
 

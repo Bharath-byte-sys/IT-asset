@@ -1,20 +1,24 @@
 import { useEffect, useId, useState } from 'react';
 import { getFinancialDetails } from '../../api/financial.api.js';
-import { subscriptionCycles } from '../admin/records/subscriptionPresentation.js';
+import { formatSubscriptionMoney, subscriptionBillingLabel, subscriptionCycles } from '../admin/records/subscriptionPresentation.js';
 import { formatFinanceMoney } from './finance-presentation.js';
 import './financial-details.css';
 
 const cycleNames = Object.fromEntries(subscriptionCycles);
+const sharedDisplay = { money: formatFinanceMoney, missing: 'Unavailable', missingTotal: 'Amount unavailable',
+    billingLabel: cycle => cycleNames[cycle] };
+const subscriptionDisplay = { money: formatSubscriptionMoney, missing: '\u2014', missingTotal: '\u2014',
+    billingLabel: subscriptionBillingLabel };
 const periodCosts = [
     ['contractualRecurringCost', 'Contractual recurring cost'],
-    ['monthlyEquivalentCost', 'Monthly equivalent cost'],
-    ['annualizedRecurringCost', 'Annualized recurring cost'],
+    ['monthlyEquivalentCost', 'Monthly equivalent cost', 'monthly'],
+    ['annualizedRecurringCost', 'Annualized recurring cost', 'yearly'],
 ];
-const perSeatCost = ['monthlyCostPerSeat', 'Monthly cost per purchased seat'];
+const perSeatCost = ['monthlyCostPerSeat', 'Monthly cost per purchased seat', 'monthly'];
 const seatCosts = [
     perSeatCost,
-    ['allocatedLicenseCost', 'Allocated license cost'],
-    ['unusedLicenseCost', 'Unused license cost'],
+    ['allocatedLicenseCost', 'Allocated license cost', 'monthly'],
+    ['unusedLicenseCost', 'Unused license cost', 'monthly'],
 ];
 
 function DetailList({ values }) {
@@ -25,60 +29,60 @@ function DetailList({ values }) {
     </dl>;
 }
 
-function PeriodCosts({ period, allowSeatCosts }) {
+function PeriodCosts({ period, allowSeatCosts, display }) {
     const recurring = period.billingCycle !== 'one_time';
     const perSeat = recurring && period.pricingModel === 'per_seat' && period.quantity > 0;
     const fields = recurring ? [...periodCosts] : [['oneTimeAmount', 'Posted one-time amount']];
     if (perSeat && allowSeatCosts) fields.push(...seatCosts);
     else if (perSeat && period.monthlyCostPerSeat != null) fields.push(perSeatCost);
-    return <DetailList values={fields.map(([field, label]) => [
+    return <DetailList values={fields.map(([field, label, cycle = period.billingCycle]) => [
         label,
-        formatFinanceMoney(period.currency, period[field]),
-        formatFinanceMoney(period.converted?.currency, period.converted?.[field]),
+        display.money(period.currency, period[field], cycle, period.billingMonths) ?? display.missing,
+        display.money(period.converted?.currency, period.converted?.[field], cycle, period.billingMonths),
     ])}/>;
 }
 
-function PostedHistory({ history, currentId, onOpenPeriodDocuments }) {
+function PostedHistory({ history, currentId, onOpenPeriodDocuments, display }) {
     return <section aria-label="Subscription Financial History">
         <h3>Subscription Financial History</h3>
         {!history.length && <p>No posted financial periods.</p>}
         {history.map(period => <details className="financial-details-period" key={period.id}>
             <summary>
                 <span>{period.effectiveFrom}{period.effectiveTo ? ' to ' + period.effectiveTo : ' onward'}</span>
-                <span>{formatFinanceMoney(period.currency, period.totalAmount) ?? 'Amount unavailable'}</span>
+                <span>{display.money(period.currency, period.totalAmount, period.billingCycle, period.billingMonths) ?? display.missingTotal}</span>
                 {period.id === currentId && <span>Current</span>}
             </summary>
             <DetailList values={[
                 ['Plan', period.planName],
-                ['Billing cycle', cycleNames[period.billingCycle]],
+                ['Billing cycle', display.billingLabel(period.billingCycle)],
                 ['Pricing model', { per_seat: 'Per seat', fixed: 'Fixed price' }[period.pricingModel]],
                 ...(period.billingMonths != null ? [['Billing months', period.billingMonths]] : []),
                 ['Service start', period.serviceStart],
                 ...(period.serviceEnd != null ? [['Service end', period.serviceEnd]] : []),
                 ['Purchased quantity', period.quantity],
                 ...(period.pricingModel === 'per_seat'
-                    ? [['Unit price', formatFinanceMoney(period.currency, period.unitPrice)]]
+                    ? [['Unit price', display.money(period.currency, period.unitPrice, period.billingCycle, period.billingMonths) ?? display.missing]]
                     : period.pricingModel === 'fixed'
-                        ? [['Fixed price', formatFinanceMoney(period.currency, period.fixedPrice)]]
-                        : [['Recorded unit price', formatFinanceMoney(period.currency, period.unitPrice)]]),
-                ['Discount', formatFinanceMoney(period.currency, period.discountAmount)],
+                        ? [['Fixed price', display.money(period.currency, period.fixedPrice, period.billingCycle, period.billingMonths) ?? display.missing]]
+                        : [['Recorded unit price', display.money(period.currency, period.unitPrice, period.billingCycle, period.billingMonths) ?? display.missing]]),
+                ['Discount', display.money(period.currency, period.discountAmount) ?? display.missing],
                 ['Tax percentage', period.taxPercentage != null ? period.taxPercentage + '%' : null],
-                ['Tax amount', formatFinanceMoney(period.currency, period.taxAmount)],
+                ['Tax amount', display.money(period.currency, period.taxAmount) ?? display.missing],
                 ...(period.purchaseOrderNumber ? [['Purchase order number', period.purchaseOrderNumber]] : []),
                 ...(period.maximumAllowedUsers != null ? [['Maximum allowed users', period.maximumAllowedUsers]] : []),
-                ['Posted total', formatFinanceMoney(period.currency, period.totalAmount)],
+                ['Posted total', display.money(period.currency, period.totalAmount, period.billingCycle, period.billingMonths) ?? display.missing],
                 ...(period.exchangeRate && period.exchangeCurrency ? [['Recorded exchange rate',
                     '1 ' + period.currency + ' = ' + period.exchangeRate + ' ' + period.exchangeCurrency]] : []),
                 ...(period.reason ? [['Change reason', period.reason]] : []),
             ]}/>
-            <PeriodCosts period={period} allowSeatCosts={false}/>
+            <PeriodCosts period={period} allowSeatCosts={false} display={display}/>
             {onOpenPeriodDocuments && <button type="button" className="admin-records-button"
                 onClick={() => onOpenPeriodDocuments(period.id)}>Price revision documents</button>}
         </details>)}
     </section>;
 }
 
-function RecognitionPreview({ subscriptionId, poolId, handleSessionError }) {
+function RecognitionPreview({ subscriptionId, poolId, handleSessionError, display }) {
     const [month, setMonth] = useState('');
     const [request, setRequest] = useState(null);
     const [result, setResult] = useState(null);
@@ -119,7 +123,7 @@ function RecognitionPreview({ subscriptionId, poolId, handleSessionError }) {
             <p>{current.preview.month} &middot; {current.preview.calendarDays} calendar days</p>
             {current.preview.amounts.length > 0 ? <ul className="financial-details-invoices">
                 {current.preview.amounts.map(({ currency, amount }) =>
-                    <li key={currency}>{formatFinanceMoney(currency, amount) ?? 'Unavailable'}</li>)}
+                    <li key={currency}>{display.money(currency, amount) ?? display.missing}</li>)}
             </ul> : <p>No eligible amount is available for this month.</p>}
             {current.preview.unrecognizedPeriodCount > 0 &&
                 <p>Omitted periods &middot; {current.preview.unrecognizedPeriodCount}</p>}
@@ -127,7 +131,7 @@ function RecognitionPreview({ subscriptionId, poolId, handleSessionError }) {
     </details>;
 }
 
-function LoadedFinancialDetails({ data, subscriptionId, poolId, handleSessionError, showHistory, showRecognitionPreview, onOpenPeriodDocuments }) {
+function LoadedFinancialDetails({ data, subscriptionId, poolId, handleSessionError, showHistory, showRecognitionPreview, onOpenPeriodDocuments, display }) {
     const { current, history, invoiceTotals, renewalForecast, seatUsage } = data;
     return <>
         {data.isDemo && <p className="financial-details-demo">Demo purchase</p>}
@@ -135,10 +139,10 @@ function LoadedFinancialDetails({ data, subscriptionId, poolId, handleSessionErr
         <DetailList values={[
             ['Actual invoice expenditure', invoiceTotals.length
                 ? <ul className="financial-details-invoices">{invoiceTotals.map(invoice =>
-                    <li key={invoice.currency}>{formatFinanceMoney(invoice.currency, invoice.amount)}</li>
+                    <li key={invoice.currency}>{display.money(invoice.currency, invoice.amount) ?? display.missing}</li>
                 )}</ul> : 'No invoices recorded'],
             ['Forecast renewal cost', renewalForecast
-                ? formatFinanceMoney(renewalForecast.currency, renewalForecast.amount) : 'No renewal forecast recorded',
+                ? (display.money(renewalForecast.currency, renewalForecast.amount) ?? display.missing) : 'No renewal forecast recorded',
                 renewalForecast?.renewalDate],
             ...(seatUsage?.pendingSeats > 0 ? [['Pending seats', seatUsage.pendingSeats]] : []),
         ]}/>
@@ -147,25 +151,26 @@ function LoadedFinancialDetails({ data, subscriptionId, poolId, handleSessionErr
             <DetailList values={[
                 ['Currency', current.currency],
                 [current.pricingModel === 'fixed' ? 'Fixed price' : 'Unit price',
-                    formatFinanceMoney(current.currency, current.pricingModel === 'fixed' ? current.fixedPrice : current.unitPrice)],
+                    display.money(current.currency, current.pricingModel === 'fixed' ? current.fixedPrice : current.unitPrice,
+                        current.billingCycle, current.billingMonths) ?? display.missing],
                 ['Purchased quantity', current.quantity],
-                ['Discount', formatFinanceMoney(current.currency, current.discountAmount)],
+                ['Discount', display.money(current.currency, current.discountAmount) ?? display.missing],
                 ['Tax percentage', current.taxPercentage != null ? current.taxPercentage + '%' : null],
-                ['Tax amount', formatFinanceMoney(current.currency, current.taxAmount)],
-                ['Total amount', formatFinanceMoney(current.currency, current.totalAmount)],
+                ['Tax amount', display.money(current.currency, current.taxAmount) ?? display.missing],
+                ['Total amount', display.money(current.currency, current.totalAmount, current.billingCycle, current.billingMonths) ?? display.missing],
             ]}/>
-            <PeriodCosts period={current} allowSeatCosts/>
+            <PeriodCosts period={current} allowSeatCosts display={display}/>
             {current.exchangeRate && current.exchangeCurrency && <p className="financial-details-note">
                 Recorded rate for the current period. 1 {current.currency} = {current.exchangeRate} {current.exchangeCurrency}
             </p>}
         </section> : <p>No current posted financial period.</p>}
-        {showHistory && <PostedHistory history={history} currentId={current?.id} onOpenPeriodDocuments={onOpenPeriodDocuments}/>}
+        {showHistory && <PostedHistory history={history} currentId={current?.id} onOpenPeriodDocuments={onOpenPeriodDocuments} display={display}/>}
         {showRecognitionPreview && history.length > 0 && <RecognitionPreview subscriptionId={subscriptionId}
-            poolId={poolId} handleSessionError={handleSessionError}/>}
+            poolId={poolId} handleSessionError={handleSessionError} display={display}/>}
     </>;
 }
 
-function RequestedFinancialDetails({ subscriptionId, poolId, handleSessionError, showHistory, showRecognitionPreview, onOpenPeriodDocuments }) {
+function RequestedFinancialDetails({ subscriptionId, poolId, handleSessionError, showHistory, showRecognitionPreview, onOpenPeriodDocuments, display }) {
     const [attempt, setAttempt] = useState(0);
     const [result, setResult] = useState(null);
     const current = result?.attempt === attempt ? result : null;
@@ -190,12 +195,12 @@ function RequestedFinancialDetails({ subscriptionId, poolId, handleSessionError,
 
     return <LoadedFinancialDetails data={current.data} subscriptionId={subscriptionId} poolId={poolId}
         handleSessionError={handleSessionError} showHistory={showHistory} showRecognitionPreview={showRecognitionPreview}
-        onOpenPeriodDocuments={onOpenPeriodDocuments}/>;
+        onOpenPeriodDocuments={onOpenPeriodDocuments} display={display}/>;
 }
 
 export function FinancialDetails({
     subscriptionId, poolId, handleSessionError, label = 'Financial details', showHistory = true, showRecognitionPreview = true,
-    onOpenPeriodDocuments,
+    onOpenPeriodDocuments, subscriptionCurrency = false,
 }) {
     const id = useId();
     const [expanded, setExpanded] = useState(false);
@@ -207,7 +212,8 @@ export function FinancialDetails({
         <div id={id} className="financial-details-content" hidden={!expanded}>
             {expanded && <RequestedFinancialDetails key={poolId ?? subscriptionId}
                 subscriptionId={subscriptionId} poolId={poolId} handleSessionError={handleSessionError}
-                showHistory={showHistory} showRecognitionPreview={showRecognitionPreview} onOpenPeriodDocuments={onOpenPeriodDocuments}/>}
+                showHistory={showHistory} showRecognitionPreview={showRecognitionPreview} onOpenPeriodDocuments={onOpenPeriodDocuments}
+                display={subscriptionCurrency ? subscriptionDisplay : sharedDisplay}/>}
         </div>
     </section>;
 }

@@ -8,6 +8,7 @@ const { readDatabaseConfig } = require('../src/config/database.js');
 const { loadEnvironment } = require('../src/config/env.js');
 const { createCostAllocationRepository } = require('../src/modules/cost-allocation/cost-allocation.repository.js');
 const { createCostAllocationService } = require('../src/modules/cost-allocation/cost-allocation.service.js');
+const { packDraftNotes } = require('../src/modules/subscriptions/subscription-draft.validation.js');
 const terms = require('../database/migrations/20261123000006_create_subscription_terms.cjs');
 const periods = require('../database/migrations/20261123000007_create_subscription_financial_history.cjs');
 const rules = require('../database/migrations/20261123000010_create_subscription_cost_allocation_rules.cjs');
@@ -25,12 +26,14 @@ async function seedSchema(db) {
   const sourceColumns = {
     users: ', employee_id INT UNSIGNED, role_id INT UNSIGNED, status VARCHAR(30), ' +
       'password_change_required BOOLEAN DEFAULT FALSE, temporary_password_expires_at TIMESTAMP NULL',
-    buh_master: ', buh_code VARCHAR(60), buh_name VARCHAR(150) NULL, head_employee_id INT UNSIGNED, status VARCHAR(8) DEFAULT \'Active\'',
-    divisions: ', buh_id INT UNSIGNED, division_name VARCHAR(150), status VARCHAR(8) DEFAULT \'active\'',
-    departments: ', division_id INT UNSIGNED, department_name VARCHAR(150), status VARCHAR(20) DEFAULT \'active\'',
+    buh_master: ', buh_code VARCHAR(60), buh_name VARCHAR(150) NULL, head_employee_id INT UNSIGNED, status VARCHAR(8) DEFAULT \'Active\', ' +
+      'archived_at DATETIME(3) NULL',
+    divisions: ', buh_id INT UNSIGNED, division_name VARCHAR(150), status VARCHAR(8) DEFAULT \'active\', archived_at DATETIME(3) NULL',
+    departments: ', division_id INT UNSIGNED, department_name VARCHAR(150), status VARCHAR(20) DEFAULT \'active\', ' +
+      'archived_at DATETIME(3) NULL',
     subscriptions: ', department_id INT UNSIGNED, division_id INT UNSIGNED, buh_id INT UNSIGNED, ' +
       'product_id INT UNSIGNED, vendor_id INT UNSIGNED, ' +
-      'subscription_reference_id VARCHAR(100), subscription_name VARCHAR(255), status VARCHAR(30), pricing_model VARCHAR(30)',
+      'subscription_reference_id VARCHAR(100), subscription_name VARCHAR(255), status VARCHAR(30), pricing_model VARCHAR(30), internal_notes TEXT',
     employees: ', employee_code VARCHAR(80), full_name VARCHAR(200), department_id INT UNSIGNED, is_active BOOLEAN DEFAULT TRUE',
     products: ', category_id INT UNSIGNED, vendor_id INT UNSIGNED, product_name VARCHAR(255)',
     vendors: ', vendor_name VARCHAR(255)',
@@ -973,7 +976,7 @@ test('isolated MySQL preserves legacy allocations and enforces transactional ver
       assert.equal(older.rows[0].changedBy, null);
     });
 
-    await t.test('recorded catalog includes genuine historical records and filters domains and archived demo purchases', async () => {
+    await t.test('recorded catalog includes domains and genuine historical records while excluding archived demo purchases', async () => {
       await db('product_categories').insert({ id: 33, category_name: 'Domain Registration' });
       await db('products').insert({ id: 33, category_id: 33 });
       await db('subscriptions').insert([
@@ -994,13 +997,73 @@ test('isolated MySQL preserves legacy allocations and enforces transactional ver
       const service = createCostAllocationService({ database: () => db });
       const { subscriptions } = await service.catalog();
       assert.equal(subscriptions.find(row => row.id === 31)?.historical, true);
-      assert.ok(subscriptions.every(row => row.id !== 32 && row.id !== 33));
+      assert.ok(subscriptions.every(row => row.id !== 32));
+      assert.equal(subscriptions.find(row => row.id === 33)?.seatlessPurchase, true);
       const month = { month: '2025-04', recognitionMethod: 'calendar_days' };
       const historical = await service.preview('31', month);
       assert.equal(historical.totals[0].recognizedAmount, '125.00');
       assert.equal(historical.issues[0].code, 'ALLOCATION_RULE_UNAVAILABLE');
       await assert.rejects(service.preview('32', month), { code: 'SUBSCRIPTION_NOT_FOUND' });
-      await assert.rejects(service.preview('33', month), { code: 'SUBSCRIPTION_NOT_FOUND' });
+      const domain = await service.preview('33', month);
+      assert.equal(domain.issues[0].code, 'SUBSCRIPTION_TERM_REQUIRED');
+      assert.equal(domain.importedEstimate, undefined);
+      const before = await allocationSnapshot(db);
+      const overview = await service.overview({ month: '2025-04' });
+      assert.ok(overview.items.some(row => row.subscriptionId === 31 && row.estimate === null));
+      assert.ok(overview.items.every(row => row.subscriptionId !== 32));
+      assert.equal(overview.postingStatus, 'approval_required');
+      assert.ok(['estimatedMonthly', 'posted', 'unallocated'].every(key => Array.isArray(overview.totals[key])));
+      assert.ok(overview.items.every(row => ['unposted', 'posted', 'closed'].includes(row.monthStatus)));
+      assert.deepEqual(await allocationSnapshot(db), before);
+      await assert.rejects(service.overview({ month: '2025-4' }), { code: 'INVALID_COST_ALLOCATION' });
+    });
+
+    await t.test('import-backed draft estimates are separate from ledger rows and respect rule eligibility', async () => {
+      const workbookSource = {
+        sourceKey: 'estimated-contract', values: { Renewal: '2 Year', '2year': 21107.92, 'Yearly USD Amount': 125.00 },
+      };
+      const metadata = (recordType, source = workbookSource) =>
+        packDraftNotes({}, null, { recordType, workbookSources: [source] });
+      await db('subscriptions').insert([
+        { id: 34, product_id: 33, status: 'draft', subscription_name: 'Imported domain',
+          internal_notes: metadata('domain_tracking') },
+        { id: 35, product_id: 1, status: 'draft', subscription_name: 'Imported service',
+          internal_notes: metadata('service_review') },
+        { id: 36, product_id: 1, status: 'draft', subscription_name: 'No verified cycle',
+          internal_notes: metadata('service_review', { sourceKey: 'missing-cycle', values: { 'Monthly INR Amount': 50 } }) },
+      ]);
+      await db('subscription_terms').insert([34, 35].map(id => ({ id, subscription_id: id, billing_cycle: 'two_year' })));
+      const service = createCostAllocationService({ database: () => db });
+      const month = { month: '2025-04', recognitionMethod: 'calendar_days' };
+      const before = await allocationSnapshot(db);
+      const { subscriptions } = await service.catalog();
+      assert.equal(subscriptions.find(row => row.id === 34)?.importedPurchase, true);
+      assert.equal(subscriptions.find(row => row.id === 34)?.pricingModel, null);
+      const preview = await service.preview('34', month);
+      assert.deepEqual(preview.importedEstimate, {
+        source: 'imported_workbook', billingCycle: 'two_year', currency: 'INR', amount: '21107.92',
+        monthlyEquivalent: '879.50', sourceCount: 1,
+        alternateAmounts: [{ billingCycle: 'yearly', currency: 'USD', amount: '125.00' }],
+      });
+      assert.deepEqual(preview.lines, []);
+      assert.deepEqual(preview.totals, []);
+      assert.deepEqual((await service.ledger('34', { month: month.month })).items, []);
+      assert.equal((await service.preview('36', month)).importedEstimate, undefined);
+      await assert.rejects(service.post('34', { month: month.month }, '1'), { code: 'ACCOUNTING_POLICY_APPROVAL_REQUIRED' });
+      assert.deepEqual(await allocationSnapshot(db), before);
+
+      const rule = { method: 'equal', effectiveFrom: '2025-04-01', targets: [{ departmentId: 1 }] };
+      await assert.rejects(service.addRule('35', rule, '1'), { code: 'ALLOCATION_PRICING_MODEL_UNCONFIRMED' });
+      await assert.rejects(service.addRule('34', { ...rule, method: 'license_based' }, '1'),
+        { code: 'INCOMPATIBLE_COST_ALLOCATION_METHOD' });
+      await assert.rejects(service.addRule('34', { ...rule, method: 'dedicated', targets: [] }, '1'),
+        { code: 'ALLOCATION_DEPARTMENT_REQUIRED' });
+      const saved = await service.addRule('34', rule, '1');
+      assert.equal(saved.method, 'equal');
+      assert.deepEqual(saved.targets.map(target => target.departmentId), [1]);
+      const after = await service.preview('34', month);
+      assert.deepEqual(after.importedEstimate, preview.importedEstimate);
+      assert.deepEqual(after.lines, []);
     });
   } finally {
     try {
