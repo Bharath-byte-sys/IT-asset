@@ -1,4 +1,5 @@
-import { Eye, Plus } from 'lucide-react';
+import { Eye, Pencil, Plus, SlidersHorizontal } from 'lucide-react';
+import { ActionIconButton } from '../../components/common/ActionIconButton.jsx';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { dashboardDestination, queryChoice } from '../dashboard/dashboard-destination.js';
@@ -43,13 +44,11 @@ function PoolRow({ pool, canRevise, onView, onRevise }) {
         </td>)}
         <td>{pool.eligibility?.message || (eligible(pool) ? 'Eligible for allocation' : 'Eligibility unavailable')}</td>
         <td><div className="admin-records-actions">
-            <button type="button" className="admin-records-button" aria-haspopup="dialog"
-                aria-label={'View license pool ' + pool.id} onClick={event => onView(event, pool)}>
-                <Eye size={16} aria-hidden="true"/> View
-            </button>
-            {canRevise && (pool.canRevise ? <button type="button" className="admin-records-button" aria-haspopup="dialog"
+            <ActionIconButton icon={Eye} label="View" aria-haspopup="dialog"
+                aria-label={'View license pool ' + pool.id} onClick={event => onView(event, pool)}/>
+            {canRevise && (pool.canRevise ? <ActionIconButton icon={SlidersHorizontal} label="Revise capacity" aria-haspopup="dialog"
                 aria-label={'Revise capacity for ' + pool.subscriptionName}
-                onClick={event => onRevise(event, pool)}>Revise capacity</button>
+                onClick={event => onRevise(event, pool)}/>
                 : pool.revisionUnavailableReason || 'Capacity revision unavailable')}
         </div></td>
     </tr>;
@@ -264,9 +263,9 @@ function LicenseSetupSelection({ selection }) {
                     {[item.id, item.code, item.name, typeof item.isExclusive === 'boolean' ? (item.isExclusive ? 'Exclusive'
                         : 'Non-exclusive') : '', item.description, statusLabel(item.status)].map((value, index) =>
                         <td key={typeColumns[index]}>{displayedValue(value)}</td>)}
-                    {canEditTypes && <td>{item.editable && <button type="button" className="admin-records-button"
+                    {canEditTypes && <td>{item.editable && <ActionIconButton icon={Pencil} label="Edit"
                         aria-label={'Edit ' + item.name} aria-haspopup="dialog" disabled={loading}
-                        onClick={event => open(event, 'editType', item)}>Edit</button>}</td>}
+                        onClick={event => open(event, 'editType', item)}/>}</td>}
                 </tr>) : <tr><td colSpan={typeTableColumns.length}>No license types found.</td></tr>}
             </AdminDataTable>
         </section>}

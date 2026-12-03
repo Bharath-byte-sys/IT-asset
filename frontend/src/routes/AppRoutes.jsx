@@ -8,6 +8,8 @@ import { LoginPage } from "../modules/auth/LoginPage.jsx";
 import { ResetPasswordPage } from "../modules/auth/ResetPasswordPage.jsx";
 import { DashboardPage } from "../modules/dashboard/DashboardPage.jsx";
 import { InternalThemeToggle } from "../modules/theme/InternalThemeToggle.jsx";
+import { physicalAssetsPath } from '../modules/physical-assets/physicalAssetNavigation.js';
+
 const AdminWorkspace = lazy(() => import("../modules/admin/AdminWorkspace.jsx")
     .then(({ AdminWorkspace }) => ({ default: AdminWorkspace })));
 const adminHome = '/dashboard/' + dashboardSlugs.admin;
@@ -47,6 +49,9 @@ export function AppRoutes() {
             ? (<DashboardPage key={workspaceKey} role="it_manager" renderDashboard={(actions, dashboard) => (<Suspense fallback={<PageStatus kind="loading" title="Loading manager workspace" description="Opening the dashboard."/>}>
               <ManagerWorkspace account={session.user} capabilities={dashboard.capabilities} {...actions}/>
             </Suspense>)}/>)
+            : home}/>
+      <Route path={businessUserHome + physicalAssetsPath} element={session?.user.role === 'business_user' && !session.passwordChangeRequired
+            ? <DashboardPage key={workspaceKey} role="business_user" physicalAssetDashboard/>
             : home}/>
       <Route path={businessUserHome} element={session?.user.role === 'business_user' && !session.passwordChangeRequired
             ? <DashboardPage key={workspaceKey} role="business_user"/>

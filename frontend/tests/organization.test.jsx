@@ -319,7 +319,7 @@ it('assigns from an unowned row and keeps the selected BUH on rejected or unconf
 
     const assign = await screen.findByRole('button', { name: 'Assign BUH to East Division' });
     const row = within(assign.closest('tr'));
-    expect(assign).toHaveTextContent('Assign BUH');
+    expect(assign.getAttribute('aria-label')).toMatch(/^Assign BUH/);
     expect(row.getAllByRole('cell', { name: '—', exact: true })).toHaveLength(2);
     expect(row.getByRole('link', { name: 'View departments in East Division' })).toBeVisible();
     expect(screen.getByText(/Select a Parent BUH for unassigned Divisions/)).toBeVisible();

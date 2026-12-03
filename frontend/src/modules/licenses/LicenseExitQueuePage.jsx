@@ -1,4 +1,5 @@
-import { BadgeCheck, CalendarClock, KeyRound, Users, X } from 'lucide-react';
+import { Ban, BadgeCheck, CalendarClock, CircleX, Eye, KeyRound, Users, X } from 'lucide-react';
+import { ActionIconButton } from '../../components/common/ActionIconButton.jsx';
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { licenseApi } from '../../api/license.api.js';
 import { DEFAULT_PAGE_SIZE } from '../../components/common/usePagination.js';
@@ -52,10 +53,10 @@ function ExitAssignments({ employee, canRevoke, onClose, onView, onRevoke }) {
                         <div><dt>Allocation Status</dt><dd>{statusLabel(item.status)}</dd></div>
                     </dl>
                     <div className="admin-records-actions">
-                        <button type="button" className="admin-records-button" aria-haspopup="dialog"
-                            aria-label={'View allocation ' + item.id} onClick={() => onView(item)}>View</button>
-                        {canRevoke && <button type="button" className="admin-records-button" aria-haspopup="dialog"
-                            aria-label={'Revoke allocation ' + item.id} onClick={() => onRevoke(item)}>Revoke</button>}
+                        <ActionIconButton icon={Eye} label="View" aria-haspopup="dialog"
+                            aria-label={'View allocation ' + item.id} onClick={() => onView(item)}/>
+                        {canRevoke && <ActionIconButton icon={Ban} label="Revoke" tone="danger" aria-haspopup="dialog"
+                            aria-label={'Revoke allocation ' + item.id} onClick={() => onRevoke(item)}/>}
                     </div>
                 </li>)}
             </ul>
@@ -155,12 +156,12 @@ export function LicenseExitQueuePage() {
                         item.departmentName, item.exitDate, item.outstandingCount].map((value, index) =>
                         <td key={visibleColumns[index]}>{displayedValue(value)}</td>)}
                     <td><div className="admin-records-actions admin-records-nowrap-actions">
-                        <button type="button" className="admin-records-button" aria-haspopup="dialog"
+                        <ActionIconButton icon={Eye} label="View Details" aria-haspopup="dialog"
                             aria-label={'View outstanding licenses for ' + item.employeeName}
-                            onClick={event => setModal({ mode: 'employee', item, trigger: event.currentTarget })}>View Details</button>
-                        {canRevoke && <button type="button" className="admin-records-button" aria-haspopup="dialog"
+                            onClick={event => setModal({ mode: 'employee', item, trigger: event.currentTarget })}/>
+                        {canRevoke && <ActionIconButton icon={CircleX} label="Revoke All" tone="danger" aria-haspopup="dialog"
                             aria-label={'Revoke all licenses for ' + item.employeeName}
-                            onClick={event => setModal({ mode: 'revokeAll', item, trigger: event.currentTarget })}>Revoke All</button>}
+                            onClick={event => setModal({ mode: 'revokeAll', item, trigger: event.currentTarget })}/>}
                     </div></td>
                 </tr>)}
             </AdminDataTable>

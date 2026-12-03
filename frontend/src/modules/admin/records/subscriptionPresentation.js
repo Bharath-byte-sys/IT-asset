@@ -60,10 +60,11 @@ export function formatSubscriptionMoney(currency, amount, billingCycle, billingM
 export const statusLabel = status => status ? status[0].toUpperCase() + status.slice(1).replaceAll('_', ' ') : '';
 export const displayedValue = value => value === 0 ? '0' : value || '\u2014';
 
-export function costCenterLabel({ id, costCenterName, costCenterCode, status }) {
+export function costCenterLabel({ id, costCenterName, costCenterCode, status, archived }) {
     const name = costCenterName || 'Cost Center #' + id;
+    const state = archived ? 'archived' : status?.toLowerCase();
     return (costCenterCode ? costCenterCode + ' \u2014 ' + name : name)
-        + (status?.toLowerCase() === 'inactive' ? ' (Inactive)' : '');
+        + (['archived', 'inactive'].includes(state) ? ' (' + statusLabel(state) + ')' : '');
 }
 
 function subscriptionCost({ cost, sourceCost, billingCycle, sourceEntries = [] }) {

@@ -1,0 +1,169 @@
+import { capitalizationLabels, depreciationLabels, sentenceLabel, storedValue, titleLabel } from './physicalAssetData.js';
+
+const blank = value => value ?? '';
+const idText = value => value == null ? '' : String(value);
+const amount = value => value == null || value === '' ? null : Number(value);
+const nullable = value => value === '' || value == null ? null : value;
+const trimmed = value => typeof value === 'string' ? nullable(value.trim()) : nullable(value);
+const integer = value => value === '' || value == null ? null : Number(value);
+
+export function mapEmployee(row) {
+    return {
+        id: row.employeeCode || idText(row.id), recordId: row.id, name: row.fullName, active: true, exitDate: null,
+        buh: blank(row.buhName), division: blank(row.divisionName), department: blank(row.departmentName),
+        buhId: row.buhId, divisionId: row.divisionId, departmentId: row.departmentId,
+    };
+}
+
+export function mapLookups(lookups) {
+    const masters = lookups.masters;
+    return {
+        employees: lookups.employees.map(mapEmployee).sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id)),
+        organization: lookups.organization.map(row => ({
+            buhId: row.buhId, divisionId: row.divisionId, departmentId: row.departmentId,
+            buh: blank(row.buhName), division: blank(row.divisionName), department: blank(row.departmentName),
+        })).sort((a, b) => a.buh.localeCompare(b.buh) || a.division.localeCompare(b.division) || a.department.localeCompare(b.department)),
+        costCenters: (lookups.costCenters ?? []).map(row => ({ id: row.id, departmentId: row.departmentId, name: row.code + ' — ' + row.name })),
+        vendors: (lookups.vendors ?? []).map(row => ({ id: row.id, name: row.name, code: row.code })),
+        masters: {
+            categories: masters.categories.map(row => ({
+                id: row.id, code: row.code, name: row.name, parentId: idText(row.parentId), parent: blank(row.parentName),
+                assetCodePrefix: blank(row.assetCodePrefix), description: blank(row.description),
+                capitalize: row.capitalizationApplicable, depreciate: row.depreciationApplicable,
+                usefulLife: row.defaultUsefulLifeMonths ?? '', trackAssets: row.trackingRequired,
+                status: sentenceLabel(row.status), assetCount: row.assetCount,
+            })),
+            manufacturers: masters.manufacturers.map(row => ({
+                id: row.id, code: row.code, name: row.name, website: blank(row.website), contactEmail: blank(row.contactEmail),
+                contactPhone: blank(row.contactPhone), support: blank(row.supportInformation), status: sentenceLabel(row.status),
+            })),
+            models: masters.models.map(row => ({
+                id: row.id, code: blank(row.modelNumber), modelNumber: blank(row.modelNumber), name: row.name,
+                manufacturerId: idText(row.manufacturerId), manufacturer: row.manufacturerName,
+                categoryId: idText(row.categoryId), category: row.categoryName, description: blank(row.description),
+                warrantyMonths: row.defaultWarrantyMonths ?? '', status: sentenceLabel(row.status), assetCount: row.assetCount,
+            })),
+            locations: masters.locations.map(row => ({
+                id: row.id, code: row.code, name: row.name, locationType: sentenceLabel(row.locationType),
+                parentId: idText(row.parentId), parent: blank(row.parentName), address: blank(row.address), status: sentenceLabel(row.status),
+            })),
+            accessories: masters.accessories.map(row => ({
+                id: row.id, code: row.code, name: row.name, description: blank(row.description), status: sentenceLabel(row.status),
+            })),
+        },
+        permissions: { masters: Boolean(lookups.actions?.masters), register: Boolean(lookups.actions?.register),
+            assign: Boolean(lookups.actions?.assign) },
+    };
+}
+
+export function mapAsset(row) {
+    const assignment = row.assignment;
+    const cost = amount(row.purchaseCost);
+    return {
+        id: row.assetCode, recordId: row.id, name: row.name,
+        category: row.categoryName, categoryId: idText(row.categoryId),
+        manufacturer: row.manufacturerName, manufacturerId: idText(row.manufacturerId),
+        model: row.modelName, modelId: idText(row.modelId), modelNumber: blank(row.modelNumber),
+        serialNumber: row.serialNumber, serviceTag: blank(row.serviceTag), internalTag: blank(row.internalTag), barcode: blank(row.barcode),
+        description: blank(row.description), macAddress: blank(row.macAddress), ipAddress: blank(row.ipAddress),
+        configuration: blank(row.configuration),
+        vendor: blank(row.vendorName), vendorId: idText(row.vendorId), poNumber: blank(row.purchaseOrderNumber),
+        invoiceNumber: blank(row.invoiceNumber), purchaseDate: blank(row.purchaseDate), currency: row.currency || 'INR',
+        purchaseValue: cost,
+        // No depreciation is posted before the depreciation milestone, so book value equals the capitalized cost.
+        bookValue: amount(row.capitalizedCost) ?? cost,
+        buh: blank(row.buhName), buhId: row.buhId, division: blank(row.divisionName), divisionId: row.divisionId,
+        department: blank(row.departmentName), departmentId: row.departmentId,
+        costCenter: row.costCenterCode ? row.costCenterCode + ' — ' + row.costCenterName : '', costCenterId: idText(row.costCenterId),
+        custodian: blank(row.custodianName), custodianEmployeeId: idText(row.custodianEmployeeId),
+        location: blank(row.locationName), locationId: idText(row.locationId),
+        status: titleLabel(row.status), condition: sentenceLabel(row.condition),
+        capitalization: capitalizationLabels[row.capitalizationStatus] ?? sentenceLabel(row.capitalizationStatus),
+        depreciationMethod: depreciationLabels[row.depreciationMethod] ?? '',
+        usefulLife: row.usefulLifeMonths ?? '', residualValue: amount(row.residualValue),
+        disposalDate: blank(row.disposalDate), notes: blank(row.notes), warrantyEnd: '',
+        // Fictional fixture hardware: labelled everywhere and left out of official value totals.
+        isSample: Boolean(row.isSample), dataClass: row.isSample ? 'Sample / Test' : 'Official',
+        employee: assignment?.employeeName ?? '', employeeId: assignment?.employeeCode ?? '',
+        employeeRecordId: assignment?.employeeId ?? null, assignmentId: assignment?.id ?? null,
+        // TEST assignment of sample hardware: never genuine custody, exit clearance or official reporting.
+        assignmentIsTest: Boolean(assignment?.isTest),
+        employeeBuh: blank(assignment?.buhName), employeeDivision: blank(assignment?.divisionName),
+        employeeDepartment: blank(assignment?.departmentName),
+        assignedDate: assignment?.assignedAt?.slice(0, 10) ?? '', expectedReturnDate: assignment?.expectedReturnDate ?? '',
+        updatedAt: row.updatedAt,
+    };
+}
+
+export function mapRecords(records) {
+    return {
+        assignments: records.assignments.map(row => ({
+            id: row.id, assetId: row.assetCode, assetRecordId: row.assetId, assetName: row.assetName, serialNumber: row.serialNumber,
+            employee: row.employeeName, employeeId: row.employeeCode, buh: blank(row.buhName), division: blank(row.divisionName),
+            department: blank(row.departmentName), date: row.assignedAt?.slice(0, 10) ?? '', expectedReturnDate: blank(row.expectedReturnDate),
+            endedAt: row.endedAt, assignmentType: sentenceLabel(row.assignmentType), condition: sentenceLabel(row.condition),
+            notes: blank(row.remarks), acknowledgement: row.acknowledgedAt ? 'Acknowledged' : 'Pending acknowledgement',
+            accessories: row.items.map(item => item.name), items: row.items, assignedBy: blank(row.assignedByName),
+            status: row.status === 'active' ? 'Assigned' : sentenceLabel(row.status),
+            isTest: Boolean(row.isTest), custody: row.isTest ? 'TEST (not genuine custody)' : 'Official',
+        })),
+        returns: records.returns.map(row => ({
+            id: row.id, assignmentId: row.assignmentId, assetId: row.assetCode, assetRecordId: row.assetId, assetName: row.assetName,
+            serialNumber: row.serialNumber, employee: row.employeeName, employeeId: row.employeeCode, date: row.returnDate,
+            condition: sentenceLabel(row.condition), status: titleLabel(row.outcome), accessories: row.accessoriesReturned,
+            missingAccessories: row.missingAccessories, damage: blank(row.damageDetails), notes: blank(row.inspectionRemarks),
+            receivedBy: blank(row.receivedByName), returnStatus: sentenceLabel(row.returnStatus),
+            isTest: Boolean(row.isTest), custody: row.isTest ? 'TEST (not genuine custody)' : 'Official',
+        })),
+    };
+}
+
+export function masterPayload(group, record) {
+    const status = storedValue(record.status) ?? 'active';
+    if (group === 'categories') {
+        return {
+            code: trimmed(record.code), name: trimmed(record.name), parentId: nullable(record.parentId), description: trimmed(record.description),
+            capitalizationApplicable: Boolean(record.capitalize), depreciationApplicable: Boolean(record.depreciate),
+            defaultUsefulLifeMonths: integer(record.usefulLife), trackingRequired: Boolean(record.trackAssets),
+            assetCodePrefix: trimmed(record.assetCodePrefix), status,
+        };
+    }
+    if (group === 'manufacturers') {
+        return {
+            code: trimmed(record.code), name: trimmed(record.name), website: trimmed(record.website), contactEmail: trimmed(record.contactEmail),
+            contactPhone: trimmed(record.contactPhone), supportInformation: trimmed(record.support), status,
+        };
+    }
+    if (group === 'models') {
+        return {
+            name: trimmed(record.name), modelNumber: trimmed(record.modelNumber), manufacturerId: nullable(record.manufacturerId),
+            categoryId: nullable(record.categoryId), description: trimmed(record.description),
+            defaultWarrantyMonths: integer(record.warrantyMonths), status,
+        };
+    }
+    if (group === 'locations') {
+        return {
+            code: trimmed(record.code), name: trimmed(record.name), locationType: storedValue(record.locationType) ?? 'site',
+            parentId: nullable(record.parentId), address: trimmed(record.address), status,
+        };
+    }
+    return { code: trimmed(record.code), name: trimmed(record.name), description: trimmed(record.description), status };
+}
+
+const assetTextFields = ['name', 'serialNumber', 'serviceTag', 'internalTag', 'barcode', 'description', 'macAddress', 'ipAddress',
+    'configuration', 'purchaseOrderNumber', 'invoiceNumber', 'purchaseDate', 'currency', 'purchaseCost', 'residualValue', 'notes'];
+const assetIdFields = ['categoryId', 'manufacturerId', 'modelId', 'vendorId', 'departmentId', 'costCenterId', 'custodianEmployeeId', 'locationId'];
+
+// Form values (ids as strings, labels for choices) → the JSON accepted by POST/PUT /physical-assets.
+export function assetPayload(values, { creating }) {
+    const payload = Object.fromEntries([
+        ...assetTextFields.map(key => [key, trimmed(values[key])]),
+        ...assetIdFields.map(key => [key, nullable(values[key])]),
+    ]);
+    payload.condition = storedValue(values.condition) ?? 'good';
+    payload.capitalizationStatus = values.capitalization === capitalizationLabels.not_capitalized ? 'not_capitalized' : 'pending';
+    payload.depreciationMethod = Object.keys(depreciationLabels).find(key => depreciationLabels[key] === values.depreciationMethod) ?? null;
+    payload.usefulLifeMonths = integer(values.usefulLifeMonths);
+    if (creating) payload.status = storedValue(values.status) ?? 'available';
+    return payload;
+}

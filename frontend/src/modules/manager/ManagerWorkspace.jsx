@@ -1,3 +1,4 @@
+import { lazy } from 'react';
 import { Route, Routes } from 'react-router-dom';
 import { PageStatus } from '../../components/PageStatus.jsx';
 import { AdminLayout } from '../admin/AdminLayout.jsx';
@@ -13,7 +14,15 @@ import { ReportsRoute } from '../reports/ReportsRoute.jsx';
 import { managerHome, managerLayout } from './manager-navigation.js';
 import { NotificationsRoute } from '../notifications/NotificationsRoute.jsx';
 
-function ManagerPage({ page }) {
+import { PhysicalAssetProvider } from '../physical-assets/PhysicalAssetStore.jsx';
+import { findPhysicalAssetPage } from '../physical-assets/physicalAssetNavigation.js';
+
+const PhysicalAssetWorkspace = lazy(() => import('../physical-assets/PhysicalAssetWorkspace.jsx')
+    .then(module => ({ default: module.PhysicalAssetWorkspace })));
+
+function ManagerPage({ page, capabilities }) {
+    const assetPage = findPhysicalAssetPage(page);
+    if (assetPage) return <PhysicalAssetWorkspace key={page} page={assetPage.name} role="it_manager" capabilities={capabilities}/>;
     if (page === 'reports') return <ReportsRoute/>;
     if (Object.hasOwn(organizationPages, page)) return <OrganizationPage key={page} page={page} home={managerHome}/>;
     if (page === 'cost-centers') return <CostCenterPage/>;
@@ -36,15 +45,15 @@ export function ManagerWorkspace({ account, capabilities, ...actions }) {
     const denied = <PageStatus inline kind="denied" title="Access denied"
         description="Your account does not have permission to open this page."
         action={{ label: 'Back to Dashboard', to: managerHome }}/>;
-    return (<Routes>
+    return (<PhysicalAssetProvider><Routes>
       <Route element={<AdminLayout account={account} layout={layout} {...actions}/>}>
         <Route index element={<StaffDashboardOverview role="it_manager" capabilities={capabilities}/>}/>
         {managerLayout.pages.filter(({ segment }) => segment)
             .map(({ key, segment }) => <Route key={key} path={segment}
-                element={allowed.has(key) ? <ManagerPage page={key}/> : denied}/>)}
+                element={allowed.has(key) ? <ManagerPage page={key} capabilities={capabilities}/> : denied}/>)}
         <Route path="*" element={<PageStatus inline kind="not-found" title="Page not found"
             description="This page is unavailable in the IT Manager workspace."
             action={{ label: 'Back to Dashboard', to: managerHome }}/>}/>
       </Route>
-    </Routes>);
+    </Routes></PhysicalAssetProvider>);
 }

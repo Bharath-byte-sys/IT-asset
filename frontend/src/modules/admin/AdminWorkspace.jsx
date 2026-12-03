@@ -15,11 +15,19 @@ import { ReportsRoute } from '../reports/ReportsRoute.jsx';
 import { NotificationsRoute } from '../notifications/NotificationsRoute.jsx';
 import { AuditLogsRoute } from './audit/AuditLogsRoute.jsx';
 
+import { PhysicalAssetProvider } from '../physical-assets/PhysicalAssetStore.jsx';
+import { findPhysicalAssetPage } from '../physical-assets/physicalAssetNavigation.js';
+
+const PhysicalAssetWorkspace = lazy(() => import('../physical-assets/PhysicalAssetWorkspace.jsx')
+    .then(module => ({ default: module.PhysicalAssetWorkspace })));
+
 const UsersPage = lazy(() => import('./access/UsersPage.jsx').then(module => ({ default: module.UsersPage })));
 const RolesPage = lazy(() => import('./access/RolesPage.jsx').then(module => ({ default: module.RolesPage })));
 const AdminSettingsPage = lazy(() => import('./tools/AdminToolsPages.jsx').then(module => ({ default: module.AdminSettingsPage })));
 
 function AdminPage({ page, capabilities }) {
+    const assetPage = findPhysicalAssetPage(page);
+    if (assetPage) return <PhysicalAssetWorkspace key={page} page={assetPage.name} role="admin" capabilities={capabilities}/>;
     if (Object.hasOwn(organizationPages, page)) return <OrganizationPage key={page} page={page}/>;
     switch (page) {
         case 'overview': return <StaffDashboardOverview role="admin" capabilities={capabilities}/>;
@@ -47,7 +55,7 @@ export function AdminWorkspace({ account, capabilities, ...actions }) {
     const denied = <PageStatus inline kind="denied" title="Access denied"
         description="Your account does not have permission to open this page."
         action={{ label: 'Back to Dashboard Overview', to: adminHome }}/>;
-    return (<Routes>
+    return (<PhysicalAssetProvider><Routes>
       <Route element={<AdminLayout account={account} layout={layout} {...actions}/>}>
         <Route index element={<AdminPage page="overview" capabilities={capabilities}/>}/>
         <Route path="vendors-products/license-types" element={allowed.has('license-pools')
@@ -55,8 +63,8 @@ export function AdminWorkspace({ account, capabilities, ...actions }) {
         <Route path={costAllocationRoute.segment} element={<CostAllocationPage/>}/>
         {adminPages.filter(({ key, segment }) => segment && key !== costAllocationRoute.key)
             .map(({ key, segment }) => <Route key={key} path={segment}
-                element={allowed.has(key) ? <AdminPage page={key}/> : denied}/>)}
+                element={allowed.has(key) ? <AdminPage page={key} capabilities={capabilities}/> : denied}/>)}
         <Route path="*" element={<PageStatus inline kind="not-found" title="Page not found" description="This page is unavailable in the admin workspace." action={{ label: 'Back to Dashboard Overview', to: adminHome }}/>}/>
       </Route>
-    </Routes>);
+    </Routes></PhysicalAssetProvider>);
 }

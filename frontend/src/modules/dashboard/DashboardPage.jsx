@@ -9,6 +9,12 @@ import { DevelopmentPreviewNotice } from "../auth/DevelopmentPreviewNotice.jsx";
 import { InternalThemeToggle } from "../theme/InternalThemeToggle.jsx";
 import '../../styles/dashboard.css';
 
+import { PhysicalAssetProvider } from '../physical-assets/PhysicalAssetStore.jsx';
+import { physicalAssetsPath } from '../physical-assets/physicalAssetNavigation.js';
+
+const PhysicalAssetWorkspace = lazy(() => import('../physical-assets/PhysicalAssetWorkspace.jsx')
+    .then(module => ({ default: module.PhysicalAssetWorkspace })));
+
 const BusinessUserDashboard = lazy(() => import('./BusinessUserDashboard.jsx')
     .then(({ BusinessUserDashboard }) => ({ default: BusinessUserDashboard })));
 const titles = {
@@ -34,7 +40,7 @@ const capabilityLabels = new Map([
     ['licenses.revoke', 'Revoke authorized license allocations'],
     ['reports.view', 'View operational reports'],
 ]);
-export function DashboardPage({ role, renderDashboard }) {
+export function DashboardPage({ role, renderDashboard, physicalAssetDashboard = false }) {
     const { session, logout, clearSession, checkSession } = useAuth();
     const homeMatch = useMatch('/dashboard/' + dashboardSlugs[role]);
     const staffHome = role !== 'business_user' && Boolean(homeMatch);
@@ -96,10 +102,12 @@ export function DashboardPage({ role, renderDashboard }) {
           <div className="dashboard-brand"><ShieldCheck size={22} aria-hidden="true"/> IT Asset Management System</div>
           <div className="dashboard-header-actions">
             {state.status === 'ready' && (<nav aria-label="Main navigation">
-                <NavLink to={'/dashboard/' + dashboardSlugs[role]}>
+                <NavLink to={'/dashboard/' + dashboardSlugs[role]} end>
                   <LayoutDashboard size={17} aria-hidden="true"/>
                   Dashboard
                 </NavLink>
+                {role === 'business_user' && state.dashboard.organizationScopeConfigured === true &&
+                  <NavLink to={'/dashboard/' + dashboardSlugs[role] + physicalAssetsPath}>Physical Assets</NavLink>}
               </nav>)}
             <InternalThemeToggle />
             <button type="button" className="dashboard-secondary" onClick={signOut} disabled={signingOut} aria-busy={signingOut}>
@@ -116,7 +124,13 @@ export function DashboardPage({ role, renderDashboard }) {
                     setState({ status: 'loading' });
                     setAttempt(current => current + 1);
                 } }}/>)}
-        {state.status === 'ready' && (<>
+        {state.status === 'ready' && physicalAssetDashboard && (state.dashboard.organizationScopeConfigured === true
+            ? <Suspense fallback={<PageStatus inline kind="loading" title="Loading Asset Dashboard"/>}>
+                <PhysicalAssetProvider enabled={false}><PhysicalAssetWorkspace page="dashboard" role="business_user"/></PhysicalAssetProvider>
+              </Suspense>
+            : <PageStatus inline kind="denied" title="Asset Dashboard unavailable"
+                description="Your organization access needs to be configured."/>)}
+        {state.status === 'ready' && !physicalAssetDashboard && (<>
             <section className="dashboard-intro" aria-labelledby="dashboard-title">
               <h1 id="dashboard-title">{titles[role]}</h1>
               <div className="dashboard-account">

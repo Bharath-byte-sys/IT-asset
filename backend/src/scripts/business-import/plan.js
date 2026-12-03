@@ -15,6 +15,16 @@ const isDate = value => {
 };
 const cents = value => BigInt(value.split('.')[0]) * 100n + BigInt((value.split('.')[1] ?? '').padEnd(2, '0'));
 
+function isEligibleCostCenter(center) {
+  return center?.status === 'active' && center.archived_at == null;
+}
+
+function isEligibleDepartment(department) {
+  return department?.status === 'active' && department.archived_at == null
+    && department.division_status === 'active' && department.division_archived_at == null
+    && department.buh_status === 'Active' && department.buh_archived_at == null;
+}
+
 function createIssues() {
   const list = [];
   return {
@@ -93,14 +103,16 @@ async function readSnapshot(db) {
     products: await db('products as p').join('product_categories as c', 'c.id', 'p.category_id')
       .select('p.id', 'p.vendor_id', 'p.product_name', 'p.status', 'c.category_name'),
     departments: await db('departments as d').leftJoin('divisions as v', 'v.id', 'd.division_id').leftJoin('buh_master as b', 'b.id', 'v.buh_id')
-      .select('d.id', 'd.department_name', 'd.status', 'v.id as division_id', 'v.division_name', 'b.id as buh_id', 'b.buh_code'),
+      .select('d.id', 'd.department_name', 'd.status', 'd.archived_at', 'v.id as division_id', 'v.division_name',
+        'v.status as division_status', 'v.archived_at as division_archived_at', 'b.id as buh_id', 'b.buh_code',
+        'b.status as buh_status', 'b.archived_at as buh_archived_at'),
     divisions: await db('divisions').select('id', 'division_name', 'buh_id', 'status'),
     buhs: await db('buh_master').select('id', 'buh_code', 'status'),
-    costCenters: await db('cost_centers').select('id', 'cost_center_code', 'department_id', 'status'),
+    costCenters: await db('cost_centers').select('id', 'cost_center_code', 'department_id', 'status', 'archived_at'),
     employees: await db('employees').select('id', 'employee_code', 'is_active', 'department_id', date('exit_date')),
     users: await db('users as u').join('roles as r', 'r.id', 'u.role_id').join('employees as e', 'e.id', 'u.employee_id')
       .select('u.id', 'u.status', 'r.code as role', 'e.work_email', 'e.is_active'),
-    subscriptions: await db('subscriptions').select('id', 'subscription_reference_id', 'status', 'product_id', 'department_id'),
+    subscriptions: await db('subscriptions').select('id', 'subscription_reference_id', 'status', 'product_id', 'department_id', 'cost_center_id'),
     pools: await db('subscription_license_pools').select('id', 'subscription_id', 'license_type_id', 'purchased_quantity', 'status'),
     allocations: await db('license_allocations').whereNull('revoked_at').whereNot('status', 'revoked')
       .select('subscription_id', 'employee_id'),
@@ -147,7 +159,7 @@ function buildPlan(source, snapshot) {
   const divisions = index(snapshot.divisions, d => norm(d.division_name));
   const buhs = index(snapshot.buhs, b => norm(b.buh_code));
   const dbCostCenters = index(snapshot.costCenters, c => norm(c.cost_center_code));
-  const costCenterByDepartment = index(snapshot.costCenters, c => c.department_id);
+  const costCenterByDepartment = index(snapshot.costCenters.filter(c => c.archived_at == null), c => c.department_id);
   const employees = index(snapshot.employees, e => norm(e.employee_code));
   const managers = index(snapshot.users.filter(u => u.role === 'it_manager' && u.status === 'active' && u.is_active), u => norm(u.work_email));
   const dbSubscriptions = index(snapshot.subscriptions.filter(s => s.subscription_reference_id), s => norm(s.subscription_reference_id));
@@ -237,6 +249,9 @@ function buildPlan(source, snapshot) {
     }
     const existing = dbCostCenters.get(norm(r.costCenterCode));
     const taken = department ? costCenterByDepartment.get(department.id) : null;
+    if (!existing && department?.buh_id && department.division_id && !isEligibleDepartment(department)) {
+      issues.error('costCenters', r.rowNumber, 'Department Name', 'Choose an active Department with an active Division and BUH. Archived organization records are unavailable.');
+    }
     if (!existing && taken) issues.error('costCenters', r.rowNumber, 'Department Name', 'This department already has cost center ' + taken.cost_center_code + '.');
     if (existing && department && existing.department_id !== department.id) {
       issues.error('costCenters', r.rowNumber, 'Cost Center Code', 'This code already exists for a different department.');
@@ -251,27 +266,40 @@ function buildPlan(source, snapshot) {
   for (const r of rows.subscriptions) {
     if (!r.key) continue;
     const row = r.rowNumber;
+    const existing = dbSubscriptions.get(norm(r.key));
     if (/^demo-/iu.test(r.key)) issues.error('subscriptions', row, 'Subscription Key', 'Keys starting with DEMO- are reserved.');
     const product = r.vendorName && r.productName ? productOf(r.vendorName, r.productName) : null;
     if (r.vendorName && !vendorKnown(r.vendorName)) issues.error('subscriptions', row, 'Vendor Name', 'Vendor not found on sheet 1 or in AssetCentral.');
     else if (r.vendorName && !vendorActive(r.vendorName)) issues.error('subscriptions', row, 'Vendor Name', 'The vendor must be active.');
     if (r.productName && r.vendorName && !product) issues.error('subscriptions', row, 'Product Name', 'Product not found for this vendor.');
     else if (product && !product.active) issues.error('subscriptions', row, 'Product Name', 'The product must be active.');
-    let scopeId = null;
+    let scope = null;
     if (r.scopeType && ['organization', 'unassigned'].includes(r.scopeType)) {
       if (r.scopeName) issues.error('subscriptions', row, 'Scope Name', 'Leave blank for organization or unassigned scope.');
     } else if (r.scopeType) {
-      const found = !r.scopeName ? null : r.scopeType === 'buh' ? buhs.get(norm(r.scopeName))
+      scope = !r.scopeName ? null : r.scopeType === 'buh' ? buhs.get(norm(r.scopeName))
         : r.scopeType === 'division' ? divisions.get(norm(r.scopeName)) : departments.get(norm(r.scopeName));
-      if (!found) issues.error('subscriptions', row, 'Scope Name', 'Enter an existing ' + (r.scopeType === 'buh' ? 'BUH code' : r.scopeType + ' name') + ' (see the Reference sheet).');
-      scopeId = found?.id ?? null;
+      if (!scope) issues.error('subscriptions', row, 'Scope Name', 'Enter an existing ' + (r.scopeType === 'buh' ? 'BUH code' : r.scopeType + ' name') + ' (see the Reference sheet).');
     }
+    const scopeId = scope?.id ?? null;
+    const departmentScope = r.scopeType === 'department' ? scope : null;
+    if (!existing && departmentScope && !isEligibleDepartment(departmentScope)) {
+      issues.error('subscriptions', row, 'Scope Name', 'Choose an active Department with an active Division and BUH. Archived organization records are unavailable.');
+    }
+    let costCenterLookupCode;
     if (r.costCenterCode) {
       if (r.scopeType !== 'department') issues.error('subscriptions', row, 'Cost Center Code', 'A cost center needs Scope = department.');
-      const center = dbCostCenters.get(norm(r.costCenterCode)) ?? sheetCostCenters.get(norm(r.costCenterCode));
+      const code = norm(r.costCenterCode);
+      const center = dbCostCenters.get(code) ?? sheetCostCenters.get(code);
       const centerDepartment = center?.department_id ?? center?.departmentId;
+      const preservesAssignment = existing?.cost_center_id != null && center?.id === existing.cost_center_id
+        && scopeId === existing.department_id;
       if (!center) issues.error('subscriptions', row, 'Cost Center Code', 'Cost center not found on sheet 5 or in AssetCentral.');
-      else if (scopeId && centerDepartment !== scopeId) issues.error('subscriptions', row, 'Cost Center Code', 'The cost center belongs to a different department.');
+      else if (departmentScope && centerDepartment !== scopeId) issues.error('subscriptions', row, 'Cost Center Code', 'The cost center belongs to a different department.');
+      else if (!preservesAssignment && !isEligibleCostCenter(center)) {
+        issues.error('subscriptions', row, 'Cost Center Code', 'Choose an active, unarchived Cost Center.');
+      }
+      costCenterLookupCode = center?.cost_center_code?.trim() ?? code;
     }
     if (r.ownerEmployeeCode) {
       const employee = employees.get(norm(r.ownerEmployeeCode));
@@ -292,9 +320,8 @@ function buildPlan(source, snapshot) {
     if (r.endDate && r.endDate < today) {
       issues.warn('subscriptions', row, 'End Date', 'Contract ended before today: it will be saved as a Draft for the record but cannot be activated.');
     }
-    const existing = dbSubscriptions.get(norm(r.key));
     sheetSubscriptions.set(norm(r.key), { ...r, scopeId, category: product?.category ?? null, existing });
-    plan.subscriptions.push({ row, action: existing ? 'skip' : 'create', existingId: existing?.id ?? null, data: r, scopeId });
+    plan.subscriptions.push({ row, action: existing ? 'skip' : 'create', existingId: existing?.id ?? null, data: r, scopeId, costCenterLookupCode });
   }
   const subscriptionFor = (sheetKey, r, field = 'Subscription Key') => {
     const sub = sheetSubscriptions.get(norm(r.key));
@@ -363,6 +390,13 @@ function buildPlan(source, snapshot) {
     }
     const existingSub = existing ?? sub?.existing;
     const alreadyActive = existingSub && existingSub.status !== 'draft';
+    if (activatable && existingSub?.status === 'draft' && existingSub.cost_center_id != null) {
+      const center = snapshot.costCenters.find(item => item.id === existingSub.cost_center_id);
+      const department = snapshot.departments.find(item => item.id === existingSub.department_id);
+      if (!isEligibleCostCenter(center) || center.department_id !== department?.id || !isEligibleDepartment(department)) {
+        issues.error('purchases', row, 'Subscription Key', 'The saved Cost Center and its organization must be active and unarchived before posting an opening purchase.');
+      }
+    }
     purchases.set(norm(r.key), { ...r, isDomain, activatable });
     plan.purchases.push({ row, action: alreadyActive ? 'skip' : activatable ? 'activate' : 'hold', data: r });
   }

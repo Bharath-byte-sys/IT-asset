@@ -1,6 +1,7 @@
-import { Eye, FolderOpen, LoaderCircle, Pencil, Plus } from 'lucide-react';
+import { Building2, Eye, FolderOpen, LoaderCircle, Pencil, Plus, Power, PowerOff, UserPlus, Users } from 'lucide-react';
+import { ActionIconButton } from '../../../components/common/ActionIconButton.jsx';
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
-import { Link, useLocation, useSearchParams } from 'react-router-dom';
+import { useLocation, useSearchParams } from 'react-router-dom';
 import { ApiError } from '../../../api/client.js';
 import { organizationApi } from '../../../api/organization.api.js';
 import { useAuth } from '../../auth/AuthContext.jsx';
@@ -87,24 +88,19 @@ function selectRows(page, data, filters, employeeCodesHidden) {
 function OrganizationRow({ page, item, edit, view, updateStatus, home, disabled, developmentPreview, employeeCodesHidden }) {
     const name = page === 'buh' ? (item.name ?? item.buhCode ?? 'BUH ' + item.id)
         : item.divisionName ?? item.departmentName;
-    const viewButton = view && <button className="admin-records-button" type="button" aria-haspopup="dialog"
-        aria-label={'View ' + name} onClick={event => view(item.id, event.currentTarget)} disabled={disabled}>
-        {page === 'buh' && <Eye size={16} aria-hidden="true"/>}View
-    </button>;
+    const viewButton = view && <ActionIconButton icon={Eye} label="View" aria-haspopup="dialog"
+        aria-label={'View ' + name} onClick={event => view(item.id, event.currentTarget)} disabled={disabled}/>;
     const needsOwner = page === 'divisions' && item.buh === null;
-    const editButton = edit && <button className="admin-records-button" type="button" aria-haspopup="dialog"
-        aria-label={'Edit ' + name} onClick={event => edit(item, event.currentTarget)} disabled={disabled}>
-        {page === 'buh' && <Pencil size={16} aria-hidden="true"/>}Edit
-    </button>;
-    const assignButton = edit && needsOwner && <button className="admin-records-button" type="button" aria-haspopup="dialog"
-        aria-label={'Assign BUH to ' + name} onClick={event => edit(item, event.currentTarget, 'assignOwner')} disabled={disabled}>
-        Assign BUH
-    </button>;
+    const editButton = edit && <ActionIconButton icon={Pencil} label="Edit" aria-haspopup="dialog"
+        aria-label={'Edit ' + name} onClick={event => edit(item, event.currentTarget)} disabled={disabled}/>;
+    const assignButton = edit && needsOwner && <ActionIconButton icon={UserPlus} label="Assign BUH" aria-haspopup="dialog"
+        aria-label={'Assign BUH to ' + name} onClick={event => edit(item, event.currentTarget, 'assignOwner')} disabled={disabled}/>;
     const statusAction = item.status === 'inactive' ? 'Activate' : 'Deactivate';
     const statusBadge = <span className="organization-status-badge">{statusLabel(item.status) ?? 'Unknown'}</span>;
-    const statusButton = updateStatus && ['active', 'inactive'].includes(item.status) && <button type="button"
-        className="admin-records-button" aria-haspopup="dialog" aria-label={statusAction + ' ' + name} disabled={disabled}
-        onClick={event => updateStatus(item, event.currentTarget, 'status')}>{statusAction}</button>;
+    const statusButton = updateStatus && ['active', 'inactive'].includes(item.status) && <ActionIconButton
+        icon={statusAction === 'Activate' ? Power : PowerOff} label={statusAction} tone={statusAction === 'Deactivate' ? 'danger' : 'default'}
+        aria-haspopup="dialog" aria-label={statusAction + ' ' + name} disabled={disabled}
+        onClick={event => updateStatus(item, event.currentTarget, 'status')}/>;
     if (page === 'buh') {
         return <tr>
             <td>{employeeCodesHidden
@@ -128,8 +124,8 @@ function OrganizationRow({ page, item, edit, view, updateStatus, home, disabled,
             <td>{headEmployeeLabel(item.headEmployee)}</td>
             <td>{statusBadge}</td>
             <td><div className="organization-cell-actions">
-                <Link className="organization-link" to={home + '/organization/departments?divisionId=' + item.id}
-                    aria-label={'View departments in ' + item.divisionName}>Departments</Link>
+                <ActionIconButton icon={Building2} label="Departments" to={home + '/organization/departments?divisionId=' + item.id}
+                    aria-label={'View departments in ' + item.divisionName}/>
                 {editButton}
                 {assignButton}
                 {statusButton}
@@ -144,8 +140,8 @@ function OrganizationRow({ page, item, edit, view, updateStatus, home, disabled,
             <td>{headEmployeeLabel(item.headEmployee)}</td>
             <td>{statusBadge}</td>
             <td><div className="organization-cell-actions">
-                <Link className="organization-link" to={home + '/organization/employees?departmentId=' + item.id}
-                    aria-label={'View employees in ' + item.departmentName}>Employees</Link>
+                <ActionIconButton icon={Users} label="Employees" to={home + '/organization/employees?departmentId=' + item.id}
+                    aria-label={'View employees in ' + item.departmentName}/>
                 {editButton}
                 {statusButton}
             </div></td>

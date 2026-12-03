@@ -1,4 +1,5 @@
-import { BadgeCheck, CircleOff, FolderOpen, Layers3, LoaderCircle, Plus } from 'lucide-react';
+import { BadgeCheck, CircleOff, FolderOpen, Layers3, LoaderCircle, Plus, Power, PowerOff } from 'lucide-react';
+import { ActionIconButton } from '../../../components/common/ActionIconButton.jsx';
 import { useEffect, useId, useRef, useState } from 'react';
 import { productCategoryApi } from '../../../api/product-category.api.js';
 import { DashboardStatCard } from '../overview/AdminOverview.jsx';
@@ -114,9 +115,10 @@ export function ProductCategoriesPage({ workspace }) {
                             <RecordActions name={category.categoryName} showEdit={canEdit} canEdit={canEdit}
                                 onView={event => openDialog('view', event.currentTarget, category)}
                                 onEdit={event => openDialog('edit', event.currentTarget, category)}/>
-                            {canEdit && !category.isProtected && <button className="admin-records-button" type="button"
+                            {canEdit && !category.isProtected && <ActionIconButton icon={statusAction === 'Activate' ? Power : PowerOff}
+                                label={statusAction} tone={statusAction === 'Deactivate' ? 'danger' : 'default'}
                                 aria-haspopup="dialog" aria-label={statusAction + ' ' + category.categoryName}
-                                onClick={event => openDialog('status', event.currentTarget, category)}>{statusAction}</button>}
+                                onClick={event => openDialog('status', event.currentTarget, category)}/>}
                         </div></td>
                     </tr>;
                 })}

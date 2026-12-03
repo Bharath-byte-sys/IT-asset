@@ -1,4 +1,5 @@
-import { Eye, Plus, Search, Users } from 'lucide-react';
+import { Eye, KeyRound, Pencil, Plus, Power, PowerOff, Search, ShieldCheck, Users } from 'lucide-react';
+import { ActionIconButton } from '../../../components/common/ActionIconButton.jsx';
 import { useEffect, useId, useState } from 'react';
 import { userAccessApi } from '../../../api/user-access.api.js';
 import { PageStatus } from '../../../components/PageStatus.jsx';
@@ -19,16 +20,16 @@ const pageSize = 15;
 
 function UserActions({ user, canManage, currentUserId, onOpen }) {
     return <div className="user-access-actions">
-        <button className="admin-records-button" type="button" aria-label={'View ' + user.name}
-            onClick={() => onOpen('view', user)}><Eye size={16} aria-hidden="true"/> View</button>
+        <ActionIconButton icon={Eye} label="View" aria-label={'View ' + user.name} onClick={() => onOpen('view', user)}/>
         {canManage && <>
-            <button className="admin-records-button" type="button" onClick={() => onOpen('edit', user)}>Edit</button>
-            {user.role === 'business_user' && <button className="admin-records-button" type="button"
-                onClick={() => onOpen('scopes', user)}>Manage scopes</button>}
+            <ActionIconButton icon={Pencil} label="Edit" onClick={() => onOpen('edit', user)}/>
+            {user.role === 'business_user' && <ActionIconButton icon={ShieldCheck} label="Manage scopes"
+                onClick={() => onOpen('scopes', user)}/>}
             {(user.status !== 'active' || String(user.id) !== String(currentUserId)) &&
-                <button className="admin-records-button" type="button" onClick={() => onOpen('status', user)}>
-                    {user.status === 'active' ? 'Deactivate' : 'Activate'}</button>}
-            <button className="admin-records-button" type="button" onClick={() => onOpen('reset', user)}>Password reset</button>
+                <ActionIconButton icon={user.status === 'active' ? PowerOff : Power}
+                    label={user.status === 'active' ? 'Deactivate' : 'Activate'}
+                    tone={user.status === 'active' ? 'danger' : 'default'} onClick={() => onOpen('status', user)}/>}
+            <ActionIconButton icon={KeyRound} label="Password reset" onClick={() => onOpen('reset', user)}/>
         </>}
     </div>;
 }

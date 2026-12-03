@@ -677,7 +677,7 @@ test('a scoped Add Domain saves its normal subscription and term when the produc
   assert.deepEqual([item.domainId, item.domainName, item.status], [23, draft.subscriptionName, 'draft']);
 });
 
-test('new Department and Cost Center assignments require active targets while preserving unchanged historic assignments', async t => {
+test('new Department and Cost Center assignments require an eligible hierarchy while preserving unchanged historic assignments', async t => {
   const db = knex({ client: 'mysql2' });
   t.after(() => db.destroy());
   const database = withTestTransaction(db);
@@ -685,27 +685,44 @@ test('new Department and Cost Center assignments require active targets while pr
     { id: 3, department_id: 7, status: 'active' },
     { id: 4, department_id: 8, status: 'active' },
     { id: 5, department_id: 7, status: 'inactive' },
+    { id: 9, department_id: 7, status: 'active', archived_at: '2026-12-02' },
   ];
   let savedCenter;
   let linkedCenter = null;
   let departmentStatus = 'inactive';
+  let departmentArchived = false;
+  let buhArchived = false;
   let reads = 0;
   const row = () => ({
     id: 23, ...validDraft, departmentId: validDraft.scopeId, status: 'draft', costCenterId: linkedCenter,
     costCenterStatus: centers.find(center => center.id === linkedCenter)?.status,
+    costCenterArchived: centers.find(center => center.id === linkedCenter)?.archived_at != null,
   });
   db.client.runner = query => ({ async run() {
     const { sql, bindings, method } = query.toSQL();
     const ref = column => db.ref(column).toSQL().sql;
     if (sql.includes('from ' + ref('vendors'))) return [{ id: 2, status: 'active' }];
     if (sql.includes('from ' + ref('products'))) return { id: 3, status: 'active' };
-    if (sql.includes('from ' + ref('departments'))) return { id: bindings[0], status: bindings[0] === 7 ? departmentStatus : 'active' };
+    if (sql.includes('from ' + ref('departments'))) {
+      const [departmentId] = bindings;
+      if (sql.includes(ref('eligible_division'))) {
+        for (const table of ['departments', 'eligible_division', 'eligible_buh']) {
+          assert.ok(sql.includes(ref(table + '.archived_at') + ' is null'));
+        }
+        if (departmentId === 7 && (departmentStatus !== 'active' || departmentArchived || buhArchived)) return;
+      }
+      return { id: departmentId };
+    }
     if (sql.includes('from ' + ref('cost_centers'))) {
       reads++;
       assert.match(sql, /(?:for share|lock in share mode)$/u);
+      for (const table of ['cost_centers', 'eligible_department', 'eligible_division', 'eligible_buh']) {
+        assert.ok(sql.includes(ref(table + '.archived_at') + ' is null'));
+      }
       const [centerId, departmentId, status] = bindings;
       assert.equal(status, 'active');
-      return centers.find(center => center.id === centerId && center.department_id === departmentId && center.status === status);
+      return centers.find(center => center.id === centerId && center.department_id === departmentId
+        && center.status === status && center.archived_at == null);
     }
     if (method === 'insert' && sql.startsWith('insert into ' + ref('subscriptions'))) {
       assert.ok(sql.includes(ref('cost_center_id')));
@@ -731,7 +748,11 @@ test('new Department and Cost Center assignments require active targets while pr
   assert.equal(savedCenter, undefined);
   assert.equal(reads, 0);
   departmentStatus = 'active';
-  for (const costCenterId of [4, 5, 6]) {
+  buhArchived = true;
+  await assert.rejects(service.createDraft({ ...validDraft, costCenterId: 3 }, { nonDomainOnly: true }),
+    { code: 'INVALID_SUBSCRIPTION_SCOPE' });
+  buhArchived = false;
+  for (const costCenterId of [4, 5, 6, 9]) {
     await assert.rejects(service.createDraft({ ...validDraft, costCenterId }, { nonDomainOnly: true }),
       { code: 'INVALID_SUBSCRIPTION_COST_CENTER' });
     assert.equal(savedCenter, undefined);
@@ -740,13 +761,15 @@ test('new Department and Cost Center assignments require active targets while pr
   assert.equal(item.costCenterId, 3);
   assert.equal(item.costCenterStatus, 'active');
   centers[0].status = 'inactive';
-  departmentStatus = 'inactive';
+  centers[0].archived_at = '2026-12-02';
+  departmentArchived = true;
   const preserved = await service.updateDraft('23', { ...validDraft, revision: item.revision }, { nonDomainOnly: true });
   assert.equal(preserved.costCenterId, 3);
   assert.equal(preserved.costCenterStatus, 'inactive');
+  assert.equal(preserved.costCenterArchived, true);
   await assert.rejects(service.updateDraft('23', { ...validDraft, scopeId: 8 }, { nonDomainOnly: true }),
     { code: 'INVALID_SUBSCRIPTION_COST_CENTER' });
-  assert.equal(reads, 5);
+  assert.equal(reads, 6);
 });
 
 test('the subscription register and archived history always exclude domain products from the same vendor', async t => {
@@ -767,7 +790,7 @@ test('the subscription register and archived history always exclude domain produ
   db.client.runner = query => ({ async run() {
     const { sql, bindings } = query.toSQL();
     if (sql.includes('from ' + db.ref('cost_centers').toSQL().sql)) {
-      assert.deepEqual(bindings, ['active']);
+      assert.deepEqual(bindings, ['active', 'active', 'active', 'Active']);
       return [{ id: 10, departmentId: 7, costCenterCode: 'FIX-01', costCenterName: 'Fixture Procurement', status: 'active' }];
     }
     if (['buh_master', 'divisions', 'departments'].some(table => sql.includes('from ' + db.ref(table).toSQL().sql))) return [];

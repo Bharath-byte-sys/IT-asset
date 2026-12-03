@@ -203,7 +203,7 @@ function createOrganizationRepository(database = getDatabase) {
     }
 
     function findCostCenter(id) {
-      return db('cost_centers').where({ id }).first('id', 'department_id', 'status').forUpdate();
+      return db('cost_centers').where({ id }).first('id', 'department_id', 'status', 'archived_at').forUpdate();
     }
 
     function isCostCenterLinked(id) {
@@ -360,7 +360,7 @@ function createOrganizationRepository(database = getDatabase) {
     }
 
     function findBuh(id) {
-      return locked(db('buh_master').where({ id }).first('id', 'buh_code', 'buh_name', 'head_employee_id', 'status'));
+      return locked(db('buh_master').where({ id }).first('id', 'buh_code', 'buh_name', 'head_employee_id', 'status', 'archived_at'));
     }
 
     // Another BUH (any status) already headed by this employee, excluding the BUH being edited.
@@ -376,7 +376,7 @@ function createOrganizationRepository(database = getDatabase) {
     }
 
     function findDivision(id) {
-      return locked(db('divisions').where({ id }).first('id', 'division_name', 'buh_id', 'status'));
+      return locked(db('divisions').where({ id }).first('id', 'division_name', 'buh_id', 'status', 'archived_at'));
     }
 
     async function divisionHasActiveDepartments(id) {
@@ -388,7 +388,7 @@ function createOrganizationRepository(database = getDatabase) {
     }
 
     function findDepartment(id) {
-      return locked(db('departments').where({ id }).first('id', 'department_name', 'division_id', 'status'));
+      return locked(db('departments').where({ id }).first('id', 'department_name', 'division_id', 'status', 'archived_at'));
     }
 
     function findEmployee(id) {

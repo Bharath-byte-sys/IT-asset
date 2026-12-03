@@ -6,6 +6,7 @@ const { readDraftNotes, readSubscriptionId } = require('../subscriptions/subscri
 const { requiresImportedPurchaseApproval } = require('../subscriptions/subscription-opening-source.js');
 const { prepareOpeningPurchase, postOpeningPurchase, readPurchase } = require('../subscriptions/subscription-purchase.service.js');
 const { preferBuhNameSql } = require('../organization/buh-name.js');
+const { eligibleCostCenter } = require('../organization/organization-eligibility.js');
 
 function workflowConflict(message) {
   return new AuthError(409, 'SUBSCRIPTION_APPROVAL_CONFLICT', message);
@@ -34,8 +35,9 @@ async function approvalOrganization(trx, subscription) {
       "WHEN LOCATE(b.buh_code, head.full_name) = 0 THEN head.full_name ELSE CONCAT('BUH ', b.id) END") + ' AS buhName'))
     .forShare();
   if (buhId != null && !buh) throw invalid();
-  if (costCenterId != null && (!department || !await trx('cost_centers')
-    .where({ id: costCenterId, department_id: departmentId, status: 'active' }).first('id').forShare())) throw invalid();
+  if (costCenterId != null && (!department || !await trx('cost_centers as c')
+    .where({ 'c.id': costCenterId, 'c.department_id': departmentId })
+    .modify(eligibleCostCenter, 'c').first('c.id').forShare())) throw invalid();
 
   const { organizationWide } = readDraftNotes(subscription.internalNotes).metadata;
   return {

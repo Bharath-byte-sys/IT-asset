@@ -8,10 +8,13 @@ import { AuthProvider } from '../src/modules/auth/AuthContext.jsx';
 
 const eastBuh = { id: 1, buhName: 'East unit', status: 'Active' };
 const westBuh = { id: 2, buhName: 'West unit', status: 'Active' };
-const eastDivision = { id: 3, divisionName: 'East division', buh: eastBuh };
-const westDivision = { id: 4, divisionName: 'West division', buh: westBuh };
-const eastDepartment = { id: 7, departmentName: 'Design', division: eastDivision, buh: eastBuh };
-const westDepartment = { id: 8, departmentName: 'Operations', division: westDivision, buh: westBuh };
+const eastDivision = { id: 3, divisionName: 'East division', buh: eastBuh, status: 'active' };
+const westDivision = { id: 4, divisionName: 'West division', buh: westBuh, status: 'active' };
+const eastDepartment = { id: 7, departmentName: 'Design', division: eastDivision, buh: eastBuh, status: 'active' };
+const westDepartment = { id: 8, departmentName: 'Operations', division: westDivision, buh: westBuh, status: 'active' };
+const inactiveBuh = { id: 9, buhName: 'Inactive unit', status: 'Inactive' };
+const inactiveDivision = { ...eastDivision, id: 10, divisionName: 'Inactive division', status: 'inactive' };
+const inactiveDepartment = { ...eastDepartment, id: 11, departmentName: 'Inactive department', status: 'inactive' };
 const initialCenter = {
     id: 1, costCenterCode: 'DES-001', costCenterName: 'Design center', status: 'active',
     department: eastDepartment, division: eastDivision, buh: eastBuh, departmentLocked: true,
@@ -24,9 +27,9 @@ function setup({ canEdit = true, centers = [initialCenter] } = {}) {
     const items = [...centers];
     const actions = { view: true, edit: canEdit };
     const get = vi.spyOn(apiClient, 'get').mockImplementation(async (url, { params } = {}) => {
-        if (url === '/org/buh') return { data: { items: [eastBuh, westBuh] } };
-        if (url === '/org/divisions') return { data: { items: [eastDivision, westDivision] } };
-        if (url === '/org/departments') return { data: { items: [eastDepartment, westDepartment] } };
+        if (url === '/org/buh') return { data: { items: [eastBuh, westBuh, inactiveBuh] } };
+        if (url === '/org/divisions') return { data: { items: [eastDivision, westDivision, inactiveDivision] } };
+        if (url === '/org/departments') return { data: { items: [eastDepartment, westDepartment, inactiveDepartment] } };
         if (url === '/auth/csrf') return { data: { csrfToken: 'fixture-csrf' } };
         if (url === endpoint) {
             const { q, status, buhId, divisionId, departmentId, page, pageSize } = params;
@@ -84,8 +87,11 @@ it('creates a cost center with the selected hierarchy and keeps input after a du
     const department = dialog.getByRole('combobox', { name: 'Department', exact: true });
     expect(division).toBeDisabled();
     expect(department).toBeDisabled();
+    expect(within(buh).queryByRole('option', { name: 'Inactive unit' })).not.toBeInTheDocument();
     await user.selectOptions(buh, '1');
+    expect(within(division).queryByRole('option', { name: 'Inactive division' })).not.toBeInTheDocument();
     await user.selectOptions(division, '3');
+    expect(within(department).queryByRole('option', { name: 'Inactive department' })).not.toBeInTheDocument();
     await user.selectOptions(department, '7');
     await user.selectOptions(buh, '2');
     expect(division).toHaveValue('');
@@ -144,6 +150,24 @@ it('shows linked subscriptions, protects a linked department during edit, and co
     expect(await within(screen.getByRole('dialog', { name: 'View Cost Center' })).findByText(/Fixture subscription/)).toBeVisible();
 });
 
+it('shows a saved hierarchy in Edit when its organization records are outside the current directory', async () => {
+    const user = userEvent.setup();
+    const buh = { id: 14, buhName: 'Historical unit' };
+    const division = { id: 15, divisionName: 'Historical division', buh };
+    const department = { id: 16, departmentName: 'Historical department', division, buh };
+    const { put } = setup({ centers: [{ ...initialCenter, buh, division, department }] });
+
+    await user.click(await screen.findByRole('button', { name: 'Edit Design center' }));
+    const dialog = within(screen.getByRole('dialog', { name: 'Edit Cost Center' }));
+    expect(await dialog.findByRole('combobox', { name: 'BUH' })).toHaveDisplayValue('Historical unit');
+    expect(dialog.getByRole('combobox', { name: 'Division' })).toHaveDisplayValue('Historical division');
+    expect(dialog.getByRole('combobox', { name: 'Department' })).toHaveDisplayValue('Historical department');
+    await user.click(dialog.getByRole('button', { name: 'Save Cost Center' }));
+    expect(put).toHaveBeenCalledWith(endpoint + '/1', expect.objectContaining({
+        buhId: 14, divisionId: 15, departmentId: 16,
+    }), { headers });
+});
+
 it('uses server pagination, search and filters with read-only actions and stable master totals', async () => {
     const user = userEvent.setup();
     const centers = Array.from({ length: 16 }, (_, index) => ({
@@ -168,4 +192,21 @@ it('uses server pagination, search and filters with read-only actions and stable
         params: { q: 'FC-16', status: 'active', page: 1, pageSize: 15 },
     }));
     expect(screen.getByText('Total Cost Centers').closest('dt').nextElementSibling).toHaveTextContent('16');
+});
+
+it('explains an empty company list and offers Add Cost Center only to editors', async () => {
+    const user = userEvent.setup();
+    setup({ centers: [] });
+    const empty = await screen.findByText('No company cost centers added yet');
+    const state = within(empty.closest('[role="status"]'));
+    expect(state.getByText(/Archived sample centers are hidden/)).toBeVisible();
+    await user.click(state.getByRole('button', { name: 'Add Cost Center' }));
+    expect(screen.getByRole('dialog', { name: 'Add Cost Center' })).toBeVisible();
+});
+
+it('shows the empty company list without an add action for read-only users', async () => {
+    setup({ centers: [], canEdit: false });
+    const empty = await screen.findByText('No company cost centers added yet');
+    expect(within(empty.closest('[role="status"]')).queryByRole('button', { name: 'Add Cost Center' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Add Cost Center' })).not.toBeInTheDocument();
 });

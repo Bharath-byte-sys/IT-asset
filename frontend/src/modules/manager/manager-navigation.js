@@ -3,6 +3,8 @@ import { Bell, ChartNoAxesCombined, ClipboardList, Globe, KeyRound, LayoutDashbo
 import { organizationNavigation } from '../admin/admin-navigation.js';
 import { costAllocationRoute } from '../cost-allocation/cost-allocation-route.js';
 
+import { physicalAssetNavigation } from '../physical-assets/physicalAssetNavigation.js';
+
 export const managerHome = '/dashboard/it-manager';
 const managerNavigation = [
     {
@@ -36,6 +38,7 @@ const managerNavigation = [
         ],
     },
     organizationNavigation,
+    physicalAssetNavigation,
     {
         label: 'Reports', icon: ChartNoAxesCombined,
         pages: [{ key: 'reports', segment: 'reports', label: 'Reports' }],

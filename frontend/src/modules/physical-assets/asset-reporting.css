@@ -1,0 +1,41 @@
+.asset-reporting {
+    display: grid;
+    gap: 1rem;
+    min-width: 0;
+    container-type: inline-size;
+}
+
+.asset-reporting .asset-toolbar h2,
+.asset-reporting .asset-chart h3 { margin: 0; }
+.asset-reporting .asset-toolbar button svg { flex: none; }
+
+.asset-reporting .admin-overview__metrics {
+    margin: 0;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
+    gap: .75rem;
+}
+
+.asset-reporting__charts {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr));
+    gap: 1rem;
+    align-items: start;
+}
+
+.asset-chart { min-width: 0; }
+.asset-chart h3 { font-size: 1rem; }
+.asset-chart__series { display: grid; gap: .8rem; margin: 1rem 0 0; padding: 0; list-style: none; }
+.asset-chart__caption { display: flex; align-items: start; justify-content: space-between; gap: .5rem; font-size: .84rem; }
+.asset-chart__caption span { color: var(--ui-muted); overflow-wrap: anywhere; }
+.asset-chart__caption strong { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.asset-chart__track { overflow: hidden; height: .38rem; margin-top: .35rem; border-radius: 1rem; background: var(--ui-border); }
+.asset-chart__track span { display: block; height: 100%; min-width: 0; border-radius: inherit; background: var(--ui-action); }
+.asset-chart:nth-child(3n + 2) .asset-chart__track span { background: #428a92; }
+.asset-chart:nth-child(3n + 3) .asset-chart__track span { background: #7868b5; }
+.asset-reporting__print-frame { position: fixed; width: 0; height: 0; border: 0; }
+
+/* Report tables scroll horizontally, so keep codes, dates, amounts and statuses whole instead of splitting words. */
+.asset-reporting .admin-data-table td {
+    overflow-wrap: normal;
+    white-space: nowrap;
+}

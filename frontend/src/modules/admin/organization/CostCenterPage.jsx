@@ -1,4 +1,5 @@
-import { BadgeCheck, Building2, CircleOff, FolderOpen, LoaderCircle, Plus } from 'lucide-react';
+import { BadgeCheck, Building2, CircleOff, FolderOpen, LoaderCircle, Plus, Power, PowerOff } from 'lucide-react';
+import { ActionIconButton } from '../../../components/common/ActionIconButton.jsx';
 import { useEffect, useId, useRef, useState } from 'react';
 import { organizationApi } from '../../../api/organization.api.js';
 import { DEFAULT_PAGE_SIZE } from '../../../components/common/usePagination.js';
@@ -145,8 +146,9 @@ export function CostCenterPage() {
                         <td><div className="admin-records-actions admin-records-nowrap-actions">
                             <RecordActions name={center.costCenterName} canEdit={canEdit} showEdit={canEdit}
                                 onView={event => open('view', event, center)} onEdit={event => open('edit', event, center)}/>
-                            {canEdit && <button type="button" className="admin-records-button" aria-haspopup="dialog"
-                                aria-label={action + ' ' + center.costCenterName} onClick={event => open('status', event, center)}>{action}</button>}
+                            {canEdit && <ActionIconButton icon={action === 'Activate' ? Power : PowerOff} label={action}
+                                tone={action === 'Deactivate' ? 'danger' : 'default'} aria-haspopup="dialog"
+                                aria-label={action + ' ' + center.costCenterName} onClick={event => open('status', event, center)}/>}
                         </div></td>
                     </tr>;
                 })}
@@ -159,7 +161,14 @@ export function CostCenterPage() {
                     {loading ? <LoaderCircle className="admin-records-spinner" size={25}/> : <FolderOpen size={25}/>}
                 </span>
                 <p className="admin-records-empty-title">{loading ? 'Loading cost centers...' : hasFilters
-                    ? 'No records match your search or filters.' : 'No cost centers found.'}</p>
+                    ? 'No records match your search or filters.' : 'No company cost centers added yet'}</p>
+                {!loading && !hasFilters && <>
+                    <p className="cost-center-empty-text">Cost centers link departments to subscription spend. Archived sample centers are hidden.</p>
+                    {canEdit && <button type="button" className="admin-records-button admin-records-primary" aria-haspopup="dialog"
+                        onClick={event => open('add', event)}>
+                        <Plus size={18} aria-hidden="true"/> {primaryAction}
+                    </button>}
+                </>}
             </div>}
             {dialog && <CostCenterDialog {...dialog} organization={organization} retryOrganization={retryOrganization}
                 onClose={close} onSaved={saved} handleSessionError={handleSessionError}/>}

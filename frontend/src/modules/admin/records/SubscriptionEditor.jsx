@@ -36,6 +36,11 @@ const idText = value => String(value ?? '');
 const isActive = item => item.status?.toLowerCase() === 'active';
 const hasId = (items, id) => items.some(item => idText(item.id) === id);
 
+function withSavedScopeChoice(choices, id, labels) {
+    if (!id || hasId(choices, id)) return choices;
+    return [...choices, { id, ...labels }];
+}
+
 function useChoices(load, key, handleSessionError) {
     const [attempt, setAttempt] = useState(0);
     const [result, setResult] = useState(null);
@@ -192,7 +197,7 @@ function initialDraft(item) {
         costCenterId: idText(item?.costCenterId),
         costCenterIdChoice: item?.costCenterId == null ? null : {
             id: item.costCenterId, costCenterName: item.costCenterName, costCenterCode: item.costCenterCode,
-            status: item.costCenterStatus,
+            status: item.costCenterStatus, archived: item.costCenterArchived,
         },
         currency: cost?.currency ?? '',
         monthlyAmount: idText(cost?.monthlyAmount),
@@ -224,9 +229,9 @@ function DraftFields({ item: loadedItem, domain, saving, setSaving, onClose, onS
     const metadataOnly = item?.status === 'active';
     const depth = metadataOnly ? 0 : scopeDepth[scopeType] ?? 0;
     const scopeId = [null, buhId, divisionId, departmentId][depth];
-    // Preserve an existing leaf without a parent so old drafts still open and save.
-    const savedUnownedScope = depth >= 2 && !buhId && item?.buhId == null
-        && scopeType === item?.scopeType && scopeId === idText(item.scopeId) && scopeId !== '';
+    const keepsScope = Boolean(scopeId && scopeType === item?.scopeType && scopeId === idText(item.scopeId));
+    // Older drafts can have a saved leaf with no parent.
+    const savedUnownedScope = keepsScope && depth >= 2 && !buhId && item.buhId == null;
     const savedOrphanDepartment = savedUnownedScope && depth === 3 && !divisionId && item.divisionId == null;
     const shouldListDivisions = depth >= 2 && (buhId || (savedUnownedScope && divisionId));
     const shouldListDepartments = depth === 3 && ((divisionId && (buhId || savedUnownedScope)) || savedOrphanDepartment);
@@ -235,17 +240,26 @@ function DraftFields({ item: loadedItem, domain, saving, setSaving, onClose, onS
     const buhs = useChoices(depth ? lookups.listBuhs : null, undefined, handleSessionError);
     const divisions = useChoices(shouldListDivisions ? lookups.listDivisions : null, buhId, handleSessionError);
     const departments = useChoices(shouldListDepartments ? lookups.listDepartments : null, buhId + '/' + divisionId, handleSessionError);
-    const eligibleBuhs = (buhs.items ?? []).filter(buh => isActive(buh)
-        || (scopeType === item?.scopeType && idText(buh.id) === idText(item.buhId)));
-    const eligibleDivisions = (divisions.items ?? []).filter(division => idText(division.buh?.id) === buhId
-        && (buhId || idText(division.id) === divisionId));
-    const eligibleDepartments = (departments.items ?? []).filter(department => idText(department.buh?.id) === buhId
-        && idText(department.division?.id) === divisionId && (buhId || idText(department.id) === departmentId)
-        && (department.status == null || isActive(department)
-            || (item?.scopeType === 'department' && idText(department.id) === idText(item.departmentId ?? item.scopeId))));
+    const activeBuhs = (buhs.items ?? []).filter(isActive);
+    const activeDivisions = (divisions.items ?? []).filter(division => hasId(activeBuhs, buhId)
+        && idText(division.buh?.id) === buhId && isActive(division));
+    const activeDepartments = (departments.items ?? []).filter(department => hasId(activeDivisions, divisionId)
+        && idText(department.buh?.id) === buhId && idText(department.division?.id) === divisionId && isActive(department));
+
+    // Keep saved details visible even if their organization records are no longer in the lookups.
+    const eligibleBuhs = keepsScope ? withSavedScopeChoice(activeBuhs, buhId, {
+        name: item.buhName || item.buhHeadName || item.buhCode || 'BUH ' + buhId,
+    }) : activeBuhs;
+    const eligibleDivisions = keepsScope ? withSavedScopeChoice(activeDivisions, divisionId, {
+        divisionName: item.divisionName || 'Division ' + divisionId,
+    }) : activeDivisions;
+    const eligibleDepartments = keepsScope ? withSavedScopeChoice(activeDepartments, departmentId, {
+        departmentName: item.departmentName || 'Department ' + departmentId,
+    }) : activeDepartments;
     const buhValid = savedUnownedScope || hasId(eligibleBuhs, buhId);
     const divisionValid = savedOrphanDepartment || hasId(eligibleDivisions, divisionId);
-    const canChooseCostCenter = !domain && depth === 3 && hasId(eligibleDepartments, departmentId);
+    const canChooseCostCenter = !domain && depth === 3 && hasId(activeDepartments, departmentId);
+    const keepsCostCenter = keepsScope && costCenterId === idText(item.costCenterId);
     function selectChoice(name, option) {
         update(name, idText(option?.id), option);
     }
@@ -277,7 +291,8 @@ function DraftFields({ item: loadedItem, domain, saving, setSaving, onClose, onS
 
     const scopeValid = !depth || (buhValid && (depth < 2 || divisionValid)
         && (depth < 3 || hasId(eligibleDepartments, departmentId)));
-    const ready = metadataOnly || Boolean(vendorId && productId && scopeValid && (!costCenterId || canChooseCostCenter));
+    const ready = metadataOnly || Boolean(vendorId && productId && scopeValid
+        && (!costCenterId || canChooseCostCenter || keepsCostCenter));
     async function submit(event) {
         event.preventDefault();
         if (pending.current || !ready) return;
@@ -496,7 +511,7 @@ function DraftFields({ item: loadedItem, domain, saving, setSaving, onClose, onS
                     parentId={departmentId} label="Cost Center" disabled={!canChooseCostCenter}
                     selected={fields.costCenterIdChoice} onChange={option => selectChoice('costCenterId', option)}
                     optionLabel={costCenterLabel} handleSessionError={handleSessionError}
-                    placeholder={canChooseCostCenter ? 'No Cost Center' : 'Select a Department first'}/>}
+                    placeholder={canChooseCostCenter ? 'No Cost Center' : 'Select an active Department first'}/>}
                 {field('vendorPortalUrl')}{field('internalNotes')}
                 {item?.createdAt && <p>Created {item.createdAt}{item.createdByName ? ' by ' + item.createdByName : ''}</p>}
             </FormSection>}

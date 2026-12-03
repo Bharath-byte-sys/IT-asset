@@ -1,4 +1,5 @@
-import { X } from 'lucide-react';
+import { Eye, X } from 'lucide-react';
+import { ActionIconButton } from '../../components/common/ActionIconButton.jsx';
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { licenseApi } from '../../api/license.api.js';
 import { DEFAULT_PAGE_SIZE } from '../../components/common/usePagination.js';
@@ -58,9 +59,9 @@ function PoolAllocations({ poolId, handleSessionError }) {
                 <td>{displayedValue(item.employeeName)}</td>
                 <td>{displayedValue(statusLabel(item.status))}</td>
                 <td>{displayedValue(item.effectiveDate)}</td>
-                <td><button type="button" className="admin-records-button" aria-haspopup="dialog"
+                <td><ActionIconButton icon={Eye} label="View" aria-haspopup="dialog"
                     aria-label={'View allocation ' + item.id}
-                    onClick={event => setAllocation({ id: item.id, trigger: event.currentTarget })}>View</button></td>
+                    onClick={event => setAllocation({ id: item.id, trigger: event.currentTarget })}/></td>
             </tr>)}
         </AdminDataTable>}
         {allocation && <AllocationDetailDialog id={allocation.id} onClose={closeAllocation}

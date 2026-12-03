@@ -1,0 +1,62 @@
+.asset-ops-dialog {
+  width: min(820px, calc(100% - 24px));
+}
+
+.asset-ops-dialog .admin-records-dialog-content {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.asset-ops-dialog h2 {
+  padding-inline-end: 44px;
+}
+
+.asset-ops-form,
+.asset-ops-group {
+  display: grid;
+  gap: 14px;
+  width: 100%;
+  min-width: 0;
+}
+
+.asset-ops-group h3 {
+  margin: 0;
+  font-size: 1rem;
+}
+
+.asset-ops-section {
+  min-width: 0;
+  margin: 0;
+  padding: 12px;
+  border: 1px solid var(--ui-border);
+  border-radius: var(--ui-radius-sm);
+}
+
+.asset-ops-section legend {
+  padding-inline: 5px;
+  font-weight: 650;
+}
+
+.asset-ops-facts,
+.asset-ops-checks {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 165px), 1fr));
+  gap: 10px 16px;
+}
+
+.asset-ops-checks .organization-check {
+  align-items: center;
+}
+
+.asset-ops-dialog .asset-ops-error {
+  color: var(--ui-danger, var(--ui-accent));
+}
+
+.asset-operations {
+  display: grid;
+  gap: 18px;
+}
+
+.asset-operations-panel h2 {
+  margin: 0;
+  font-size: 1.05rem;
+}

@@ -1,3 +1,5 @@
+import { PackagePlus } from 'lucide-react';
+import { ActionIconButton } from '../../components/common/ActionIconButton.jsx';
 import { useId } from 'react';
 import { AdminDataTable } from '../admin/records/AdminDataTable.jsx';
 import { displayedValue, statusLabel } from '../admin/records/subscriptionPresentation.js';
@@ -64,9 +66,9 @@ export function LicensePoolCandidates({ candidates, choices, types, canCreate, o
                 <td><PoolMissingInformation candidate={item}/></td>
                 {canCreate && <td>
                     {eligibleIds.has(String(item.id)) && availablePoolTypes(types, item).length > 0 &&
-                        <button className="admin-records-button" type="button" aria-haspopup="dialog"
+                        <ActionIconButton icon={PackagePlus} label="Prepare pool" aria-haspopup="dialog"
                             aria-label={'Prepare pool for subscription ' + item.id}
-                            onClick={event => onSelect(event, item.id)}>Prepare pool</button>}
+                            onClick={event => onSelect(event, item.id)}/>}
                 </td>}
             </tr>) : <tr><td colSpan={canCreate ? actionColumns.length : columns.length}>No license pool candidates found.</td></tr>}
         </AdminDataTable>

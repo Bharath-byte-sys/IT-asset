@@ -9,23 +9,36 @@ function OrganizationSelect({ label, placeholder, value, options, optionLabel, o
     </label>;
 }
 
+const matchesId = (item, id) => item != null && String(item.id) === id;
+
+function withSavedChoice(options, saved, selectedId) {
+    if (!matchesId(saved, selectedId) || options.some(item => matchesId(item, selectedId))) return options;
+    return [...options, saved];
+}
+
 export function CostCenterOrganizationFields({ value, onChange, organization, form = false, locked = false, center }) {
-    const buhs = (organization?.buhs ?? []).filter(buh =>
-        !form || buh.status?.toLowerCase() === 'active' || String(buh.id) === String(center?.buh?.id));
-    const divisions = (organization?.divisions ?? []).filter(division => String(division.buh?.id) === value.buhId);
-    const departments = (organization?.departments ?? []).filter(department => String(department.division?.id) === value.divisionId
-        && String(department.buh?.id) === value.buhId);
+    const available = items => (items ?? []).filter(item => !form || item.status?.toLowerCase() === 'active');
+    const buhs = available(organization?.buhs);
+    const buhAvailable = !form || buhs.some(buh => matchesId(buh, value.buhId));
+    const divisions = available(organization?.divisions).filter(division =>
+        buhAvailable && matchesId(division.buh, value.buhId));
+    const divisionAvailable = !form || divisions.some(division => matchesId(division, value.divisionId));
+    const departments = available(organization?.departments).filter(department =>
+        divisionAvailable && matchesId(department.division, value.divisionId) && matchesId(department.buh, value.buhId));
     const missingOrganization = !organization;
     return <div className="cost-center-organization-fields">
         <OrganizationSelect label="BUH" placeholder={form ? 'Choose a BUH' : 'All BUHs'} value={value.buhId}
-            options={buhs} optionLabel={buhNameLabel} required={form} disabled={locked || missingOrganization}
+            options={withSavedChoice(buhs, center?.buh, value.buhId)} optionLabel={buhNameLabel}
+            required={form} disabled={locked || missingOrganization}
             onChange={buhId => onChange({ buhId, divisionId: '', departmentId: '' })}/>
         <OrganizationSelect label="Division" placeholder={form ? 'Choose a division' : 'All divisions'} value={value.divisionId}
-            options={divisions} optionLabel={division => division.divisionName} required={form}
+            options={withSavedChoice(divisions, center?.division, value.divisionId)}
+            optionLabel={division => division.divisionName} required={form}
             disabled={locked || missingOrganization || !value.buhId}
             onChange={divisionId => onChange({ divisionId, departmentId: '' })}/>
         <OrganizationSelect label="Department" placeholder={form ? 'Choose a department' : 'All departments'} value={value.departmentId}
-            options={departments} optionLabel={department => department.departmentName} required={form}
+            options={withSavedChoice(departments, center?.department, value.departmentId)}
+            optionLabel={department => department.departmentName} required={form}
             disabled={locked || missingOrganization || !value.divisionId} onChange={departmentId => onChange({ departmentId })}/>
     </div>;
 }

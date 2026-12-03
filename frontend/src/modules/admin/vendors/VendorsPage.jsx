@@ -1,4 +1,5 @@
-import { Eye, FolderOpen, LoaderCircle, Pencil, Plus } from 'lucide-react';
+import { Eye, FolderOpen, LoaderCircle, Pencil, Plus, Power, PowerOff } from 'lucide-react';
+import { ActionIconButton } from '../../../components/common/ActionIconButton.jsx';
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { ApiError } from '../../../api/client.js';
@@ -165,20 +166,16 @@ function VendorDirectory({ workspace, selection, setParams }) {
                     </td>)}
                     <td><span className="admin-records-status-badge" data-status={vendor.status}>{statusLabel(vendor.status)}</span></td>
                     <td><div className="admin-records-actions admin-records-nowrap-actions">
-                        <button className="admin-records-button" type="button" aria-label={'View ' + vendor.vendorName}
-                            aria-haspopup="dialog" onClick={event => open('view', event.currentTarget, vendor)}>
-                            <Eye size={16} aria-hidden="true"/> View
-                        </button>
+                        <ActionIconButton icon={Eye} label="View" aria-label={'View ' + vendor.vendorName}
+                            aria-haspopup="dialog" onClick={event => open('view', event.currentTarget, vendor)}/>
                         {canEdit && <>
-                            <button className="admin-records-button" type="button" aria-label={'Edit ' + vendor.vendorName}
-                                aria-haspopup="dialog" onClick={event => open('edit', event.currentTarget, vendor)}>
-                                <Pencil size={16} aria-hidden="true"/> Edit
-                            </button>
-                            <button className="admin-records-button" type="button" aria-haspopup="dialog"
+                            <ActionIconButton icon={Pencil} label="Edit" aria-label={'Edit ' + vendor.vendorName}
+                                aria-haspopup="dialog" onClick={event => open('edit', event.currentTarget, vendor)}/>
+                            <ActionIconButton icon={vendor.status === 'active' ? PowerOff : Power}
+                                label={vendor.status === 'active' ? 'Deactivate' : 'Activate'}
+                                tone={vendor.status === 'active' ? 'danger' : 'default'} aria-haspopup="dialog"
                                 aria-label={(vendor.status === 'active' ? 'Deactivate ' : 'Activate ') + vendor.vendorName}
-                                onClick={event => open('status', event.currentTarget, vendor)}>
-                                {vendor.status === 'active' ? 'Deactivate' : 'Activate'}
-                            </button>
+                                onClick={event => open('status', event.currentTarget, vendor)}/>
                         </>}
                     </div></td>
                 </tr>)}

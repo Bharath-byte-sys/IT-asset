@@ -388,6 +388,7 @@ test('admin versions a percentage rule and reads a reconciled preview without po
     await page.goto(fixture.url);
     await expect(page.getByRole('heading', { name: 'Cost Allocation', exact: true })).toBeVisible();
     await chooseRecordedSubscription(page, 'Fixture Fixed Subscription');
+    await expect(page).toHaveURL(/\?subscriptionId=41$/);
     const open = page.getByRole('button', { name: /Configure Allocation/i });
     await open.click();
     const dialog = page.getByRole('dialog', { name: /Add Allocation Rule/i });

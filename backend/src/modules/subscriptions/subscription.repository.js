@@ -5,6 +5,7 @@ const { filterDashboardSubscriptions } = require('../dashboard/it-dashboard-scop
 const { AuthError } = require('../auth/auth.service.js');
 const { writeAuditEvent } = require('../audit/audit.service.js');
 const { readPolicy } = require('../approvals/approvals.repository.js');
+const { eligibleBuh, eligibleDivision, eligibleDepartment, eligibleCostCenter } = require('../organization/organization-eligibility.js');
 const { currentFinancialRecord } = require('./subscription-financial.repository.js');
 const { readLookups } = require('./subscription-lookups.repository.js');
 const { isWorkbookPurchase, isSeatlessPurchase, openingPurchaseSource } = require('./subscription-opening-source.js');
@@ -15,9 +16,9 @@ const {
 } = require('./subscription-draft.validation.js');
 
 const scopeLinks = {
-  buh: ['buh_master', 'buh_id', 'Active'],
-  division: ['divisions', 'division_id'],
-  department: ['departments', 'department_id', 'active'],
+  buh: ['buh_master', 'buh_id', eligibleBuh],
+  division: ['divisions', 'division_id', eligibleDivision],
+  department: ['departments', 'department_id', eligibleDepartment],
 };
 
 const savedFields = [
@@ -74,7 +75,7 @@ function readSourceEntries(provenance) {
 function toSubscription(row, { includeSourceIdentifier = false, includeInternalNotes = false, domainOnly = false,
   nonDomainOnly = false } = {}) {
   const { currency, totalAmount, monthlyEquivalent, financialBillingMonths, internalNotes, updatedAt, savedBuhId, savedDivisionId, purchaseCategory,
-    costCenterId, costCenterCode, costCenterName, costCenterStatus, ...subscription } = row;
+    costCenterId, costCenterCode, costCenterName, costCenterStatus, costCenterArchived, ...subscription } = row;
   const { original, metadata } = readDraftNotes(internalNotes);
   const sourceIdentifier = metadata.provenance?.workbookSource?.values?.['Domain ID'];
   const sourceRecordType = metadata.provenance?.recordType;
@@ -87,8 +88,11 @@ function toSubscription(row, { includeSourceIdentifier = false, includeInternalN
       autoRenewal: subscription.autoRenewal == null ? null : Boolean(subscription.autoRenewal),
     }),
     ...(includeInternalNotes && { internalNotes: original ?? null }),
-    ...(!domainOnly && { costCenterId: costCenterId ?? null, costCenterCode: costCenterCode ?? null,
-      costCenterName: costCenterName ?? null, costCenterStatus: costCenterStatus ?? null }),
+    ...(!domainOnly && {
+      costCenterId: costCenterId ?? null, costCenterCode: costCenterCode ?? null,
+      costCenterName: costCenterName ?? null, costCenterStatus: costCenterStatus ?? null,
+      ...(costCenterArchived && { costCenterArchived: true }),
+    }),
     ...(isDemoLicenseReference(subscription.subscriptionReferenceId) && { isDemoLicense: true }),
     ...resolvedScope(row, metadata),
     cost: currency == null ? null : { currency, totalAmount, monthlyEquivalent,
@@ -188,9 +192,9 @@ async function readCatalog(db, options) {
   const catalog = { vendors: [...vendors.values()], products };
   if (options?.domainOnly) return catalog;
   const [costCenters, owners, responsibleManagers, buhs, divisions, departments] = await Promise.all([
-    db('cost_centers').where('status', 'active')
-      .select('id', 'department_id as departmentId', 'cost_center_code as costCenterCode',
-        'cost_center_name as costCenterName', 'status').orderBy(['department_id', 'cost_center_name', 'id']),
+    db('cost_centers as c').modify(eligibleCostCenter, 'c')
+      .select('c.id', 'c.department_id as departmentId', 'c.cost_center_code as costCenterCode',
+        'c.cost_center_name as costCenterName', 'c.status').orderBy(['c.department_id', 'c.cost_center_name', 'c.id']),
     options?.includeContactChoices ? db('employees').where({ is_active: true }).whereNull('exit_date')
       .select('id', 'full_name as fullName').orderBy(['full_name', 'id']) : [],
     options?.includeContactChoices ? managerAccounts(db).select('u.id', 'e.full_name as fullName')
@@ -236,7 +240,7 @@ async function readCatalogChoices(db, { kind, q, page, parentId }, options) {
       id: 'u.id', name: 'e.full_name', code: 'e.employee_code',
     }),
     costCenters: () => ({
-      query: db('cost_centers as c').where({ 'c.department_id': parentId, 'c.status': 'active' })
+      query: db('cost_centers as c').where('c.department_id', parentId).modify(eligibleCostCenter, 'c')
         .select('c.id', 'c.cost_center_code as costCenterCode', 'c.cost_center_name as costCenterName', 'c.status'),
       id: 'c.id', name: 'c.cost_center_name', code: 'c.cost_center_code',
     }),
@@ -430,7 +434,8 @@ async function readItem(db, id, options) {
       .leftJoin('employees as manager_employee', 'manager_employee.id', 'manager.employee_id')
       .leftJoin('users as creator', 'creator.id', 's.created_by')
       .leftJoin('employees as creator_employee', 'creator_employee.id', 'creator.employee_id')
-      .select('manager_employee.full_name as responsibleManagerName', 's.created_by as createdBy',
+      .select(db.raw('cc.archived_at IS NOT NULL AS costCenterArchived'),
+        'manager_employee.full_name as responsibleManagerName', 's.created_by as createdBy',
         'creator_employee.full_name as createdByName', 's.created_at as createdAt',
         'p.default_license_type_id as defaultLicenseTypeId', singleType.as('licenseTypeId'));
   }
@@ -468,10 +473,12 @@ async function checkScope(transaction, draft, previousScope, expectedDivisionId)
   const link = scopeLinks[draft.scopeType];
   const fields = { buh_id: null, division_id: null, department_id: null };
   if (link) {
-    const [table, column, activeStatus] = link;
-    const scope = await transaction(table).where('id', draft.scopeId).first().forShare();
+    const [table, column, eligibleScope] = link;
+    const query = transaction(table).where(table + '.id', draft.scopeId);
     const sameScope = previousScope?.scopeType === draft.scopeType && previousScope.scopeId === draft.scopeId;
-    if (!scope || (!sameScope && activeStatus && scope.status !== activeStatus)) {
+    if (!sameScope) query.modify(eligibleScope, table);
+    const scope = await query.first(table + '.*').forShare();
+    if (!scope) {
       throw new AuthError(400, 'INVALID_SUBSCRIPTION_SCOPE', 'Select an available ' + draft.scopeType + '.');
     }
     const matchedDivisionId = draft.scopeType === 'division' ? scope.id : scope.division_id;
@@ -497,8 +504,9 @@ async function resolveCostCenter(transaction, draft, departmentId, previous) {
 
   // A new assignment holds a shared lock so it cannot race with deactivation
   // or moving the Cost Center to another department.
-  const center = await transaction('cost_centers').where({ id, department_id: departmentId, status: 'active' })
-    .first('id').forShare();
+  const center = await transaction('cost_centers')
+    .where({ 'cost_centers.id': id, 'cost_centers.department_id': departmentId })
+    .modify(eligibleCostCenter, 'cost_centers').first('cost_centers.id').forShare();
   if (!center) throw invalid();
   return id;
 }

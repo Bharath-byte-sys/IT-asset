@@ -5,6 +5,7 @@
 // history triggers as the UI. The database is only read (to resolve IDs and skip
 // records that already exist), never written directly.
 
+const { eligibleCostCenter } = require('../../modules/organization/organization-eligibility.js');
 const { norm } = require('./plan.js');
 
 class ApiError extends Error {
@@ -136,11 +137,12 @@ async function applyPlan({ plan, client, db, log = () => {} }) {
 
   for (const item of plan.costCenters) {
     const r = item.data;
-    if (item.action !== 'create' || await findId('cost_centers', ['LOWER(cost_center_code) = ?', [norm(r.costCenterCode)]])) {
+    if (item.action !== 'create' || await findId('cost_centers', ['TRIM(cost_center_code) = ?', [norm(r.costCenterCode)]])) {
       record('5 Cost Centers', item.row, 'skipped (already exists)'); continue;
     }
     const department = await db('departments as d').join('divisions as v', 'v.id', 'd.division_id')
       .whereRaw('LOWER(TRIM(d.department_name)) = ?', [norm(r.departmentName)]).first('d.id', 'v.id as divisionId', 'v.buh_id as buhId');
+    if (!department) { record('5 Cost Centers', item.row, 'failed', 'The Department or Division no longer exists.'); continue; }
     await attempt('5 Cost Centers', item.row, async () => {
       await client.post('/org/cost-centers', { costCenterCode: r.costCenterCode, costCenterName: r.costCenterName,
         buhId: department.buhId, divisionId: department.divisionId, departmentId: department.id, status: r.status });
@@ -156,7 +158,18 @@ async function applyPlan({ plan, client, db, log = () => {} }) {
     if (!product) { record('6 Subscriptions', item.row, 'failed', 'Vendor or product was not created.'); continue; }
     const body = { subscriptionName: r.subscriptionName, vendorId: vendor, productId: product, billingCycle: r.billingCycle,
       scopeType: r.scopeType, scopeId: item.scopeId, subscriptionReferenceId: r.key };
-    if (r.costCenterCode) body.costCenterId = await findId('cost_centers', ['LOWER(cost_center_code) = ?', [norm(r.costCenterCode)]]);
+    if (r.costCenterCode) {
+      const center = r.scopeType === 'department' && item.scopeId != null
+        ? await db('cost_centers as c').modify(eligibleCostCenter, 'c').where('c.department_id', item.scopeId)
+          .whereRaw('TRIM(c.cost_center_code) = ?', [item.costCenterLookupCode]).first('c.id')
+        : null;
+      if (!center) {
+        record('6 Subscriptions', item.row, 'failed',
+          'Cost Center Code "' + r.costCenterCode + '" must identify an active, unarchived Cost Center in the selected department.');
+        continue;
+      }
+      body.costCenterId = center.id;
+    }
     if (r.ownerEmployeeCode) body.ownerEmployeeId = await findId('employees', ['LOWER(employee_code) = ?', [norm(r.ownerEmployeeCode)]]);
     if (r.responsibleManagerEmail) {
       body.responsibleManagerUserId = (await db('users as u').join('employees as e', 'e.id', 'u.employee_id')

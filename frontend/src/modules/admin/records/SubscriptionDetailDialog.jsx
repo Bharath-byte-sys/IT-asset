@@ -120,7 +120,7 @@ export function SubscriptionDetailDialog({ record, columns, domain = false, onCl
                 {!domain && item.costCenterId != null && <div>
                     <dt>Cost Center</dt><dd>{costCenterLabel({
                         id: item.costCenterId, costCenterCode: item.costCenterCode,
-                        costCenterName: item.costCenterName, status: item.costCenterStatus,
+                        costCenterName: item.costCenterName, status: item.costCenterStatus, archived: item.costCenterArchived,
                     })}</dd>
                 </div>}
                 {item.sourceCostAttribution && <div>

@@ -94,7 +94,7 @@ it('keeps only View and Edit on register rows and offers the form actions in Add
     const browser = userEvent.setup();
     openRegister({ approvalAvailable: true });
     const row = within((await screen.findByRole('cell', { name: draft.subscriptionName }, { timeout: 5000 })).closest('tr'));
-    expect(row.getAllByRole('button').map(button => button.textContent.trim())).toEqual(['View', 'Edit']);
+    expect(row.getAllByRole('button').map(button => button.getAttribute('aria-label').split(' ')[0])).toEqual(['View', 'Edit']);
     expect(screen.queryByRole('button', { name: /Opening Purchase|Save & Activate|Submit .* for approval/ })).not.toBeInTheDocument();
 
     await browser.click(screen.getByRole('button', { name: 'Add Subscription' }));
@@ -220,7 +220,7 @@ it('locks a Pending Approval subscription against editing', async () => {
     openRegister({ item: { ...draft, status: 'pending_approval' }, approvalAvailable: true });
     const row = within((await screen.findByRole('cell', { name: draft.subscriptionName }, { timeout: 5000 })).closest('tr'));
     expect(row.queryByRole('button', { name: 'Edit Fixture subscription' })).not.toBeInTheDocument();
-    expect(row.getAllByRole('button').map(button => button.textContent.trim())).toEqual(['View']);
+    expect(row.getAllByRole('button').map(button => button.getAttribute('aria-label').split(' ')[0])).toEqual(['View']);
 });
 
 it('keeps Domains out of the Admin register and shows past duplicates through the Archived filter', async () => {

@@ -1,3 +1,5 @@
+import { canOpenPhysicalAssetPage, findPhysicalAssetPage } from '../physical-assets/physicalAssetNavigation.js';
+
 const organizationPages = new Set(['buh', 'divisions', 'departments', 'cost-centers', 'employees']);
 const licensePages = new Set(['allocations', 'license-pools', 'exit-queue']);
 
@@ -20,6 +22,8 @@ const adminPagePermissions = {
 };
 
 function staffPageAccess(role, key, grants) {
+    const assetPage = findPhysicalAssetPage(key);
+    if (assetPage) return canOpenPhysicalAssetPage(role, assetPage);
     if (organizationPages.has(key)) {
         return grants.has('employees.view') || (role === 'it_manager' && grants.has('org.manage'));
     }

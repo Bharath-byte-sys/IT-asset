@@ -1,4 +1,5 @@
-import { Eye, FolderOpen, LoaderCircle, Plus, X } from 'lucide-react';
+import { Ban, Eye, FolderOpen, LoaderCircle, Plus, Repeat, X } from 'lucide-react';
+import { ActionIconButton } from '../../components/common/ActionIconButton.jsx';
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { dashboardDestination, queryChoice } from '../dashboard/dashboard-destination.js';
@@ -283,17 +284,15 @@ function LicenseAllocationSelection({ scope, status, setParams }) {
                     </td>)}
                     <td>
                         <div className="admin-records-actions admin-records-nowrap-actions">
-                            <button type="button" className="admin-records-button" aria-haspopup="dialog"
+                            <ActionIconButton icon={Eye} label="View" aria-haspopup="dialog"
                                 aria-label={'View allocation ' + item.id}
-                                onClick={event => setSelection({ mode: 'view', id: item.id, trigger: event.currentTarget })}>
-                                <Eye size={16} aria-hidden="true"/> View
-                            </button>
+                                onClick={event => setSelection({ mode: 'view', id: item.id, trigger: event.currentTarget })}/>
                             {canRevoke && liveStatuses.has(item.status) &&
-                                <button type="button" className="admin-records-button" aria-haspopup="dialog"
-                                    onClick={event => openAction('revoke', event.currentTarget, item)}>Revoke</button>}
+                                <ActionIconButton icon={Ban} label="Revoke" tone="danger" aria-haspopup="dialog"
+                                    onClick={event => openAction('revoke', event.currentTarget, item)}/>}
                             {canReassign && item.status === 'allocated' && !item.pendingDeallocation &&
-                                <button type="button" className="admin-records-button" aria-haspopup="dialog"
-                                    onClick={event => openAction('reassign', event.currentTarget, item)}>Reassign</button>}
+                                <ActionIconButton icon={Repeat} label="Reassign" aria-haspopup="dialog"
+                                    onClick={event => openAction('reassign', event.currentTarget, item)}/>}
                         </div>
                     </td>
                 </tr>)}

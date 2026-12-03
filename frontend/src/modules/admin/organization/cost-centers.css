@@ -41,3 +41,9 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+.admin-records-card .admin-records-empty .cost-center-empty-text {
+  margin: 0 auto 14px;
+  max-width: 46ch;
+  color: var(--ui-muted);
+}

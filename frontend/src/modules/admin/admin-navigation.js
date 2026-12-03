@@ -1,6 +1,8 @@
 import { Bell, Building2, ChartNoAxesCombined, ClipboardList, Globe, KeyRound, LayoutDashboard, Settings2, Store, } from 'lucide-react';
 import { costAllocationRoute } from '../cost-allocation/cost-allocation-route.js';
 
+import { physicalAssetNavigation } from '../physical-assets/physicalAssetNavigation.js';
+
 export const adminHome = '/dashboard/admin';
 export const organizationNavigation = {
     label: 'Organization Master', icon: Building2,
@@ -44,6 +46,7 @@ export const adminNavigation = [
         ],
     },
     organizationNavigation,
+    physicalAssetNavigation,
     {
         label: 'Reports', icon: ChartNoAxesCombined,
         pages: [{ key: 'reports', segment: 'reports', label: 'Reports Overview' }],

@@ -1,4 +1,5 @@
-import { BadgeCheck, Calculator, CircleDollarSign, Eye, Layers, Lock, Pencil, PieChart, TriangleAlert } from 'lucide-react';
+import { BadgeCheck, Calculator, CircleDollarSign, Layers, Lock, Pencil, PieChart, TriangleAlert } from 'lucide-react';
+import { ActionIconButton } from '../../components/common/ActionIconButton.jsx';
 import { useId } from 'react';
 import { AdminDataTable } from '../admin/records/AdminDataTable.jsx';
 import { formatFinanceMoney } from '../finance/finance-presentation.js';
@@ -137,13 +138,11 @@ export function AllocationRulesTable({ headingId, rows, month, departments, onPr
                 <td>{inMonth && item?.posted.length ? <MoneyLines totals={item.posted}/> : dash}</td>
                 <td><span className="admin-records-status-badge" data-rule-status={status}>{ruleStatuses[status]}</span></td>
                 <td><div className="allocation-row-actions">
-                    <button type="button" className="admin-records-button" aria-label={'Preview calculation for ' + name}
-                        onClick={() => onPreview(subscription)}><Eye size={15} aria-hidden="true"/> Preview</button>
-                    {canEdit(rule, subscription) && <button type="button" className="admin-records-button"
+                    <ActionIconButton icon={Calculator} label="Preview calculation" aria-label={'Preview calculation for ' + name}
+                        onClick={() => onPreview(subscription)}/>
+                    {canEdit(rule, subscription) && <ActionIconButton icon={Pencil} label="Edit Rule"
                         aria-haspopup="dialog" aria-label={'Edit rule for ' + name}
-                        onClick={event => onEdit(rule, subscription, event.currentTarget)}>
-                        <Pencil size={15} aria-hidden="true"/> Edit Rule
-                    </button>}
+                        onClick={event => onEdit(rule, subscription, event.currentTarget)}/>}
                 </div></td>
             </tr>;
         })}

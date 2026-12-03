@@ -1,0 +1,86 @@
+.action-icon-button-wrap {
+  display: inline-flex;
+  flex: none;
+}
+
+.admin-records-button.action-icon-button {
+  inline-size: 32px;
+  block-size: 32px;
+  min-height: 32px;
+  min-width: 32px;
+  padding: 0;
+  gap: 0;
+  flex: none;
+  line-height: 0;
+  text-decoration: none;
+}
+
+.action-icon-button svg {
+  inline-size: 18px;
+  block-size: 18px;
+}
+
+.action-icon-button:focus-visible {
+  outline: 2px solid var(--ui-focus);
+  outline-offset: 2px;
+}
+
+a.action-icon-button:hover {
+  background: var(--ui-hover, var(--ui-canvas));
+}
+
+.action-icon-button--danger:hover:enabled,
+.action-icon-button--danger:focus-visible {
+  border-color: var(--ui-danger);
+  color: var(--ui-danger);
+}
+
+.action-icon-button__spinner {
+  animation: action-icon-spin .9s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .action-icon-button__spinner {
+    animation: none;
+  }
+}
+
+@keyframes action-icon-spin {
+  to { transform: rotate(360deg); }
+}
+
+/* Row action groups: keep icons on one compact line, wrap only on very narrow screens. */
+:is(.admin-records-actions, .organization-cell-actions, .user-access-actions, .allocation-row-actions):has(.action-icon-button) {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+@media (max-width: 480px) {
+  :is(.admin-records-actions, .organization-cell-actions, .user-access-actions, .allocation-row-actions):has(.action-icon-button):not(.admin-records-nowrap-actions) {
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+}
+
+.action-icon-tooltip {
+  position: fixed;
+  z-index: 10000;
+  transform: translate(-50%, -100%);
+  padding: 4px 8px;
+  border-radius: 4px;
+  background: var(--ui-text);
+  color: var(--ui-surface, var(--ui-canvas));
+  font-size: .75rem;
+  font-weight: 600;
+  line-height: 1.3;
+  white-space: nowrap;
+  pointer-events: none;
+  box-shadow: 0 2px 8px #0003;
+}
+
+.action-icon-tooltip--below {
+  transform: translate(-50%, 0);
+}

@@ -56,7 +56,7 @@ async function startApi(db) {
   const accounts = new Map([
     ['admin', ['admin', adminPermissions]],
     ['reader', ['admin', ['employees.view']]],
-    ['manager', ['it_manager', ['subscriptions.view']]],
+    ['manager', ['it_manager', ['subscriptions.view', 'subscriptions.create']]],
     ['buh', ['business_user', ['employees.view', 'users.manage', 'subscriptions.view']]],
   ].map(([name, [role, grants]], index) => [
     name, { token: newAuthToken(), user: { id: String(index + 1), role }, grants },
@@ -137,7 +137,8 @@ test('Cost Center HTTP workflows persist and enforce department-scoped subscript
     };
     const addCenter = (body, options) => call(centersPath, { method: 'POST', body, status: 201, ...options });
     const editCenter = (id, body, options) => call(centersPath + '/' + id, { method: 'PUT', body, ...options });
-    const setStatus = (id, status) => call(centersPath + '/' + id + '/status', { method: 'PATCH', body: { status } });
+    const setStatus = (id, status, options) => call(centersPath + '/' + id + '/status',
+      { method: 'PATCH', body: { status }, ...options });
 
     assert.deepEqual((await call(centersPath)).summary, { total: 0, active: 0, inactive: 0 });
     await call(centersPath, { account: 'anonymous', status: 401, code: 'UNAUTHENTICATED' });
@@ -294,6 +295,36 @@ test('Cost Center HTTP workflows persist and enforce department-scoped subscript
     assert.equal((await setStatus(first.id, 'active')).item.status, 'active');
     assert.deepEqual((await call(centersPath)).summary, { total: 3, active: 2, inactive: 1 });
     assert.deepEqual((await call(subscriptionsPath + '/catalog')).costCenters.map(row => row.id), [first.id, third.id]);
+    assert.deepEqual(await db('audit_logs').where({ module: 'cost_centers', record_id: first.id, actor_user_id: 1 })
+      .orderBy('id').pluck('action'), [
+      'cost_center_created', 'cost_center_modified', 'cost_center_deactivated', 'cost_center_activated',
+    ]);
+
+    const archivedAt = db.fn.now();
+    await db('cost_centers').where('id', first.id).update({ archived_at: archivedAt });
+    await setStatus(first.id, 'active', { status: 409, code: 'COST_CENTER_ARCHIVED' });
+    await addDraft({ ...draft, subscriptionName: 'New Archived Center Assignment' },
+      { status: 400, code: 'INVALID_SUBSCRIPTION_COST_CENTER' });
+    assert.deepEqual((await call(subscriptionsPath + '/catalog?kind=costCenters&departmentId=31')).items, []);
+
+    await db('divisions').where('id', 22).update({ status: 'inactive' });
+    await addCenter({ ...centerInput, costCenterCode: 'FIX-CC-04', buhId: 12, divisionId: 22, departmentId: 33 },
+      { status: 400, code: 'INVALID_ORGANIZATION_INPUT' });
+    assert.deepEqual((await call(subscriptionsPath + '/catalog')).costCenters, []);
+    assert.deepEqual((await call(subscriptionsPath + '/lookups/divisions?buhId=12', { account: 'manager' })).items, []);
+    await addDraft({ ...draft, subscriptionName: 'New Inactive Division Assignment', scopeId: 33, costCenterId: third.id },
+      { status: 400, code: 'INVALID_SUBSCRIPTION_SCOPE' });
+
+    await db('departments').where('id', 31).update({ archived_at: archivedAt });
+    const { item: archivedDetail } = await call(itemPath);
+    assert.equal(archivedDetail.costCenterArchived, true);
+    assert.equal(archivedDetail.costCenterId, first.id);
+    assert.deepEqual((await call(path)).item.subscriptions.map(item => item.id), [saved.id]);
+    const { item: preserved } = await call(itemPath, {
+      method: 'PATCH', body: { ...draft, subscriptionName: 'Preserved Historical Subscription', revision: archivedDetail.revision },
+    });
+    assert.equal(preserved.costCenterId, first.id);
+    assert.equal(preserved.costCenterArchived, true);
   } finally {
     try {
       if (api) await api.close();

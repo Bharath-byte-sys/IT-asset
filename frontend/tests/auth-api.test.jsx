@@ -372,7 +372,7 @@ describe('API authentication routes', () => {
         const view = screen.getByRole('button', { name: 'View BUH 7' });
         const row = within(view.closest('tr'));
         expect(row.getAllByRole('cell').map(cell => cell.textContent)).toEqual([
-            'Hidden in preview', '—', '—', 'Active', 'View',
+            'Hidden in preview', '—', '—', 'Active', '',
         ]);
         expect(screen.getAllByRole('columnheader').map(heading => heading.textContent)).toEqual([
             'BUH Head Employee Code', 'Assigned BUH Head', 'Head’s Division', 'Status', 'Actions',

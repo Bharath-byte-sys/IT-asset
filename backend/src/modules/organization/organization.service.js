@@ -119,6 +119,12 @@ function requireCostCenter(item) {
   return item;
 }
 
+function requireUnarchivedCostCenter(item) {
+  const center = requireCostCenter(item);
+  if (center.archived_at != null) throw conflict('COST_CENTER_ARCHIVED', 'Archived Cost Centers are read-only.');
+  return center;
+}
+
 async function requireCostCenterParent(tx, { departmentId, divisionId, buhId }) {
   if (!divisionId || !buhId) throw invalid('The selected department has no complete BUH and division hierarchy.');
   const department = await tx.findDepartment(departmentId);
@@ -126,7 +132,14 @@ async function requireCostCenterParent(tx, { departmentId, divisionId, buhId }) 
   if (department?.division_id !== divisionId || division?.buh_id !== buhId) {
     throw invalid('The selected department, division and BUH do not match.');
   }
-  await requireActiveBuh(tx, buhId);
+  if (department.status !== 'active' || department.archived_at != null) {
+    throw invalid('Select an active department.');
+  }
+  if (division.status !== 'active' || division.archived_at != null) {
+    throw invalid('Select an active division.');
+  }
+  const buh = await requireActiveBuh(tx, buhId);
+  if (buh.archived_at != null) throw invalid('Select an active BUH.');
 }
 
 const employeeCodeInUse = () => conflict('DUPLICATE_EMPLOYEE_CODE', 'That employee ID is already in use.');
@@ -479,7 +492,7 @@ function createOrganizationService(repository = createOrganizationRepository()) 
 
     updateCostCenter(id, data, readOptions, actorUserId, audit = {}) {
       return transaction(async tx => {
-        const existing = requireCostCenter(await tx.findCostCenter(id));
+        const existing = requireUnarchivedCostCenter(await tx.findCostCenter(id));
         const previous = requireCostCenter(await tx.getCostCenter(id, readOptions));
         if (existing.department_id !== data.departmentId && await tx.isCostCenterLinked(id)) {
           throw conflict('COST_CENTER_DEPARTMENT_LINKED', 'A Cost Center linked to subscriptions cannot move to another department.');
@@ -496,7 +509,7 @@ function createOrganizationService(repository = createOrganizationRepository()) 
 
     updateCostCenterStatus(id, status, readOptions, actorUserId, audit = {}) {
       return transaction(async tx => {
-        requireCostCenter(await tx.findCostCenter(id));
+        requireUnarchivedCostCenter(await tx.findCostCenter(id));
         const previous = requireCostCenter(await tx.getCostCenter(id, readOptions));
         if (status === 'active') {
           const center = requireCostCenter(await tx.getCostCenter(id, readOptions));

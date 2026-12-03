@@ -26,9 +26,14 @@ const privateDir = path.resolve(__dirname, '../../private-imports');
 const stamp = () => new Date().toISOString().replace(/[:.]/gu, '-').slice(0, 19);
 
 async function readReference(db) {
-  const organization = await db('departments as d').leftJoin('divisions as v', 'v.id', 'd.division_id')
-    .leftJoin('buh_master as b', 'b.id', 'v.buh_id').leftJoin('cost_centers as c', 'c.department_id', 'd.id')
-    .where('d.status', 'active').orderBy(['b.buh_code', 'v.division_name', 'd.department_name'])
+  const organization = await db('departments as d').join('divisions as v', 'v.id', 'd.division_id')
+    .join('buh_master as b', 'b.id', 'v.buh_id')
+    .leftJoin('cost_centers as c', function () {
+      this.on('c.department_id', 'd.id').andOnVal('c.status', 'active').andOnNull('c.archived_at');
+    })
+    .where({ 'd.status': 'active', 'v.status': 'active', 'b.status': 'Active' })
+    .whereNull('d.archived_at').whereNull('v.archived_at').whereNull('b.archived_at')
+    .orderBy(['b.buh_code', 'v.division_name', 'd.department_name', 'c.cost_center_code'])
     .select('b.buh_code as buhCode', 'v.division_name as divisionName', 'd.department_name as departmentName', 'c.cost_center_code as costCenterCode');
   const itManagers = (await db('users as u').join('roles as r', 'r.id', 'u.role_id').join('employees as e', 'e.id', 'u.employee_id')
     .where({ 'r.code': 'it_manager', 'u.status': 'active', 'e.is_active': true }).orderBy('e.work_email').select('e.work_email')).map(row => row.work_email);

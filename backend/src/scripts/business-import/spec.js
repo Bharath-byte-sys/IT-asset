@@ -88,7 +88,7 @@ const sheets = [
       ['Billing Cycle', 'billingCycle', { req: true, type: 'list', list: 'billingCycle' }],
       ['Scope', 'scopeType', { req: true, type: 'list', list: 'scope', help: 'Who owns the cost: organization, buh, division, department or unassigned.' }],
       ['Scope Name', 'scopeName', { type: 'text', max: 150, help: 'BUH code, division name or department name. Blank for organization or unassigned.' }],
-      ['Cost Center Code', 'costCenterCode', { type: 'text', max: 50, help: 'Only with Scope = department.' }],
+      ['Cost Center Code', 'costCenterCode', { type: 'text', max: 50, help: 'Optional. Use an active, unarchived Cost Center in the selected Department.' }],
       ['Owner Employee Code', 'ownerEmployeeCode', { type: 'text', max: 40, help: 'Employee code of the business owner.' }],
       ['Responsible IT Manager Email', 'responsibleManagerEmail', { type: 'email', max: 254, help: 'Work email of an active IT Manager account.' }],
       ['External Vendor Account ID', 'externalVendorAccountId', { type: 'text', max: 255 }],

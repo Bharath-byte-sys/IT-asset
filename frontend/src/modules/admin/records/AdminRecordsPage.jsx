@@ -1,4 +1,5 @@
-import { ChevronDown, Columns3, Eye, Filter, FolderOpen, LoaderCircle, Pencil, Plus, Search, X } from 'lucide-react';
+import { ChevronDown, CircleCheck, Columns3, Eye, Filter, FolderOpen, LoaderCircle, Pencil, Plus, Search, Send, ShoppingCart, X } from 'lucide-react';
+import { ActionIconButton } from '../../../components/common/ActionIconButton.jsx';
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { subscriptionApi } from '../../../api/subscription.api.js';
@@ -205,19 +206,15 @@ function ColumnVisibility({ columns, shown, onChange }) {
 }
 export function RecordActions({ name, canEdit, onView, onEdit, showEdit = true, onActivate, onSubmit, onPrepare }) {
     return <div className="admin-records-actions admin-records-nowrap-actions">
-        <button className="admin-records-button" type="button" aria-haspopup="dialog" aria-label={'View ' + name} onClick={onView}>
-            <Eye size={16} aria-hidden="true"/> View
-        </button>
-        {showEdit && <button className="admin-records-button" type="button" aria-label={'Edit ' + name}
-            aria-haspopup={canEdit ? 'dialog' : undefined} disabled={!canEdit} onClick={onEdit}>
-            <Pencil size={16} aria-hidden="true"/> Edit
-        </button>}
-        {onPrepare && <button className="admin-records-button" type="button" aria-haspopup="dialog"
-            aria-label={'Opening Purchase for ' + name} onClick={onPrepare}>Opening Purchase</button>}
-        {onActivate && <button className="admin-records-button" type="button" aria-haspopup="dialog"
-            aria-label={'Save & Activate ' + name} onClick={onActivate}>Save &amp; Activate</button>}
-        {onSubmit && <button className="admin-records-button" type="button" aria-haspopup="dialog"
-            aria-label={'Submit ' + name + ' for approval'} onClick={onSubmit}>Submit for Approval</button>}
+        <ActionIconButton icon={Eye} label="View" aria-haspopup="dialog" aria-label={'View ' + name} onClick={onView}/>
+        {showEdit && <ActionIconButton icon={Pencil} label="Edit" aria-label={'Edit ' + name}
+            aria-haspopup={canEdit ? 'dialog' : undefined} disabled={!canEdit} onClick={onEdit}/>}
+        {onPrepare && <ActionIconButton icon={ShoppingCart} label="Opening Purchase" aria-haspopup="dialog"
+            aria-label={'Opening Purchase for ' + name} onClick={onPrepare}/>}
+        {onActivate && <ActionIconButton icon={CircleCheck} label="Save & Activate" aria-haspopup="dialog"
+            aria-label={'Save & Activate ' + name} onClick={onActivate}/>}
+        {onSubmit && <ActionIconButton icon={Send} label="Submit for Approval" aria-haspopup="dialog"
+            aria-label={'Submit ' + name + ' for approval'} onClick={onSubmit}/>}
     </div>;
 }
 

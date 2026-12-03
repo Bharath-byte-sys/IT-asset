@@ -1,0 +1,40 @@
+// Labels for the values stored by the Phase 2 MySQL schema. Hardware, masters, assignments and returns come from
+// /api/v1/physical-assets; nothing here is sample data.
+export const titleLabel = value => value ? String(value).split('_').map(word => word[0].toUpperCase() + word.slice(1)).join(' ') : '';
+export const sentenceLabel = value => value ? String(value)[0].toUpperCase() + String(value).slice(1).replaceAll('_', ' ') : '';
+
+const statusValues = ['ordered', 'received', 'in_stock', 'available', 'assigned', 'under_inspection', 'under_maintenance',
+    'under_repair', 'damaged', 'lost', 'retired', 'disposed'];
+export const assetStatuses = statusValues.map(titleLabel);
+export const registrationStatuses = ['available', 'in_stock'].map(titleLabel);
+export const conditionValues = ['new', 'good', 'fair', 'poor', 'damaged'];
+export const assetConditions = conditionValues.map(sentenceLabel);
+export const returnOutcomes = ['available', 'under_inspection', 'under_repair', 'damaged', 'retired'].map(titleLabel);
+export const assignmentTypes = ['permanent', 'temporary', 'loan'].map(sentenceLabel);
+export const locationTypes = ['site', 'building', 'floor', 'room', 'store', 'data_center', 'remote', 'other'].map(sentenceLabel);
+export const modelLifecycles = ['active', 'end_of_sale', 'end_of_life', 'inactive'].map(sentenceLabel);
+export const masterStatuses = ['Active', 'Inactive'];
+export const capitalizationLabels = { pending: 'Pending review', capitalized: 'Capitalized', not_capitalized: 'Not applicable' };
+export const depreciationLabels = { straight_line: 'Straight line', written_down_value: 'Written-down value' };
+
+// Official figures leave out fictional sample/test hardware; sample values are reported separately.
+export const officialAssets = assets => assets.filter(asset => !asset.isSample);
+export const sampleAssets = assets => assets.filter(asset => asset.isSample);
+
+// Label shown in the UI → value stored by the API.
+export const storedValue = label => label ? String(label).trim().toLowerCase().replaceAll(' ', '_') : null;
+export const keyForLabel = (labels, label) => Object.keys(labels).find(key => labels[key] === label) ?? null;
+
+// Preview pages (procurement, transfers, exit clearance, warranty, AMC, maintenance, depreciation, disposal and
+// verification) are later milestones: their entries stay in this browser session and never change a persisted asset.
+export const previewKinds = ['procurement', 'transfers', 'clearance', 'stocktake', 'warranties', 'amc', 'maintenance', 'depreciation', 'disposal'];
+
+export function emptyAssetData() {
+    return {
+        status: 'idle', error: '',
+        assets: [], employees: [], organization: [], costCenters: [], vendors: [],
+        masters: { categories: [], manufacturers: [], models: [], locations: [], accessories: [] },
+        records: Object.fromEntries(['assignments', 'returns', ...previewKinds].map(kind => [kind, []])),
+        permissions: { masters: false, register: false, assign: false },
+    };
+}

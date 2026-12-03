@@ -1,3 +1,5 @@
+import { Download, Eye } from 'lucide-react';
+import { ActionIconButton } from '../../components/common/ActionIconButton.jsx';
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { contractApi } from '../../api/subscription-contract.api.js';
 import { ContractActionButtons, ContractResourceStatus, stringFields, useContractResource } from './ContractResource.jsx';
@@ -203,10 +205,12 @@ export function SubscriptionDocuments({ subscriptionId, documentType, relatedRec
                         <small>{contractDocumentTypes[item.documentType] ?? item.documentType} · {item.uploadedAt ?? 'Date unavailable'}</small>
                     </div>
                     <div className="admin-records-actions">
-                        <button className="admin-records-button" type="button" disabled={saving || transfer !== null}
-                            aria-label={'View ' + item.originalFilename} onClick={() => access(item, false)}>View</button>
-                        <button className="admin-records-button" type="button" disabled={saving || transfer !== null}
-                            aria-label={'Download ' + item.originalFilename} onClick={() => access(item, true)}>Download</button>
+                        <ActionIconButton icon={Eye} label="View" disabled={saving || transfer !== null}
+                            loading={transfer === item.id}
+                            aria-label={'View ' + item.originalFilename} onClick={() => access(item, false)}/>
+                        <ActionIconButton icon={Download} label="Download" disabled={saving || transfer !== null}
+                            loading={transfer === item.id}
+                            aria-label={'Download ' + item.originalFilename} onClick={() => access(item, true)}/>
                     </div>
                 </li>)}
             </ul> : <p>No documents have been uploaded.</p>}

@@ -1,4 +1,5 @@
-import { BadgeCheck, CircleOff, FolderOpen, LoaderCircle, LogOut, Plus, Upload, Users } from 'lucide-react';
+import { ArrowLeftRight, BadgeCheck, CircleOff, Eye, FolderOpen, LoaderCircle, LogOut, Pencil, Plus, Power, PowerOff, Upload, Users } from 'lucide-react';
+import { ActionIconButton } from '../../../components/common/ActionIconButton.jsx';
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { employeesApi } from '../../../api/employees.api.js';
@@ -83,8 +84,8 @@ function EmployeeMetrics({ summary }) {
 function EmployeeRow({ employee, employeeCodesHidden, developmentPreview, actions, open }) {
     const { id, fullName, isActive, exitDate } = employee;
     const allowed = action => actions[action] === true && employee.actions?.[action] !== false;
-    const button = (mode, label, name = label + ' ' + fullName) => <button type="button" className="admin-records-button"
-        aria-haspopup="dialog" aria-label={name} onClick={event => open(mode, event, employee)}>{label}</button>;
+    const button = (mode, label, icon, tone, name = label + ' ' + fullName) => <ActionIconButton icon={icon} label={label}
+        tone={tone} aria-haspopup="dialog" aria-label={name} onClick={event => open(mode, event, employee)}/>;
     return <tr key={id}>
         <td>{employeeCodeLabel(employee.employeeCode, developmentPreview, employeeCodesHidden)}</td>
         <td>{fullName}</td>
@@ -96,12 +97,12 @@ function EmployeeRow({ employee, employeeCodesHidden, developmentPreview, action
         <td>{employee.reportingManager?.fullName ?? '—'}</td>
         <td><span className="admin-records-status-badge" data-status={employee.employmentStatus}>{statusLabel(employee.employmentStatus)}</span></td>
         <td><div className="organization-cell-actions">
-            {button('view', 'View')}
-            {allowed('edit') && button('edit', 'Edit')}
-            {allowed('transfer') && isActive && !exitDate && button('transfer', 'Transfer')}
-            {allowed('deactivate') && isActive && !exitDate && button('deactivate', 'Deactivate')}
-            {allowed('activate') && !isActive && !exitDate && button('activate', 'Activate')}
-            {allowed('markExited') && !exitDate && button('exit', 'Mark Exited', 'Mark ' + fullName + ' exited')}
+            {button('view', 'View', Eye)}
+            {allowed('edit') && button('edit', 'Edit', Pencil)}
+            {allowed('transfer') && isActive && !exitDate && button('transfer', 'Transfer', ArrowLeftRight)}
+            {allowed('deactivate') && isActive && !exitDate && button('deactivate', 'Deactivate', PowerOff, 'danger')}
+            {allowed('activate') && !isActive && !exitDate && button('activate', 'Activate', Power)}
+            {allowed('markExited') && !exitDate && button('exit', 'Mark Exited', LogOut, 'danger', 'Mark ' + fullName + ' exited')}
         </div></td>
     </tr>;
 }

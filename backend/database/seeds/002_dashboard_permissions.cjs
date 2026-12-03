@@ -3,6 +3,9 @@
 const dashboardPolicy = require('../../src/modules/dashboard/dashboard.permissions.json');
 const { ensureOrganizationPermission } = require('../../src/modules/organization/organization.permissions.js');
 const { permissions: organizationAccessPermissions } = require('../../src/modules/organization-access/organization-access.policy.js');
+// Phase 2 grants are provisioned by migration 20261205000001 and are not part of this baseline matrix.
+const { allPermissionCodes: physicalAssetPermissions } = require('../../src/modules/physical-assets/physical-asset.policy.js');
+const { ensurePhysicalAssetPermissions } = require('../../src/modules/physical-assets/physical-asset.provision.js');
 
 const permissionsByRole = new Map(Object.entries(dashboardPolicy).map(([role, { permission, capabilities }]) =>
   [role, new Set([permission, ...capabilities])]));
@@ -52,6 +55,7 @@ exports.seed = async function seed(knex) {
     const readDashboardGrants = async () => (await readGrants()).filter(({ role_id, code }) => {
       const role = roleCodesById.get(role_id);
       return !(role === 'business_user' && code === organizationAccessPermissions.viewFinance)
+        && !physicalAssetPermissions.includes(code)
         && !dashboardPolicy[role].optionalCapabilities?.includes(code);
     });
     for (const { role_id, code } of await readDashboardGrants()) {
@@ -83,6 +87,7 @@ exports.seed = async function seed(knex) {
     if (missingGrants.length) await transaction('role_permissions').insert(missingGrants);
     await ensureOrganizationPermission(transaction);
     await ensureBusinessFinancePermission(transaction, roles.find(({ code }) => code === 'business_user').id);
+    await ensurePhysicalAssetPermissions(transaction);
 
     const savedGrants = await readDashboardGrants();
     if (savedGrants.length !== expectedGrantCount || savedGrants.some(({ role_id, code }) =>

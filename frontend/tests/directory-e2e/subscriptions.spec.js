@@ -43,21 +43,24 @@ async function useSubscriptionResponses(page) {
     const buhs = [
         { id: 51, buhCode: 'TEST-BUH-051', headEmployee: { fullName: 'Test BUH Head' }, status: 'Active' },
         { id: 52, buhCode: 'TEST-BUH-052', headEmployee: { fullName: 'Test Alternate Head' }, status: 'Active' },
+        { id: 53, buhCode: 'TEST-BUH-053', headEmployee: { fullName: 'Retired BUH Head' }, status: 'Inactive' },
     ];
     const divisions = [
-        { id: 41, divisionName: 'Test Division', buh: null },
-        { id: 42, divisionName: 'Test Managed Division', buh: buhs[0] },
-        { id: 43, divisionName: 'Test Alternate Division', buh: buhs[1] },
+        { id: 41, divisionName: 'Test Division', buh: null, status: 'active' },
+        { id: 42, divisionName: 'Test Managed Division', buh: buhs[0], status: 'active' },
+        { id: 43, divisionName: 'Test Alternate Division', buh: buhs[1], status: 'active' },
+        { id: 44, divisionName: 'Retired Division', buh: buhs[0], status: 'inactive' },
     ];
     const departments = [
-        { id: 62, departmentName: 'Test Department', division: divisions[1], buh: buhs[0] },
-        { id: 63, departmentName: 'Test Alternate Department', division: divisions[2], buh: buhs[1] },
+        { id: 62, departmentName: 'Test Department', division: divisions[1], buh: buhs[0], status: 'active' },
+        { id: 63, departmentName: 'Test Alternate Department', division: divisions[2], buh: buhs[1], status: 'active' },
+        { id: 64, departmentName: 'Retired Department', division: divisions[1], buh: buhs[0], status: 'inactive' },
     ];
     const costCenters = [
         { id: 201, departmentId: 62, costCenterCode: 'TEST-201', costCenterName: 'First Test Center', status: 'active' },
         { id: 202, departmentId: 63, costCenterCode: 'TEST-202', costCenterName: 'Second Test Center', status: 'active' },
     ];
-    const state = { items: [...subscriptions], costCenters, unavailable: false, canEdit: true, reads: 0,
+    const state = { items: [...subscriptions], buhs, divisions, departments, costCenters, unavailable: false, canEdit: true, reads: 0,
         detailReads: 0, detailFailure: false, departmentReadFailure: undefined, saveFailure: false, catalogReads: 0, writes: [] };
     await page.route('**/api/v1/**', async route => {
         const request = route.request();
@@ -75,7 +78,7 @@ async function useSubscriptionResponses(page) {
             state.catalogReads++;
             return route.fulfill({ json: catalogChoices(url.searchParams, {
                 vendors: suppliers, products: products.filter(product => product.categoryName !== 'Domain Registration'),
-                costCenters: costCenters.filter(center => center.status === 'active'),
+                costCenters: costCenters.filter(center => center.status === 'active' && !center.archived),
                 owners: [{ id: 81, fullName: 'Contract Owner' },
                     ...Array.from({ length: 60 }, (_, index) => ({ id: 300 + index, fullName: 'Fixture Owner ' + (index + 1) }))],
                 responsibleManagers: [{ id: 91, fullName: 'Test Manager' }],
@@ -86,10 +89,11 @@ async function useSubscriptionResponses(page) {
                 },
             }) });
         }
-        if (path === '/org/buh') return route.fulfill({ json: { items: buhs } });
+        if (path === '/org/buh') return route.fulfill({ json: { items: buhs.filter(item => !item.archived) } });
         if (path === '/org/divisions') {
             const buhId = url.searchParams.get('buhId');
-            return route.fulfill({ json: { items: buhId ? divisions.filter(item => String(item.buh?.id) === buhId) : divisions } });
+            return route.fulfill({ json: { items: divisions.filter(item =>
+                !item.archived && (!buhId || String(item.buh?.id) === buhId)) } });
         }
         if (path === '/org/departments') {
             const buhId = url.searchParams.get('buhId');
@@ -98,7 +102,8 @@ async function useSubscriptionResponses(page) {
                 status: 503, json: { error: { code: 'UNAVAILABLE', message: 'The department directory is unavailable.' } },
             });
             return route.fulfill({ json: { items: departments.filter(item =>
-                (!buhId || String(item.buh?.id) === buhId) && (!divisionId || String(item.division?.id) === divisionId)) } });
+                !item.archived && (!buhId || String(item.buh?.id) === buhId)
+                && (!divisionId || String(item.division?.id) === divisionId)) } });
         }
         if (path === '/auth/csrf') return route.fulfill({ json: { csrfToken: 'test-csrf' } });
         if (/^\/subscriptions\/\d+\/approval-history$/u.test(path) && method === 'GET') {
@@ -163,7 +168,7 @@ async function useSubscriptionResponses(page) {
             });
             const saved = state.items.find(row => row.id === detailId);
             const center = costCenters.find(row => row.id === saved.costCenterId);
-            const item = { ...saved, costCenterStatus: center?.status, ...(detailId === 1 && {
+            const item = { ...saved, costCenterStatus: center?.status, costCenterArchived: center?.archived, ...(detailId === 1 && {
                 sourceIdentifier: 'test-workspace.example', sourceRecordType: 'website_tracking',
             }) };
             return route.fulfill({ json: { item, actions: { edit: state.canEdit && item.status === 'draft' } } });
@@ -202,8 +207,9 @@ test('register displays saved subscriptions and their available fields after rel
     await expect(division.getByRole('cell')).toHaveText([
         'Test Division Draft', 'Test Services Vendor', 'Test Workflow Tool', 'Yearly',
         'Pending ownership', 'Test Division', 'Not scoped', 'COS', '$15.00 / month (monthly equivalent) \u00b7 Unverified source',
-        'Not set', 'Draft', 'View Edit',
+        'Not set', 'Draft', '',
     ]);
+    await expect(division.getByRole('button', { name: /^(View|Edit) Test Division Draft$/ })).toHaveCount(2);
     const optionalColumns = ['Subscription ID', 'Plan', 'Subscription Owner', 'Purchased Seats', 'Allocated Seats', 'Available Seats'];
     await page.getByRole('button', { name: 'Columns', exact: true }).click();
     const columnOptions = page.getByRole('group', { name: 'Show more columns' });
@@ -217,7 +223,7 @@ test('register displays saved subscriptions and their available fields after rel
     await expect(division.getByRole('cell')).toHaveText([
         '1', 'Test Division Draft', 'Test Services Vendor', 'Test Workflow Tool', 'Yearly',
         'Pending ownership', 'Test Division', 'Not scoped', 'COS', '$15.00 / month (monthly equivalent) \u00b7 Unverified source',
-        'Not set', 'Operations', 'Contract Owner', '10', '0', '10', 'Draft', 'View Edit',
+        'Not set', 'Operations', 'Contract Owner', '10', '0', '10', 'Draft', '',
     ]);
     for (const column of optionalColumns) await columnOptions.getByRole('checkbox', { name: column, exact: true }).uncheck();
     await page.keyboard.press('Escape');
@@ -684,8 +690,13 @@ test('cost center choices follow the department and preserve an existing inactiv
     const buh = add.getByRole('combobox', { name: 'BUH', exact: true });
     const division = add.getByRole('combobox', { name: 'Division', exact: true });
     const department = add.getByRole('combobox', { name: 'Department', exact: true });
+    await expect(buh.getByRole('option', { name: 'Retired BUH Head' })).toHaveCount(0);
     await buh.selectOption('51');
+    await expect(division).toBeEnabled();
+    await expect(division.getByRole('option', { name: 'Retired Division' })).toHaveCount(0);
     await division.selectOption('42');
+    await expect(department).toBeEnabled();
+    await expect(department.getByRole('option', { name: 'Retired Department' })).toHaveCount(0);
     await department.selectOption('62');
     const centerOptions = add.getByRole('listbox', { name: 'Cost Center', exact: true });
     await center.click();
@@ -722,9 +733,29 @@ test('cost center choices follow the department and preserve an existing inactiv
     await expect(edit).toBeHidden();
     expect(state.writes.at(-1).draft.costCenterId).toBe(202);
 
+    state.buhs.find(item => item.id === 52).archived = true;
+    state.divisions.find(item => item.id === 43).archived = true;
+    state.departments.find(item => item.id === 63).archived = true;
+    state.costCenters.find(item => item.id === 202).archived = true;
+    await page.reload();
+    await row.getByRole('button', { name: 'View Test Cost Center Draft' }).click();
+    await expect(view.getByText(/Second Test Center \(Archived\)/u)).toBeVisible();
+    await view.getByRole('button', { name: 'Close', exact: true }).click();
+
     await row.getByRole('button', { name: 'Edit Test Cost Center Draft' }).click();
     await edit.getByText('Additional details', { exact: true }).click();
-    await expect(savedCenter).toHaveValue(/Second Test Center/u);
+    await expect(edit.getByRole('combobox', { name: 'BUH', exact: true })).toHaveValue('52');
+    await expect(edit.getByRole('combobox', { name: 'Division', exact: true })).toHaveValue('43');
+    await expect(edit.getByRole('combobox', { name: 'Department', exact: true })).toHaveValue('63');
+    await expect(savedCenter).toHaveValue(/Second Test Center \(Archived\)/u);
+    await expect(savedCenter).toBeDisabled();
+    await edit.getByRole('button', { name: 'Save as Draft' }).click();
+    await expect(edit).toBeHidden();
+    expect(state.writes.at(-1).draft).toMatchObject({ scopeId: 63, costCenterId: 202 });
+
+    await row.getByRole('button', { name: 'Edit Test Cost Center Draft' }).click();
+    await edit.getByText('Additional details', { exact: true }).click();
+    await expect(savedCenter).toHaveValue(/Second Test Center \(Archived\)/u);
     await edit.getByRole('combobox', { name: 'Organizational scope' }).selectOption('unassigned');
     await expect(savedCenter).toHaveValue('');
     await edit.getByRole('button', { name: 'Save as Draft' }).click();

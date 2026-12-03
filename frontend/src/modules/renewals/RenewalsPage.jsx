@@ -1,4 +1,5 @@
 import { Eye } from 'lucide-react';
+import { ActionIconButton } from '../../components/common/ActionIconButton.jsx';
 import { useEffect, useId, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { renewalsApi } from '../../api/renewals.api.js';
@@ -78,10 +79,8 @@ function RenewalRow({ item, onView }) {
             {label === 'Renewal Status' && item.expired && item.renewalStatus !== 'expired' &&
                 <small className="renewal-row-note">Contract expired</small>}
         </td>)}
-        <td><button type="button" className="admin-records-button" aria-haspopup="dialog"
-            aria-label={'View renewal for ' + item.subscriptionName} onClick={event => onView(item, event.currentTarget)}>
-            <Eye size={16} aria-hidden="true"/> View
-        </button></td>
+        <td><ActionIconButton icon={Eye} label="View" aria-haspopup="dialog"
+            aria-label={'View renewal for ' + item.subscriptionName} onClick={event => onView(item, event.currentTarget)}/></td>
     </tr>;
 }
 

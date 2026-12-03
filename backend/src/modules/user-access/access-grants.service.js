@@ -1,5 +1,6 @@
 'use strict';
 
+const { grantableByRole: physicalAssetGrants } = require('../physical-assets/physical-asset.policy.js');
 const { createHash } = require('node:crypto');
 const { getDatabase } = require('../../config/database.js');
 const { AuthError } = require('../auth/auth.service.js');
@@ -34,6 +35,8 @@ const permissionModules = {
 };
 const supportedGrants = Object.fromEntries(ROLES.map(code => [code, new Set(getDashboardPolicy(code).allowedPermissions)]));
 supportedGrants.business_user.add('organization.finance.view');
+// Phase 2 physical asset permissions are granted per role outside the Phase 1 dashboard matrix.
+for (const [role, codes] of Object.entries(physicalAssetGrants)) codes.forEach(code => supportedGrants[role]?.add(code));
 const protectedAdminPermissions = new Set(['dashboard.admin.view', 'users.manage', 'roles.manage', 'settings.manage', 'employees.view']);
 const scopeTargets = { buh: 'buh_id', division: 'division_id', department: 'department_id' };
 

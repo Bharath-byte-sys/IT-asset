@@ -1,4 +1,5 @@
 import { Download, Eye, FileClock, LoaderCircle, Search, X } from 'lucide-react';
+import { ActionIconButton } from '../../../components/common/ActionIconButton.jsx';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { auditApi } from '../../../api/audit.api.js';
 import { AdminDataTable } from '../records/AdminDataTable.jsx';
@@ -128,8 +129,8 @@ export function AuditLogsPage() {
                 <td><span className="audit-page__tag">{entry.module}</span></td><td>{entry.action}</td>
                 <td>{entry.recordId ?? '—'}</td><td><time dateTime={entry.occurredAt}>{displayedDate(entry.occurredAt)}</time></td>
                 <td className="audit-page__remarks">{entry.remarks || '—'}</td>
-                <td><button className="admin-records-button" type="button" aria-haspopup="dialog"
-                    aria-label={'View audit event ' + entry.id} onClick={() => setSelected(entry)}><Eye size={16} aria-hidden="true"/> View Details</button></td>
+                <td><ActionIconButton icon={Eye} label="View Details" aria-haspopup="dialog"
+                    aria-label={'View audit event ' + entry.id} onClick={() => setSelected(entry)}/></td>
             </tr>)}
         </AdminDataTable>
         {!entries.length && <div id={statusId} className="admin-records-empty" role="status">

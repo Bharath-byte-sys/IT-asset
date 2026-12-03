@@ -1,4 +1,5 @@
 import { Check, CircleSlash, Clock3, ClipboardList, CornerDownLeft, Eye, Settings, X } from 'lucide-react';
+import { ActionIconButton } from '../../components/common/ActionIconButton.jsx';
 import { useEffect, useId, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { approvalsApi } from '../../api/approvals.api.js';
@@ -155,10 +156,8 @@ export function ApprovalRequestsPage({ workspace }) {
                 loading={!current} serverPagination={pageControls} className="admin-records-table approval-table">
                 {data?.items.map(item => <tr key={item.id}>
                     {columns.map(([field]) => <td key={field}>{cellValue(item, field)}</td>)}
-                    <td><button type="button" className="admin-records-button" aria-haspopup="dialog"
-                        aria-label={'View request #' + item.id} onClick={event => openRequest(item.id, event.currentTarget)}>
-                        <Eye size={16} aria-hidden="true"/> View
-                    </button></td>
+                    <td><ActionIconButton icon={Eye} label="View" aria-haspopup="dialog"
+                        aria-label={'View request #' + item.id} onClick={event => openRequest(item.id, event.currentTarget)}/></td>
                 </tr>)}
             </AdminDataTable>
             {!current && <div className="admin-records-empty"><p role="status">Loading approval requests…</p></div>}

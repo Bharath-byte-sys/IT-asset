@@ -12,8 +12,8 @@ const domainVendor = { id: 2, vendorName: 'Fixture Registrar', status: 'active',
 const product = { id: 4, productName: 'Fixture Software', vendorId: 1, vendorName: vendor.vendorName, categoryName: 'Software', status: 'active' };
 const domainProduct = { id: 5, productName: 'Domain Registration', vendorId: 2, status: 'active' };
 const buh = { id: 7, status: 'Active', buhCode: 'FIXTURE-BUH', headEmployee: { fullName: 'Fixture Head' } };
-const division = { id: 8, divisionName: 'Fixture Division', buh: { id: buh.id } };
-const department = { id: 9, departmentName: 'Fixture Department', division: { id: division.id }, buh: { id: buh.id } };
+const division = { id: 8, divisionName: 'Fixture Division', buh: { id: buh.id }, status: 'active' };
+const department = { id: 9, departmentName: 'Fixture Department', division: { id: division.id }, buh: { id: buh.id }, status: 'active' };
 const sourceEntry = { sourceKey: 'SRC-001', identifier: 'source-account@example.test', billingCycle: 'Monthly',
     monthlyInrAmount: 100, monthlyUsdAmount: 1.2, division: division.divisionName, department: department.departmentName,
     sourceHead: 'Fixture Head', financeTerms: 'COS' };
