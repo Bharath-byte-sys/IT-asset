@@ -20,14 +20,76 @@ export const amountText = (currency, amount) =>
     currency === 'INR' ? inrFormat.format(amount) : currency + ' ' + moneyFormat.format(amount);
 
 export const notActivatedNote = 'Subscription not activated';
+export const unavailableText = 'Not available';
+export const unverifiedBadge = 'Unverified';
 
-// Confirmed monthly cost comes only from verified financial periods; a vendor whose subscriptions are all Drafts has none yet.
-export function monthlyCostState(vendor) {
-    if (vendor.monthlyCost?.length) return { text: monthlyCostText(vendor.monthlyCost) };
-    if (vendor.subscriptionCount > 0 && vendor.draftSubscriptionCount === vendor.subscriptionCount) {
-        return { text: '—', note: notActivatedNote };
+const plural = (count, noun) => count + ' ' + noun + (count === 1 ? '' : 's');
+
+// Verified Monthly Cost comes only from posted financial periods of Active, non-sample subscriptions.
+export function verifiedCostState(vendor) {
+    const cost = vendor.verifiedMonthlyCost ?? vendor.monthlyCost;
+    if (cost?.length) return { text: monthlyCostText(cost) };
+    // The API names each exact reason and the affected subscriptions.
+    const reasons = (vendor.verifiedCostReasons ?? []).map(reason => reason.message).filter(Boolean);
+    if (reasons.length) return { text: unavailableText, note: reasons.join(' '), reasons };
+    const drafts = vendor.draftSubscriptionCount ?? 0;
+    const samples = vendor.sampleSubscriptionCount ?? 0;
+    const notes = [];
+    if (!vendor.subscriptionCount) notes.push('No subscriptions');
+    else if (drafts === vendor.subscriptionCount) notes.push(notActivatedNote);
+    else {
+        if (drafts) notes.push(plural(drafts, 'subscription') + ' not activated');
+        if (samples) notes.push(plural(samples, 'sample subscription') + ' excluded from official reporting');
+        if (!drafts && !samples) notes.push('No verified financial history');
     }
-    return { text: 'Not provided' };
+    return { text: unavailableText, note: notes.join('. ') };
+}
+
+// Source Monthly Estimate: unverified workbook or entered amounts of subscriptions not yet activated.
+export function sourceEstimateState(vendor) {
+    const missing = vendor.costUnavailableSubscriptionIds ?? [];
+    const missingNote = missing.length
+        ? 'No usable amount for subscription ' + missing.map(id => '#' + id).join(', ') : '';
+    if (vendor.sourceMonthlyEstimate?.length) {
+        const count = vendor.sourceEstimateSubscriptionCount ?? 0;
+        return {
+            text: monthlyCostText(vendor.sourceMonthlyEstimate), badge: unverifiedBadge,
+            note: ['Unverified estimate from ' + plural(count, 'subscription') + ', not used in official reporting', missingNote]
+                .filter(Boolean).join('. '),
+        };
+    }
+    return { text: unavailableText, note: missingNote };
+}
+
+export const estimatedBadge = 'Estimated';
+
+// Monthly Cost: the posted cost of Active subscriptions plus, until they are activated, the prices saved on Drafts.
+// Currencies stay separate; an amount that includes Draft prices carries the Estimated badge.
+export function monthlyCostState(vendor) {
+    const verified = vendor.verifiedMonthlyCost ?? vendor.monthlyCost ?? [];
+    const estimate = vendor.sourceMonthlyEstimate ?? [];
+    if (!estimate.length) return verifiedCostState(vendor);
+    const totals = new Map();
+    for (const { currency, amount } of [...verified, ...estimate]) {
+        const [whole, fraction = ''] = String(amount).split('.');
+        totals.set(currency, (totals.get(currency) ?? 0n) + BigInt(whole + fraction.padEnd(2, '0').slice(0, 2)));
+    }
+    const combined = [...totals.keys()].sort().map(currency => {
+        const cents = String(totals.get(currency)).padStart(3, '0');
+        return { currency, amount: cents.slice(0, -2) + '.' + cents.slice(-2) };
+    });
+    const count = vendor.sourceEstimateSubscriptionCount ?? 0;
+    const missing = vendor.costUnavailableSubscriptionIds ?? [];
+    return {
+        text: monthlyCostText(combined), badge: estimatedBadge,
+        note: [
+            (verified.length ? 'Includes ' : 'From ') + 'the unverified price saved on ' + plural(count, 'Draft subscription')
+                + '; it becomes the confirmed cost once the purchase is approved and activated',
+            missing.length ? 'No price saved for subscription ' + missing.map(id => '#' + id).join(', ') : '',
+        ].filter(Boolean).join('. '),
+        reasons: (vendor.verifiedCostReasons ?? []).map(reason => reason.message).filter(Boolean),
+        reasonsLabel: 'Why this is still an estimate',
+    };
 }
 
 export function monthlyCostText(monthlyCost) {

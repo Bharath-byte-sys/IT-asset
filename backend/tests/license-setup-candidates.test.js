@@ -63,6 +63,12 @@ function fixture(t, options = {}) {
     if (sql.includes('from ' + quoted('subscription_terms') + ' as ' + quoted('t')) && sql.includes('financial_history')) {
       return state.records;
     }
+    if (sql.includes('from ' + quoted('subscription_financial_history') + ' as ' + quoted('f'))) {
+      assert.match(sql, /effective_to.*for update/u);
+      const [subscriptionId, effectiveFrom] = bindings;
+      assert.equal(subscriptionId, subscription.id);
+      return state.records.find(period => period.effectiveTo == null || period.effectiveTo >= effectiveFrom);
+    }
     if (sql.includes('from ' + quoted('subscription_terms'))) return { billing_cycle: subscription.billingCycle };
     if (sql.includes('from ' + quoted('license_types'))) return readOnly ? [type] : type;
     if (sql.includes('from ' + quoted('subscription_license_pools') + ' as ' + quoted('pool'))) {

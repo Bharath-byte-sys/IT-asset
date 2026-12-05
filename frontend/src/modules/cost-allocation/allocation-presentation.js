@@ -19,11 +19,9 @@ export function departmentLabel(department) {
 
 export function availableMethods(subscription) {
     const { departmentId, pricingModel, seatlessPurchase } = subscription;
-    return Object.keys(allocationMethods).filter(method => {
-        if (method === 'dedicated') return departmentId != null;
-        if (seatlessPurchase) return method === 'equal' || method === 'percentage' || (method === 'manual' && pricingModel === 'fixed');
-        if (!pricingModel) return false;
-        if (method === 'seat_based') return pricingModel !== 'fixed';
-        return pricingModel !== 'per_seat';
-    });
+    const choices = departmentId != null ? ['dedicated'] : [];
+    if (seatlessPurchase) return [...choices, 'equal', 'percentage', ...(pricingModel === 'fixed' ? ['manual'] : [])];
+    if (pricingModel === 'per_seat') return [...choices, 'seat_based'];
+    if (pricingModel === 'fixed') return [...choices, ...targetMethods];
+    return choices;
 }

@@ -13,7 +13,8 @@ const snapshot = {
 const initialDraft = {
     id: 52, subscriptionName: 'Engineering Service', status: 'draft', billingCycle: 'monthly',
     vendorId: 2, vendorName: 'Publisher', productId: 3, productName: 'Engineering Suite',
-    scopeType: 'unassigned', revision: 'a'.repeat(64), currency: null,
+    ownerEmployeeId: 43, ownerName: 'Service Owner', responsibleManagerUserId: 44, responsibleManagerName: 'Fixture Manager',
+    scopeType: 'organization', revision: 'a'.repeat(64), currency: null,
 };
 const baseItem = {
     id: 101, requestType: 'subscription', subscriptionId: initialDraft.id, renewalId: null,
@@ -46,6 +47,14 @@ async function fixture(page, { manager = false, unconfigured = false } = {}) {
     const actions = item => item.status !== 'pending' ? {} : manager ? { withdraw: true }
         : { approve: true, reject: true, return: true };
     const view = item => ({ ...item, actions: actions(item) });
+    const subscriptionActions = () => {
+        const edit = manager && state.draft.status === 'draft';
+        const policy = state.policy;
+        return { edit, ...(edit && { preparePurchase: true }), ...(edit && policy && {
+            submit: true, canReviewPurchase: true,
+            approvalPolicy: { mode: policy.mode, thresholdAmount: policy.thresholdAmount, currency: policy.currency },
+        }) };
+    };
     const current = () => ({ policy: state.policy, approvers: state.approvers,
         candidates: [{ id: 65, displayName: 'Fixture Admin' }], canConfigure: !manager });
 
@@ -61,7 +70,7 @@ async function fixture(page, { manager = false, unconfigured = false } = {}) {
             configuration: { paymentReminderConfigured: false, unusedCapacityConfigured: false, missing: [] },
             pagination: { page: 1, pageSize: 5, total: 0, totalPages: 1 } });
         if (path === '/dashboards/' + (manager ? 'it-manager' : 'admin')) return json({ user, role: user.role, capabilities: staffDashboardGrants[user.role] });
-        if (path === '/subscriptions') return json({ items: [state.draft], actions: { edit: manager, submit: manager } });
+        if (path === '/subscriptions') return json({ items: [state.draft], actions: subscriptionActions() });
         if (path === '/subscriptions/52' && method === 'PATCH') {
             expect(request.headers()['x-csrf-token']).toBe('approval-fixture-csrf');
             const payload = request.postDataJSON();
@@ -69,9 +78,7 @@ async function fixture(page, { manager = false, unconfigured = false } = {}) {
             state.draft = { ...state.draft, ...payload, revision: 'b'.repeat(64) };
             return json({ item: state.draft });
         }
-        if (path === '/subscriptions/52') return json({ item: state.draft, actions: {
-            edit: state.draft.status === 'draft', submit: manager && state.draft.status === 'draft',
-        } });
+        if (path === '/subscriptions/52') return json({ item: state.draft, actions: subscriptionActions() });
         if (path === '/licenses/types') return json({
             items: [{ id: 71, code: 'named', name: 'Named user', status: 'active' }],
         });
@@ -206,6 +213,8 @@ test('Configuration starts unconfigured and persists the explicitly selected thr
     await expect(page.getByText('Approval policy is awaiting configuration.', { exact: false })).toBeVisible();
     await page.getByRole('button', { name: 'Configure policy' }).click();
     await expect(page.getByText('No approval policy is configured.')).toBeVisible();
+    await expect(page.getByText(/conservative implementation default is: an IT Manager submits, an authorized IT Admin decides/)).toBeVisible();
+    await expect(page.getByText(/^Production authorization: this setting records the application rule only\./)).toBeVisible();
     await expect(page.getByRole('button', { name: 'Save approval policy' })).toBeDisabled();
     await page.getByLabel('Approval rule for new subscriptions').selectOption('threshold');
     await page.getByLabel('Threshold amount').fill('1250.25');
@@ -214,6 +223,7 @@ test('Configuration starts unconfigured and persists the explicitly selected thr
     await page.getByRole('button', { name: 'Save approval policy' }).click();
     await expect(page.getByText('Approval policy saved.')).toBeVisible();
     await expect(page.getByText('Approval required above a threshold of USD 1250.25.')).toBeVisible();
+    await expect(page.getByText(/^Production authorization: this setting records the application rule only\./)).toBeVisible();
     expect(state.writes).toEqual([{ method: 'PUT', path: '/approvals/settings', payload: {
         expectedRevision: null, mode: 'threshold', thresholdAmount: '1250.25', currency: 'USD', approverUserIds: [65],
     } }]);
@@ -230,6 +240,8 @@ test('Manager submits their saved draft with purchase terms, sees the pending lo
     const future = new Date(Date.now() + 86_400_000 * 30).toISOString().slice(0, 10);
     await purchase.getByText('Subscription configuration', { exact: true }).click();
     await purchase.getByLabel('Plan name', { exact: true }).fill('Professional');
+    await purchase.getByLabel('Subscription start date', { exact: true }).fill(today);
+    await purchase.getByLabel('Billing start date', { exact: true }).fill(today);
     await purchase.getByLabel('Renewal date', { exact: true }).fill(future);
     await purchase.getByText('Purchase and activation', { exact: true }).click();
     await purchase.getByRole('combobox', { name: 'License type', exact: true }).selectOption('71');
@@ -256,7 +268,7 @@ test('Manager submits their saved draft with purchase terms, sees the pending lo
     await expect(dialog(page).getByText('Request withdrawn.')).toBeVisible();
     await expect(dialog(page).getByRole('listitem').filter({ hasText: 'Vendor updated the quote.' })).toBeVisible();
     expect(state.writes[0]).toMatchObject({ path: '/subscriptions/52', method: 'PATCH', payload: {
-        revision: initialDraft.revision, planName: 'Professional', renewalDate: future,
+        revision: initialDraft.revision, planName: 'Professional', startDate: today, billingStartDate: today, renewalDate: future,
     } });
     expect(state.writes[1]).toMatchObject({ path: '/subscriptions/52/submit', method: 'POST', payload: {
         revision: 'b'.repeat(64), planName: 'Professional', purchasedQuantity: 6, unitPrice: '12.00', currency: 'USD', verified: true,

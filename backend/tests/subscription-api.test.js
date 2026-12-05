@@ -38,7 +38,7 @@ async function api(t, repository, { employeeCodePasswordsEnabled = false, purcha
   app.use(express.json());
   const loadPermissions = async id => permissions.get(id) ?? [];
   app.use('/api/v1', createApiRoutes(auth, loadPermissions, undefined, undefined, undefined,
-    createSubscriptionService({ purchaseApprovalMode: async () => null, ...repository }, purchase)));
+    createSubscriptionService({ purchaseApprovalOptions: async () => ({ policy: null }), ...repository }, purchase)));
   app.use(errorHandler);
   const server = createServer(app);
   const listening = once(server, 'listening');
@@ -178,6 +178,11 @@ test('subscription reads expose Finance Terms and calendar renewal dates and kee
   const rows = [base, withRenewal];
   builder.client.runner = query => ({ async run() {
     const compiled = query.toSQL();
+    // Draft detail reads its purchase readiness evidence separately: no invoices, documents, requests or policy in this fixture.
+    if (/from `(subscription_invoices|subscription_documents|approval_requests|app_settings)`/u.test(compiled.sql)) {
+      return compiled.sql.includes('count(*)') ? { n: 0 } : undefined;
+    }
+    if (/^select `internal_notes` as `internalNotes` from `subscriptions`/u.test(compiled.sql)) return { internalNotes: null };
     assert.ok(compiled.sql.includes("DATE_FORMAT(t.renewal_date, '%Y-%m-%d') as renewalDate"));
     assert.match(compiled.sql, /TRIM\(t\.status\) = 'current'/u);
     if (compiled.method === 'first') return rows.find(row => row.id === compiled.bindings.find(Number.isInteger));
@@ -306,7 +311,7 @@ test('draft mutations require an IT Admin write grant, full session, verified or
   }
   assert.equal(writes, 2);
   assert.deepEqual(await (await request('/subscriptions', { token: full })).json(),
-    { items: [], actions: { create: true, edit: true, editActive: true } });
+    { items: [], actions: { create: true, edit: true, editActive: true, preparePurchase: true } });
   assert.deepEqual(await (await request('/subscriptions/2', { token: full })).json(),
     { item: { id: 2, status: 'active' }, actions: { create: true, edit: true } });
 });
@@ -343,7 +348,7 @@ test('Manager grants independently control create and edit for subscriptions and
       [canCreate, { create: true, edit: false }], [canEdit, { create: false, edit: true }]]) {
       const listing = await request(path, { token });
       assert.equal(listing.status, 200);
-      assert.deepEqual((await listing.json()).actions, { ...flags, ...(flags.edit && { editActive: true }) });
+      assert.deepEqual((await listing.json()).actions, { ...flags, ...(flags.edit && { editActive: true, preparePurchase: true }) });
     }
     const result = await (await request(path, { token: full })).json();
     assert.equal(result.items.length, count);
@@ -787,8 +792,13 @@ test('the subscription register and archived history always exclude domain produ
       subscriptionReferenceId: 'DEMO-LICENSE-MS365', category: 'Website Services' },
     { id: 4, subscriptionName: 'legacy.test', status: 'archived', category: 'Domain Registration' },
   ];
+  // The register flags sample financial periods with the shared DEMO condition; its three bindings are checked once.
+  const sampleBindings = ['DEMO-LICENSE-%', 'DEMO / NOT REAL PROCUREMENT%', 'DASHBOARD FIXTURE / NOT ACTUAL COMPANY EXPENDITURE%'];
   db.client.runner = query => ({ async run() {
-    const { sql, bindings } = query.toSQL();
+    const { sql, bindings: allBindings } = query.toSQL();
+    const sampleAt = allBindings.findIndex((value, index) => sampleBindings.every((expected, offset) => allBindings[index + offset] === expected));
+    if (sampleAt >= 0) assert.match(sql, / AS isSampleFinancial,/u);
+    const bindings = sampleAt < 0 ? allBindings : allBindings.filter((_, index) => index < sampleAt || index >= sampleAt + sampleBindings.length);
     if (sql.includes('from ' + db.ref('cost_centers').toSQL().sql)) {
       assert.deepEqual(bindings, ['active', 'active', 'active', 'Active']);
       return [{ id: 10, departmentId: 7, costCenterCode: 'FIX-01', costCenterName: 'Fixture Procurement', status: 'active' }];
@@ -866,7 +876,9 @@ test('the non-domain routes reject Domain Registration products and changes to e
 });
 
 test('Domain purchase and editing use existing staff permissions and the configured approval mode', async t => {
-  let mode = 'always_required';
+  let policy = { mode: 'always_required', currency: null, thresholdAmount: null };
+  let canReview = true;
+  let hasApprovers = true;
   const edits = [];
   const draft = { id: 4, status: 'draft' };
   const active = { id: 5, status: 'active' };
@@ -874,7 +886,7 @@ test('Domain purchase and editing use existing staff permissions and the configu
   const { request, grant } = await api(t, {
     listDomains: async () => ({ items: [draft, active, pending] }),
     get: async id => [draft, active, pending].find(row => row.id === id),
-    purchaseApprovalMode: async () => mode,
+    purchaseApprovalOptions: async () => ({ policy, canReview, hasApprovers }),
     updateMetadata: async (id, input, options) => {
       edits.push({ id, input, domainOnly: options.domainOnly });
       return active;
@@ -884,12 +896,20 @@ test('Domain purchase and editing use existing staff permissions and the configu
   const manager = grant('it_manager', ['subscriptions.view', 'subscriptions.update', 'requests.submit']);
   const viewer = grant('it_manager', ['subscriptions.view']);
   const action = async (id, token) => (await (await request('/subscriptions/domains/' + id, { token })).json()).actions;
-  assert.deepEqual(await action(4, admin), { create: true, edit: true, editActive: true, submit: true });
-  mode = 'threshold';
-  assert.deepEqual(await action(4, admin), { create: true, edit: true, editActive: true, activate: true, submit: true });
-  mode = 'unavailable';
-  assert.deepEqual(await action(4, admin), { create: true, edit: true, editActive: true });
-  assert.deepEqual(await action(4, manager), { create: false, edit: true, editActive: true, submit: true });
+  const adminEdit = { create: true, edit: true, editActive: true, preparePurchase: true };
+  const managerEdit = { create: false, edit: true, editActive: true, preparePurchase: true };
+  assert.deepEqual(await action(4, admin), { ...adminEdit, approvalPolicy: policy, canReviewPurchase: true, submit: true });
+  policy = { mode: 'threshold', currency: 'USD', thresholdAmount: '10.00' };
+  assert.deepEqual(await action(4, admin), { ...adminEdit, approvalPolicy: policy, canReviewPurchase: true, activate: true, submit: true });
+  canReview = false;
+  assert.deepEqual(await action(4, admin), { ...adminEdit, approvalPolicy: policy, canReviewPurchase: false, activate: true });
+  assert.deepEqual(await action(4, manager), { ...managerEdit, approvalPolicy: policy, canReviewPurchase: false, submit: true });
+  hasApprovers = false;
+  assert.deepEqual(await action(4, admin), adminEdit);
+  assert.deepEqual(await action(4, manager), managerEdit);
+  policy = null;
+  assert.deepEqual(await action(4, admin), adminEdit);
+  assert.deepEqual(await action(4, manager), managerEdit);
   assert.equal((await action(5, manager)).edit, true);
   assert.equal((await action(6, manager)).edit, false);
   const body = { revision: 'b'.repeat(64), description: 'Updated active contract information' };
@@ -928,6 +948,7 @@ test('Save & Activate is advertised only to fully authorized Admins and requires
   const { request, grant } = await api(t, {
     list: async () => [draft, active, demo],
     get: async id => [draft, active, demo].find(row => row.id === id),
+    purchaseApprovalOptions: async () => ({ policy: { mode: 'disabled', currency: null, thresholdAmount: null } }),
   }, { purchase: { async activate(id, body, userId, audit) { calls.push({ id, body, userId, audit }); return item; } } });
   const full = grant('admin', [permission, 'settings.manage', 'licenses.view']);
   const settingsOnly = grant('admin', [permission, 'settings.manage']);

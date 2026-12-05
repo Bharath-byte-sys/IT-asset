@@ -96,7 +96,12 @@ async function renewalFixture(page, { role = 'admin', allowed = true, write = fa
         return route.fulfill({ status: 500, json: { error: { code: 'UNEXPECTED_FIXTURE_REQUEST' } } });
     });
     await page.goto('/dashboard/' + slug);
-    await page.getByRole('link', { name: 'Renewals', exact: true }).click();
+    // The Admin sidebar keeps the Subscriptions group collapsed until it is opened.
+    const group = page.getByRole('button', { name: 'Subscriptions', exact: true });
+    const link = page.getByRole('link', { name: 'Renewals', exact: true });
+    await expect(group.or(link).first()).toBeVisible();
+    if (!await link.isVisible() && await group.getAttribute('aria-expanded') !== 'true') await group.click();
+    await link.click();
     return fixture;
 }
 

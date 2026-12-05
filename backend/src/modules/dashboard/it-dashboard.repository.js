@@ -8,13 +8,14 @@ const { statuses } = require('../reports/reports.definition.js');
 const { operationalSubscriptions } = require('../subscriptions/subscription-demo.repository.js');
 const { filterDashboardSubscriptions, organizationFields } = require('./it-dashboard-scope.js');
 
-async function readItDashboardFilterOptions(db, { asOf, filters, mayReadSubscriptions, mayReadLicenses, mayReadExpenditure }) {
+async function readItDashboardFilterOptions(db, { asOf, filters, mayReadSubscriptions, mayReadLicenses, mayReadExpenditure,
+  hideEmployeeCodes = true }) {
   let buhs = [], divisions = [], departments = [], vendors = [];
   const calendarYears = new Set([Number(asOf.slice(0, 4))]);
   if (filters.calendarYear !== undefined) calendarYears.add(filters.calendarYear);
   if (mayReadSubscriptions || mayReadLicenses) {
     const directory = createOrganizationRepository(() => db);
-    const options = { hideEmployeeBuhCodes: true };
+    const options = { hideEmployeeBuhCodes: hideEmployeeCodes };
     const vendorOptions = db('vendors as v').select('v.id', 'v.vendor_name as name').orderBy('v.vendor_name').orderBy('v.id');
     if (!mayReadSubscriptions) {
       vendorOptions.whereExists(db('subscriptions as s')
@@ -26,7 +27,7 @@ async function readItDashboardFilterOptions(db, { asOf, filters, mayReadSubscrip
     const [buhRows, divisionRows, departmentRows, vendorRows] = await Promise.all([
       directory.listBuh(options), directory.listDivisions(options), directory.listDepartments(options), vendorOptions,
     ]);
-    buhs = buhRows.map(row => ({ id: Number(row.id), name: row.displayLabel ?? row.buhName ?? row.buhCode ?? 'BUH ' + row.id }));
+    buhs = buhRows.map(row => ({ id: Number(row.id), name: row.displayLabel }));
     divisions = divisionRows.map(row => ({ id: Number(row.id), name: row.divisionName, buhId: row.buh ? Number(row.buh.id) : null }));
     departments = departmentRows.map(row => ({
       id: Number(row.id), name: row.departmentName, divisionId: row.division ? Number(row.division.id) : null,

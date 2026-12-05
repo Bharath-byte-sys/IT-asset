@@ -169,8 +169,7 @@ test('every admin destination, sidebar, and admin UI controls', async ({ page })
                 }
                 if (item.key === 'employees') {
                     const table = page.getByRole('table', { name: 'Employee directory' });
-                    await expect(table.getByRole('columnheader')).toHaveText(['Employee ID', 'Employee Name', 'Official Email',
-                        'BUH', 'Division', 'Department', 'Designation', 'Reporting Manager', 'Employment Status', 'Actions']);
+                    await expect(table.getByRole('columnheader')).toHaveText(['Employee', 'BUH', 'Division', 'Department', 'Status', 'Actions']);
                     await expect(page.getByText('No employees found.', { exact: true })).toBeVisible();
                 } else if (item.key in organizationPages) {
                     const directory = organizationPages[item.key];

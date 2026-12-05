@@ -15,18 +15,44 @@
 }
 
 .allocation-filters.subscription-form {
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 11.5rem), 1fr));
+  grid-template-columns: minmax(12rem, 2fr) minmax(9rem, 1fr) auto;
   align-items: end;
 }
 
-@media (min-width: 761px) {
-  .allocation-filters .allocation-subscription-picker {
-    grid-column: span 2;
-  }
+.allocation-advanced {
+  grid-column: 1 / -1;
+  min-width: 0;
+}
+
+.allocation-advanced summary,
+.allocation-ledger > summary {
+  padding: .65rem .75rem;
+  cursor: pointer;
+  font-weight: 650;
+}
+
+.allocation-advanced summary {
+  padding-inline: 0;
+}
+
+.allocation-advanced-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr));
+  gap: .65rem;
+  align-items: end;
+}
+
+.allocation-advanced-fields button {
+  justify-self: start;
 }
 
 .allocation-filters select {
   min-height: 40px;
+}
+
+:is(.allocation-filters, .allocation-rule-dialog) select option {
+  background-color: var(--ui-input);
+  color: var(--ui-text);
 }
 
 .allocation-filter-actions {
@@ -324,20 +350,10 @@
   padding-inline-start: 1.25rem;
 }
 
-.allocation-charts,
-.allocation-footer {
+.allocation-charts {
   display: grid;
-  align-items: start;
   min-width: 0;
   gap: 10px;
-}
-
-.allocation-footer {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-}
-
-.allocation-charts {
-  align-items: stretch;
 }
 
 .allocation-chart .admin-records-header {
@@ -394,40 +410,8 @@
   background: var(--ui-action);
 }
 
-.allocation-footer .admin-records-header .admin-records-button {
-  min-height: 32px;
-  padding-block: .3rem;
-}
-
-.allocation-approval {
-  --allocation-approval-text: #754609;
-  --allocation-approval-bg: #fffbeb;
-  --allocation-approval-border: #b0813d;
-  display: flex;
-  gap: .6rem;
-  align-items: center;
-  margin: 0 .75rem .75rem;
-  padding: .55rem .7rem;
-  border: 1px solid var(--allocation-approval-border);
-  border-radius: var(--ui-radius-sm);
-  background: var(--allocation-approval-bg);
-  color: var(--allocation-approval-text);
-  font-size: .875rem;
-}
-
-:root[data-theme="dark"] .allocation-approval {
-  --allocation-approval-text: #f1c36b;
-  --allocation-approval-bg: #292116;
-  --allocation-approval-border: #9a672b;
-}
-
-.allocation-approval svg {
-  flex: none;
-}
-
-.allocation-approval p {
-  margin: .1rem 0 0;
-  color: var(--ui-text);
+.allocation-prerequisite {
+  color: var(--ui-muted);
 }
 
 .allocation-totals,
@@ -449,6 +433,16 @@
   font-size: .8125rem;
 }
 
+.allocation-record-meta span,
+.allocation-record-meta small {
+    display: block;
+}
+.allocation-rule-record {
+    margin-top: 0.35rem;
+}
+.allocation-rule-record summary {
+    cursor: pointer;
+}
 .allocation-rollups summary {
   padding: .55rem .75rem;
   cursor: pointer;
@@ -515,7 +509,7 @@
 }
 
 .allocation-summary {
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
 }
 
 .allocation-summary-card {
@@ -548,8 +542,7 @@
   min-width: 0;
 }
 
-.allocation-side-panel h2,
-.allocation-month-control h2 {
+.allocation-side-panel h2 {
   display: inline-flex;
   align-items: center;
   gap: .4rem;
@@ -583,14 +576,6 @@
   grid-template-columns: minmax(0, 1fr);
 }
 
-.allocation-side-issues {
-  display: flex;
-  gap: .35rem;
-  align-items: center;
-  color: var(--ui-muted);
-  font-size: .8125rem;
-}
-
 .allocation-row-actions {
   display: flex;
   flex-wrap: wrap;
@@ -613,36 +598,24 @@
   font-size: .75rem;
 }
 
-.allocation-month-counts {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px;
-  margin: 0;
-  padding: 0 .75rem;
+.allocation-ledger > summary {
+  min-height: var(--ui-control-size);
 }
 
-.allocation-month-counts > div {
-  padding: .45rem .6rem;
-  border: 1px solid var(--ui-border);
-  border-radius: var(--ui-radius-sm);
-  background: var(--ui-surface);
-}
-
-.allocation-month-counts dt {
+.allocation-ledger-counts {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: .25rem .8rem;
+  margin-inline-start: 1rem;
   color: var(--ui-muted);
-  font-size: .8rem;
-  font-weight: 600;
-}
-
-.allocation-month-counts dd {
-  margin: 0;
-  font-size: 1.25rem;
-  font-weight: 700;
+  font-size: .8125rem;
+  font-weight: 500;
   font-variant-numeric: tabular-nums;
 }
 
-.allocation-month-control .allocation-approval {
-  margin: .6rem .75rem;
+.allocation-ledger[open] > summary {
+  margin-bottom: .65rem;
+  border-bottom: 1px solid var(--ui-border);
 }
 
 @media (max-width: 1120px) {
@@ -652,10 +625,6 @@
 
   .allocation-side-panel {
     position: static;
-  }
-
-  .allocation-summary {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
   .allocation-stat {
@@ -679,13 +648,12 @@
   }
 
   .allocation-charts,
-  .allocation-footer {
+  .allocation-filters.subscription-form {
     grid-template-columns: minmax(0, 1fr);
   }
 }
 
 @media (max-width: 480px) {
-  .allocation-filters.subscription-form,
   .allocation-summary {
     grid-template-columns: minmax(0, 1fr);
   }

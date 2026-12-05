@@ -42,6 +42,13 @@ export function ContractActionButtons({ saving, disabled, submitLabel, onCancel 
     </div>;
 }
 
+// Server timestamps arrive as UTC ISO strings; show them in the app's YYYY-MM-DD style with an explicit zone.
+export function RecordedAt({ value, fallback = 'Unavailable' }) {
+    const match = typeof value === 'string' ? /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})/u.exec(value) : null;
+    if (!match) return value ? String(value) : fallback;
+    return <time dateTime={value}>{match[1] + ' ' + match[2] + ' UTC'}</time>;
+}
+
 export function stringFields(form) {
     const values = new FormData(form);
     return name => String(values.get(name) ?? '').trim();

@@ -65,15 +65,15 @@ function periodRows(db, subscriptionIds) {
     .orderBy('f.effective_from', 'desc').orderBy('f.id', 'desc');
 }
 
-function inForce(period, asOf) {
-  return Number(period.isCurrentTerm) === 1 && period.effectiveFrom <= asOf &&
+function inForce(period, asOf, currentTermOnly = true) {
+  return (!currentTermOnly || Number(period.isCurrentTerm) === 1) && period.effectiveFrom <= asOf &&
     (period.effectiveTo == null || period.effectiveTo >= asOf) &&
     (period.serviceStart == null || period.serviceStart <= asOf) &&
     (period.serviceEnd == null || period.serviceEnd >= asOf);
 }
 
-function currentPeriod(periods, asOf) {
-  const inForcePeriods = periods.filter(period => inForce(period, asOf));
+function currentPeriod(periods, asOf, { currentTermOnly = true } = {}) {
+  const inForcePeriods = periods.filter(period => inForce(period, asOf, currentTermOnly));
   return inForcePeriods.length === 1 ? inForcePeriods[0] : null;
 }
 
@@ -161,24 +161,56 @@ function previewView(periods, options) {
   }
 }
 
+function auditValues(period) {
+  const { planName, billingCycle, billingMonths, pricingModel, currency, quantity, unitPrice,
+    discountAmount, taxPercentage, taxAmount, totalAmount, monthlyEquivalent, exchangeCurrency, exchangeRate } = period;
+  return { planName, billingCycle, billingMonths, pricingModel, currency, quantity, unitPrice,
+    discountAmount, taxPercentage, taxAmount, totalAmount, monthlyEquivalent, exchangeCurrency, exchangeRate };
+}
+
+function financialHistory(periods) {
+  const dateCounts = new Map();
+  for (const { effectiveFrom } of periods) {
+    dateCounts.set(effectiveFrom, (dateCounts.get(effectiveFrom) ?? 0) + 1);
+  }
+  return periods.map(({ changedAtMillis, ...period }, index) => {
+    const previous = periods[index + 1];
+    const previousEnd = previous?.effectiveTo ?? previous?.serviceEnd;
+    const comparable = previous && dateCounts.get(period.effectiveFrom) === 1
+      && dateCounts.get(previous.effectiveFrom) === 1 && previousEnd != null && previousEnd < period.effectiveFrom;
+    return {
+      ...periodView(period, period.pricingModel, null),
+      changedAt: changedAtMillis == null ? null : new Date(Number(changedAtMillis)).toISOString(),
+      previousValues: comparable ? auditValues(previous) : null,
+      newValues: auditValues(period),
+    };
+  });
+}
+
 async function financialDetails(db, subscriptionId, poolId, preview) {
   const asOf = await readAsOf(db);
   const subscription = await subscriptionScope(db, { includeDomains: poolId == null }).where('s.id', subscriptionId)
     .first('s.pricing_model as pricingModel', db.raw('?? AS isDemo', [demoCondition(db)]));
   if (!subscription) throw new AuthError(404, 'SUBSCRIPTION_NOT_FOUND', 'The subscription could not be found.');
 
-  const periods = await periodRows(db, [subscriptionId]).select(
-    't.purchase_order_number as purchaseOrderNumber', 't.maximum_allowed_users as maximumAllowedUsers',
-  );
+  const periods = await periodRows(db, [subscriptionId])
+    .leftJoin('users as actor', 'actor.id', 'f.changed_by')
+    .leftJoin('employees as person', 'person.id', 'actor.employee_id')
+    .select('t.purchase_order_number as purchaseOrderNumber', 't.maximum_allowed_users as maximumAllowedUsers',
+      'f.changed_by as changedById', 'person.full_name as changedBy',
+      db.raw('CAST(UNIX_TIMESTAMP(??) * 1000 AS UNSIGNED) AS ??', ['f.created_at', 'changedAtMillis']));
   const period = currentPeriod(periods, asOf);
+  const currentPeriodIssue = period ? null : !periods.length ? 'missing_history'
+    : periods.some(candidate => inForce(candidate, asOf)) ? 'overlapping_periods' : 'no_effective_period';
+  const { changedAtMillis: _changedAtMillis, ...current } = period ?? {};
   const pricingModel = pricingModels.has(subscription.pricingModel) ? subscription.pricingModel : null;
   const seatUsage = period ? await seatCounts(db, subscriptionId, poolId, period.quantity) : null;
   const invoices = db('subscription_invoices as i').where('i.subscription_id', subscriptionId)
     .where(builder => builder.whereNull('i.invoice_date').orWhere('i.invoice_date', '<=', asOf));
   return {
-    subscriptionId, ...(poolId != null && { poolId }), isDemo: Boolean(Number(subscription.isDemo)), asOf,
-    current: period ? periodView(period, period.pricingModel ?? pricingModel, seatUsage) : null,
-    history: periods.map(row => periodView(row, row.pricingModel, null)),
+    subscriptionId, ...(poolId != null && { poolId }), isDemo: Boolean(Number(subscription.isDemo)), asOf, currentPeriodIssue,
+    current: period ? periodView(current, period.pricingModel ?? pricingModel, seatUsage) : null,
+    history: financialHistory(periods),
     invoiceTotals: await invoiceTotals(invoices, db),
     renewalForecast: await nextRenewal(db, subscriptionId, asOf),
     seatUsage,

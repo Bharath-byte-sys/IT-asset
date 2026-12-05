@@ -11,6 +11,7 @@ const { getDashboardPolicy } = require('../dashboard/dashboard.validation.js');
 const { readPortfolioFilters } = require('../dashboard/portfolio-filters.js');
 const { hasPoolPage, readPoolPage, readPoolOptions, readSubscriptionOptions } = require('./license-pool-register.validation.js');
 const { createFinancialReadService } = require('../finance/financial-read.service.js');
+const { codesAreProtected } = require('../organization/buh-display-label.js');
 
 const viewPermission = 'licenses.view';
 const allocatePermission = 'licenses.allocate';
@@ -39,6 +40,14 @@ function createLicenseAllocationRoutes(auth, loadPermissions = listRolePermissio
       return (await loadPermissions(id, role, [permission], developmentLogin)).includes(permission);
     });
   const allocation = roleGate(licenseRoles, [viewPermission, allocatePermission]);
+  const subscriptionView = role => role === 'admin' ? getDashboardPolicy('admin').permission : 'subscriptions.view';
+  const bulkAllocation = authorize(licenseRoles, { permission: allocatePermission, scope: 'global' },
+    async (id, role, _permission, developmentLogin) => {
+      if (developmentLogin) return false;
+      const required = [viewPermission, allocatePermission, subscriptionView(role)];
+      const grants = await loadPermissions(id, role, required, false);
+      return required.every(permission => grants.includes(permission));
+    });
   const revocation = roleGate(licenseRoles, [viewPermission, revokePermission]);
   const reassignment = roleGate(licenseRoles, [viewPermission, allocatePermission, revokePermission]);
   const writeSetup = roleGate(['admin'], [viewPermission, setupPermission]);
@@ -52,10 +61,14 @@ function createLicenseAllocationRoutes(auth, loadPermissions = listRolePermissio
 
   router.route(path).options(origin)
     .get(origin, ...read, async (request, response) => {
-      const grants = await getPermissions(actor(response), [allocatePermission, revokePermission]);
+      const user = actor(response);
+      const browse = subscriptionView(user.role);
+      const grants = await getPermissions(user, [allocatePermission, revokePermission, browse]);
       const allocate = grants.includes(allocatePermission);
       const revoke = grants.includes(revokePermission);
-      response.json({ ...await service.list(request.query), actions: { allocate, revoke, reassign: allocate && revoke } });
+      const bulkAllocate = allocate && !response.locals.auth.developmentEmployeeCodeLogin && grants.includes(browse);
+      response.json({ ...await service.list(request.query),
+        actions: { allocate, revoke, reassign: allocate && revoke, ...(bulkAllocate && { bulkAllocate: true }) } });
     })
     .post(origin, authenticateSession, allocation, csrf, async (request, response) => {
       response.status(201).json({ item: await service.allocate(request.body, actor(response).id,
@@ -67,6 +80,23 @@ function createLicenseAllocationRoutes(auth, loadPermissions = listRolePermissio
       response.json({ items: await setup.lookups(request.query, {
         hideEmployeeCodes: response.locals.auth.employeeCodesHidden,
       }) });
+    });
+
+  router.route(path + '/bulk/sources').options(origin)
+    .get(origin, authenticateSession, bulkAllocation, async (request, response) => {
+      response.set('Cache-Control', 'no-store').json({ items: await service.bulkSources(request.query) });
+    });
+  router.route(path + '/bulk/preview').options(origin)
+    .get(origin, authenticateSession, bulkAllocation, async (request, response) => {
+      const preview = await service.bulkPreview(request.query, { hideEmployeeCodes: codesAreProtected(response.locals.auth) });
+      response.set('Cache-Control', 'no-store').json(preview);
+    });
+  router.route(path + '/bulk/confirm').options(origin)
+    .post(origin, authenticateSession, bulkAllocation, csrf, async (request, response) => {
+      const items = await service.bulkConfirm(request.body, actor(response).id, {
+        ipAddress: request.ip, hideEmployeeCodes: codesAreProtected(response.locals.auth),
+      });
+      response.set('Cache-Control', 'no-store').status(201).json({ items });
     });
 
   router.route(path + '/:id').options(origin).get(origin, ...read, async (request, response) => {

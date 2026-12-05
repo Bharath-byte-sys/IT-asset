@@ -2,6 +2,7 @@ import { Eye, Pencil, Plus, Search, X } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
 import { ActionIconButton } from '../../components/common/ActionIconButton.jsx';
 import { AdminDataTable } from '../admin/records/AdminDataTable.jsx';
+import { AssetField, AssetFormSection } from './AssetRecordDialogs.jsx';
 import { assetManagementSections as sections, managementExtras, masterSections } from './AssetManagementConfig.js';
 
 const status = value => String(value ?? '').trim().toLowerCase();
@@ -104,6 +105,27 @@ function valueFor(field, record, assets) {
     return value;
 }
 
+function excludedParentIds(items, recordId) {
+    if (recordId == null) return new Set();
+    const children = new Map();
+    for (const item of items) {
+        const parent = String(item.parentId ?? '');
+        if (!children.has(parent)) children.set(parent, []);
+        children.get(parent).push(String(item.id));
+    }
+    const root = String(recordId);
+    const excluded = new Set([root]);
+    const parents = [root];
+    while (parents.length) {
+        for (const child of children.get(parents.pop()) ?? []) {
+            if (excluded.has(child)) continue;
+            excluded.add(child);
+            parents.push(child);
+        }
+    }
+    return excluded;
+}
+
 function choicesFor(field, record, data, group) {
     if (field.choices) return field.choices.map(choice => ({ value: choice, label: choice }));
     if (field.source === 'assets') {
@@ -113,40 +135,45 @@ function choicesFor(field, record, data, group) {
             return group !== 'maintenance' || !['Disposed', 'Retired', 'Lost'].includes(asset.status);
         }).map(asset => ({ value: asset.id, label: asset.id + ' · ' + asset.name }));
     }
-    // Master references are sent to the API as ids.
-    return (data.masters[field.source] ?? [])
-        .filter(item => (masterIsActive(item) || String(record[field.key]) === String(item.id))
-            && (!field.key.startsWith('parent') || item.id !== record.id))
+    const masters = data.masters[field.source] ?? [];
+    const excluded = field.key === 'parentId' ? excludedParentIds(masters, record.id) : new Set();
+    return masters
+        .filter(item => !excluded.has(String(item.id))
+            && (masterIsActive(item) || String(record[field.key]) === String(item.id)))
         .map(item => ({ value: String(item.id), label: item.name + (masterIsActive(item) ? '' : ' (inactive)') }));
 }
 
-function ManagementField({ field, record, group, data, change, disabled, currency }) {
-    const { key, label, type, required, hint, min, max, step, money } = field;
+function ManagementField({ field, record, group, data, change, disabled, readOnly, currency }) {
+    const { key, label, type, required, hint, min, max, step, money, maxLength, pattern } = field;
     const value = record[key] ?? '';
     const options = (type === 'select' || type === 'multiselect') ? choicesFor(field, record, data, group) : [];
-    const input = { disabled, required, value, onChange: event => change(key, event.currentTarget.value) };
+    const labelId = useId();
+    const hintId = hint ? labelId + '-hint' : undefined;
+    const accessibility = { 'aria-labelledby': labelId, 'aria-describedby': hintId };
+    const input = { ...accessibility, disabled, required, value, onChange: event => change(key, event.currentTarget.value) };
 
     return <label className="asset-field">
-        <span>{money ? label + ' (' + currency + ')' : label}</span>
-        {type === 'textarea' && <textarea {...input} rows={3} maxLength={1000}/>}
-        {type === 'checkbox' && <input type="checkbox" checked={Boolean(value)} onChange={event => change(key, event.currentTarget.checked)}/>}
+        <span id={labelId}>{money ? label + ' (' + currency + ')' : label}</span>
+        {type === 'textarea' && <textarea {...input} rows={3} maxLength={maxLength ?? 1000}/>}
+        {type === 'checkbox' && <input type="checkbox" {...accessibility} checked={Boolean(value)} onChange={event => change(key, event.currentTarget.checked)}/>}
         {type === 'select' && <select {...input}>
             <option value="">{required ? 'Choose ' + label.toLowerCase() : 'Select if applicable'}</option>
             {value && !options.some(option => option.value === value) && <option value={value}>{record[field.displayKey] || value}</option>}
             {options.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
         </select>}
-        {type === 'multiselect' && <select multiple size={4} value={value || []}
+        {type === 'multiselect' && <select {...accessibility} multiple size={4} value={value || []}
             onChange={event => change(key, Array.from(event.currentTarget.selectedOptions, option => option.value))}>
             {options.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
         </select>}
         {type === 'file' && <>
-            <input type="file" accept=".pdf,image/*" onChange={event => change(key, event.currentTarget.files[0]?.name ?? '')}/>
+            <input type="file" {...accessibility} accept=".pdf,image/*" onChange={event => change(key, event.currentTarget.files[0]?.name ?? '')}/>
             <small>{value ? 'Selected: ' + value : 'Only the filename is kept in this preview.'}</small>
         </>}
         {!['textarea', 'checkbox', 'select', 'multiselect', 'file'].includes(type) && <input type={type} {...input}
             min={type === 'number' ? min ?? 0 : undefined} max={max}
-            step={type === 'number' ? step ?? (money ? '0.01' : '1') : undefined} maxLength={type === 'text' ? 150 : undefined}/>}
-        {hint && <small>{hint}</small>}
+            step={type === 'number' ? step ?? (money ? '0.01' : '1') : undefined}
+            maxLength={type === 'text' ? maxLength ?? 150 : undefined} pattern={pattern} readOnly={readOnly}/>}
+        {hint && <small id={hintId}>{readOnly ? 'Registered assets already use this prefix.' : hint}</small>}
     </label>;
 }
 
@@ -203,6 +230,64 @@ function validate(group, record, previous, data) {
     return '';
 }
 
+const specificationValues = record => new Map((record?.specifications ?? []).map(spec => [String(spec.attributeId), spec.value]));
+
+function modelAttributes(data, model) {
+    const saved = specificationValues(model);
+    return (data.masters.specificationAttributes ?? []).filter(attribute =>
+        String(attribute.categoryId) === String(model.categoryId) &&
+        (masterIsActive(attribute) || saved.has(String(attribute.id))));
+}
+
+function changedSpecifications(attributes, values, saved) {
+    const previous = specificationValues(saved);
+    const current = specificationValues(values);
+    return attributes.filter(attribute => {
+        const id = String(attribute.id);
+        return masterIsActive(attribute) && current.get(id) !== previous.get(id);
+    })
+        .map(attribute => ({ attributeId: attribute.id, value: text(current.get(String(attribute.id))) || null }))
+        .filter(spec => spec.value !== (previous.get(String(spec.attributeId)) ?? null));
+}
+
+const attributeLabel = attribute => attribute.label + (attribute.unit ? ' (' + attribute.unit + ')' : '');
+const booleanChoices = [{ id: 'true', name: 'Yes' }, { id: 'false', name: 'No' }];
+
+function ModelSpecificationFields({ attributes, record, requireValues, update }) {
+    if (!record.categoryId) return null;
+    const saved = specificationValues(record);
+    return <AssetFormSection title="Specifications">
+        {attributes.length === 0 && <p>No model specifications are configured for this category.</p>}
+        {attributes.map(attribute => {
+            const id = String(attribute.id);
+            const disabled = !masterIsActive(attribute);
+            const isBoolean = attribute.dataType === 'boolean';
+            const type = isBoolean ? undefined : attribute.dataType;
+            return <AssetField key={id} label={attributeLabel(attribute)} type={type} disabled={disabled}
+                required={!disabled && requireValues && attribute.required} value={saved.get(id) ?? ''}
+                choices={isBoolean ? booleanChoices : undefined} maxLength={type === 'text' ? 500 : undefined}
+                step={type === 'number' ? 'any' : undefined}
+                onChange={event => update(attribute.id, event.currentTarget.value)}/>;
+        })}
+    </AssetFormSection>;
+}
+
+function ModelSpecificationDetails({ data, record }) {
+    const saved = specificationValues(record);
+    const attributes = modelAttributes(data, record);
+    return <section>
+        <h3>Specifications</h3>
+        {attributes.length ? <dl className="admin-records-details">
+            {attributes.map(attribute => {
+                const value = saved.get(String(attribute.id));
+                const display = attribute.dataType === 'boolean'
+                    ? booleanChoices.find(choice => choice.id === String(value))?.name ?? value : value;
+                return <div key={attribute.id}><dt>{attributeLabel(attribute)}</dt><dd>{display ?? '\u2014'}</dd></div>;
+            })}
+        </dl> : <p>No model specifications are configured for this category.</p>}
+    </section>;
+}
+
 function initialRecord(group, record) {
     const initial = { ...sections[group].initial, ...record };
     if (group === 'maintenance' && !record) initial.reportedDate = today();
@@ -216,7 +301,17 @@ function GroupForm({ group, record, data, actions, onClose }) {
     const [values, setValues] = useState(() => initialRecord(group, record));
     const [error, setError] = useState('');
     const [pending, setPending] = useState(false);
+    const advancedSettings = useRef(null);
     const isMaster = masterSections.includes(group);
+    const fields = sectionFields(config, values);
+    const basicFields = config.basicFields ? fields.filter(field => config.basicFields.includes(field.key)) : fields;
+    const advancedFields = fields.filter(field => !basicFields.includes(field));
+    const autoPrefix = group === 'categories' && !record && values.assetCodePrefix == null;
+    const formValues = autoPrefix ? {
+        ...values, assetCodePrefix: text(values.code).toUpperCase().replace(/[^A-Z0-9]/gu, '').slice(0, 10),
+    } : values;
+    const attributes = group === 'models' ? modelAttributes(data, values) : [];
+    const specificationChanges = changedSpecifications(attributes, values, record);
     const selectedAsset = data.assets.find(asset => asset.id === values.assetId);
     const currency = recordCurrency(values, data.assets);
     const preview = group === 'depreciation' ? depreciationPreview(values) : group === 'disposal' ? disposalPreview(values) : null;
@@ -249,9 +344,21 @@ function GroupForm({ group, record, data, actions, onClose }) {
         });
     }
 
+    function updateSpecification(attributeId, value) {
+        setError('');
+        setValues(current => ({
+            ...current,
+            specifications: [
+                ...(current.specifications ?? []).filter(spec => String(spec.attributeId) !== String(attributeId)),
+                { attributeId, value },
+            ],
+        }));
+    }
+
     async function submit(event) {
         event.preventDefault();
-        const next = normalizedRecord(config, values);
+        const next = normalizedRecord(config, formValues);
+        if (specificationChanges.length) next.specifications = specificationChanges;
         if (sectionFields(config, next).some(({ key, required }) => required && (next[key] === '' || next[key] == null))) {
             setError('Complete the required fields.');
             return;
@@ -276,17 +383,30 @@ function GroupForm({ group, record, data, actions, onClose }) {
             }
             onClose(true);
         } catch (error) {
+            if (advancedSettings.current && error.code?.startsWith('ASSET_CATEGORY_PREFIX_')) {
+                advancedSettings.current.open = true;
+            }
             setError(error.message || 'Could not save this record.');
             setPending(false);
         }
     }
 
+    function renderField(field) {
+        return <ManagementField key={field.key} field={field} record={formValues} group={group} data={data}
+            change={change} currency={currency} disabled={Boolean(record && group === 'maintenance' && field.key === 'assetId')}
+            readOnly={field.key === 'assetCodePrefix' && Boolean(record?.assetCodePrefixLocked)}/>;
+    }
+
     return <form onSubmit={submit}>
-        <div className="asset-form-grid">
-            {sectionFields(config, values).map(field => <ManagementField key={field.key} field={field}
-                record={values} group={group} data={data} change={change} currency={currency}
-                disabled={Boolean(record && group === 'maintenance' && field.key === 'assetId')}/>)}
-        </div>
+        <div className="asset-form-grid">{basicFields.map(renderField)}</div>
+        {advancedFields.length > 0 && <details className="asset-category-advanced" ref={advancedSettings}
+            onInvalid={event => { event.currentTarget.open = true; }}>
+            <summary>Advanced Settings</summary>
+            <div className="asset-form-grid">{advancedFields.map(renderField)}</div>
+        </details>}
+        {group === 'models' && <ModelSpecificationFields
+            attributes={attributes} record={values} update={updateSpecification}
+            requireValues={!record || String(record.categoryId) !== String(values.categoryId) || specificationChanges.length > 0}/>}
         {selectedAsset?.serialNumber && ['maintenance', 'disposal'].includes(group) && <p>Serial number: {selectedAsset.serialNumber}</p>}
         {preview && <dl className="admin-records-details" aria-live="polite">
             {Object.entries(preview).map(([key, value]) => <div key={key}>
@@ -320,6 +440,8 @@ function ManagementDialog({ group, data, actions, selection, onClose }) {
         ...fieldsFor(config, config.columns.filter(key => !config.fields.some(field => field.key === key))),
     ];
     if (group === 'disposal' && record) detailFields.push(managementExtras.gainLoss);
+    const subcategories = group === 'categories' && record
+        ? data.masters.categories.filter(category => String(category.parentId) === String(record.id)) : [];
 
     return <dialog ref={dialog} className="admin-records-dialog" aria-labelledby={heading}
         onCancel={event => { event.preventDefault(); onClose(false); }}>
@@ -332,7 +454,11 @@ function ManagementDialog({ group, data, actions, selection, onClose }) {
                     {detailFields.map(field => <div key={field.key}>
                         <dt>{field.label}</dt><dd>{valueFor(field, record, data.assets)}</dd>
                     </div>)}
+                    {subcategories.length > 0 && <div>
+                        <dt>Subcategories</dt><dd>{subcategories.map(category => category.name).join(', ')}</dd>
+                    </div>}
                 </dl>
+                {group === 'models' && <ModelSpecificationDetails data={data} record={record}/>}
                 {group === 'maintenance' && record.statusHistory?.length > 0 && <section>
                     <h3>Status history</h3>
                     <ul>{record.statusHistory.map((event, index) => <li key={index}>{event.date} · {event.status}</li>)}</ul>
@@ -351,10 +477,12 @@ function ManagementDirectory({ group, data, actions, canEdit }) {
     const [saved, setSaved] = useState(false);
     const heading = useId();
     const columns = fieldsFor(config, config.columns);
+    const searchFields = masterSections.includes(group) ? config.fields : columns;
+    const search = status(query);
     const hasCoverage = ['warranties', 'amc'].includes(group);
     const visible = recordsFor(group, data).filter(record =>
         (!hasCoverage || matchesCoverage(record, filter))
-        && columns.some(field => status(valueFor(field, record, data.assets)).includes(status(query))));
+        && searchFields.some(field => status(valueFor(field, record, data.assets)).includes(search)));
     const coverageFilters = ['All', 'Active', 'Expires in 30 days', 'Expires in 60 days', 'Expired',
         group === 'warranties' ? 'Without warranty' : 'Renewals due'];
 
@@ -385,7 +513,7 @@ function ManagementDirectory({ group, data, actions, canEdit }) {
             </label>}
         </div>
         {saved && <p role="status">{masterSections.includes(group) ? config.item + ' saved.' : 'Preview entry saved for this session.'}</p>}
-        {visible.length ? <AdminDataTable headingId={heading} columns={[...columns.map(field => field.label), 'Actions']}
+        {visible.length ? <AdminDataTable headingId={heading} columns={[...columns.map(field => config.columnLabels?.[field.key] ?? field.label), 'Actions']}
             paginationKey={[group, query, filter].join('/')}>
             {visible.map(record => <tr key={record.id}>
                 {columns.map(field => <td key={field.key}>

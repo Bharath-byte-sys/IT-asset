@@ -1,11 +1,19 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const { execFile } = require('node:child_process');
 const { randomBytes } = require('node:crypto');
+const { once } = require('node:events');
+const path = require('node:path');
 const test = require('node:test');
+const { promisify } = require('node:util');
+const express = require('express');
 const knex = require('knex');
 const { readDatabaseConfig } = require('../src/config/database.js');
 const { loadEnvironment } = require('../src/config/env.js');
+const { errorHandler } = require('../src/middleware/errorHandler.js');
+const { newAuthToken } = require('../src/modules/auth/auth.service.js');
+const { createCostAllocationRoutes } = require('../src/modules/cost-allocation/cost-allocation.routes.js');
 const { createCostAllocationRepository } = require('../src/modules/cost-allocation/cost-allocation.repository.js');
 const { createCostAllocationService } = require('../src/modules/cost-allocation/cost-allocation.service.js');
 const { packDraftNotes } = require('../src/modules/subscriptions/subscription-draft.validation.js');
@@ -21,6 +29,51 @@ const commercialTerms = require('../database/migrations/20261128000002_add_subsc
 const rulesTable = 'subscription_cost_allocation_rules';
 const ledgerTable = 'subscription_cost_allocations';
 const monthsTable = 'subscription_cost_allocation_months';
+
+async function runCostAllocationBrowserTest(db, service) {
+  const [[{ fixtureSchema: schema }]] = await db.raw('SELECT DATABASE() AS fixtureSchema');
+  assert.match(schema, /^cost_allocation_fixture_[a-f0-9]{12}$/u);
+  const origin = 'http://127.0.0.1:5176';
+  const cookie = newAuthToken();
+  const nonce = newAuthToken();
+  const csrf = newAuthToken();
+  const user = { id: '1', role: 'admin' };
+  const auth = {
+    enabled: true, origin, secureCookies: false,
+    service: { async getSession(token) { return token === cookie ? { user, passwordChangeRequired: false } : null; } },
+  };
+  const grants = ['dashboard.admin.view', 'settings.manage'];
+  const app = express();
+  app.get('/fixture-identity', (_request, response) => response.json({ nonce, schema }));
+  app.use('/api/v1/cost-allocation', express.json(), createCostAllocationRoutes(auth,
+    async (id, role, requested) => id === user.id && role === user.role
+      ? requested.filter(code => grants.includes(code)) : [], service));
+  app.use(errorHandler);
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const frontend = path.resolve(__dirname, '../../frontend');
+  try {
+    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('DB_')));
+    const { stdout } = await promisify(execFile)(process.execPath, [
+      path.join(frontend, 'node_modules/@playwright/test/cli.js'), 'test',
+      '--config', 'playwright.directory.config.js', 'cost-allocation.spec.js',
+      '--grep', 'approved allocation posts and closes in isolated MySQL',
+    ], {
+      cwd: frontend,
+      env: {
+        ...env, COST_ALLOCATION_FIXTURE_ORIGIN: origin,
+        COST_ALLOCATION_FIXTURE_API: 'http://127.0.0.1:' + server.address().port,
+        COST_ALLOCATION_FIXTURE_NONCE: nonce, COST_ALLOCATION_FIXTURE_SESSION: cookie, COST_ALLOCATION_FIXTURE_CSRF: csrf,
+      },
+      timeout: 90_000,
+    });
+    console.log(stdout.trim());
+  } catch (error) {
+    throw new Error('Isolated Cost Allocation browser test failed.\n' + (error.stdout ?? ''));
+  } finally {
+    await new Promise(resolve => { server.close(resolve); server.closeAllConnections(); });
+  }
+}
 
 async function seedSchema(db) {
   const sourceColumns = {
@@ -263,8 +316,12 @@ test('isolated MySQL preserves legacy allocations and enforces transactional ver
     const baseRule = await repository.addRule(1, {
       method: 'seat_based', effectiveFrom: '2025-01-01', effectiveTo: null, targets: [],
     }, 1);
-    assert.deepEqual(baseRule, {
-      id: baseRule.id, method: 'seat_based', effectiveFrom: '2025-01-01', effectiveTo: null, currency: null, targets: [],
+    const { createdAt, updatedAt, ...baseRuleValues } = baseRule;
+    assert.ok(createdAt instanceof Date);
+    assert.deepEqual(updatedAt, createdAt);
+    assert.deepEqual(baseRuleValues, {
+      id: baseRule.id, method: 'seat_based', effectiveFrom: '2025-01-01', effectiveTo: null, currency: null,
+      createdBy: 1, targets: [],
     });
     const proposedRule = {
       method: 'percentage', effectiveFrom: '2025-05-16', effectiveTo: null,
@@ -405,6 +462,9 @@ test('isolated MySQL preserves legacy allocations and enforces transactional ver
       await assert.rejects(unapproved.post('4', body, '1'), { code: 'ACCOUNTING_POLICY_APPROVAL_REQUIRED' });
       await assert.rejects(unapproved.close('4', body, '1'), { code: 'ACCOUNTING_POLICY_APPROVAL_REQUIRED' });
       assert.equal((await unapproved.ledger('4', body)).status, 'unposted');
+      const pending = await unapproved.ledger('4', body, { includeActions: true, canManage: false });
+      assert.deepEqual([pending.actions.post, pending.actions.close, pending.actions.reasonCode],
+        [false, false, 'ACCOUNTING_POLICY_APPROVAL_REQUIRED']);
 
       const isolatedApproval = createCostAllocationService({
         database: () => db,
@@ -414,11 +474,20 @@ test('isolated MySQL preserves legacy allocations and enforces transactional ver
           return { ...preview.assumptions, closingMethod: 'completed_month', approvalReference: 'isolated manual fixture' };
         },
       });
+      assert.deepEqual((await isolatedApproval.ledger('4', body, { includeActions: true })).actions,
+        { post: true, close: false });
+      assert.deepEqual((await isolatedApproval.ledger('4', body, { includeActions: true, canManage: false })).actions,
+        { post: false, close: false });
       const manualPosted = await isolatedApproval.post('4', body, '1');
       assert.equal(manualPosted.status, 'posted');
+      assert.equal(manualPosted.postedBy, 1);
+      assert.ok(manualPosted.items.every(row => row.calculatedAt instanceof Date));
       assert.deepEqual(manualPosted.items.map(row => [row.financialPeriodId, row.amount]), [[3, '6250.00'], [3, '3750.00']]);
+      assert.deepEqual((await isolatedApproval.ledger('4', body, { includeActions: true })).actions,
+        { post: false, close: true });
       const manualClosed = await isolatedApproval.close('4', body, '2');
       assert.equal(manualClosed.status, 'closed');
+      assert.equal(manualClosed.closedBy, 2);
       assert.ok(manualClosed.items.every(row => row.isLocked));
       const auditRows = await db('audit_logs').where({ module: 'cost_allocation', record_id: 4 })
         .whereIn('action', ['month_posted', 'month_closed']).orderBy('id').select('action', 'actor_user_id');
@@ -427,6 +496,27 @@ test('isolated MySQL preserves legacy allocations and enforces transactional ver
       ]);
       await db('departments').where({ id: 1 }).update({ department_name: 'Fixture department renamed' });
       assert.equal((await unapproved.ledger('4', body)).items[0].departmentName, 'Engineering');
+
+      if (process.env.COST_ALLOCATION_BROWSER_TEST === '1') {
+        const service = createCostAllocationService({
+          database: () => db,
+          async approvedPolicy(id, selectedMonth) {
+            if (id !== 4 || selectedMonth !== '2025-05') return null;
+            return { ...preview.assumptions, closingMethod: 'completed_month', approvalReference: 'isolated browser policy' };
+          },
+        });
+        const month = '2025-05-01';
+        await runCostAllocationBrowserTest(db, service);
+        const control = await db(monthsTable).where({ subscription_id: 4, period_month: month }).first();
+        assert.equal(control.approval_reference, 'isolated browser policy');
+        assert.equal(control.posted_by, 1);
+        assert.equal(control.closed_by, 1);
+        assert.ok(control.posted_at && control.closed_at);
+        const lines = await db(ledgerTable).where({ posting_id: control.id }).orderBy('department_id');
+        assert.deepEqual(lines.map(line => [line.department_id, line.financial_period_id, line.amount, Boolean(line.is_locked)]),
+          [[1, 3, '6000.00', true], [2, 3, '4000.00', true]]);
+        await assert.rejects(service.post('4', { month: month.slice(0, 7) }, '1'), { code: 'COST_ALLOCATION_MONTH_EXISTS' });
+      }
     });
 
     await t.test('read-only demo uses a real MySQL pool, membership history and organization joins', async () => {
@@ -764,6 +854,22 @@ test('isolated MySQL preserves legacy allocations and enforces transactional ver
       const { createOrganizationAccessPolicy } = require('../src/modules/organization-access/organization-access.policy.js');
       const { createOrganizationAccessRepository } = require('../src/modules/organization-access/organization-access.repository.js');
       await seedReportingFixture(db);
+      const costAllocation = createCostAllocationService({ database: () => db });
+      const overview = await costAllocation.overview({ month: '2025-02' });
+      const item = id => overview.items.find(row => row.subscriptionId === id);
+      assert.deepEqual([item(51).monthStatus, item(51).isOfficial], ['closed', true]);
+      assert.deepEqual(item(51).posted, [{ currency: 'INR', amount: '240.00' }]);
+      assert.deepEqual(item(51).unallocated, [{ currency: 'INR', amount: '40.00' }]);
+      assert.deepEqual(item(52).unallocated, [{ currency: 'INR', amount: '0.00' }]);
+      for (const id of [53, 54, 56]) {
+        assert.equal(item(id).isOfficial, false);
+        assert.deepEqual(item(id).posted, []);
+        assert.deepEqual(item(id).unallocated, []);
+      }
+      assert.ok(item(54).legacy);
+      assert.equal((await costAllocation.ledger('54', { month: '2025-02' })).items[0].amount, '888.00');
+      assert.equal((await costAllocation.ledger('53', { month: '2025-02' })).isOfficial, false);
+
       const filters = { from: '2025-01-24', to: '2025-02-03' };
       const trend = await readFinancialReport(db, 'monthly-cost-trends', filters);
       assert.deepEqual(trend.rows, [
@@ -945,6 +1051,16 @@ test('isolated MySQL preserves legacy allocations and enforces transactional ver
           total_amount: '2074.50', effective_from: '2025-04-01', changed_by: 1, change_reason: 'Contract fixture revision' },
       ]);
 
+      const allocation = createCostAllocationService({ database: () => db });
+      const before = await allocationSnapshot(db);
+      const previousMonth = await allocation.overview({ month: '2025-03' });
+      const renewalMonth = await allocation.overview({ month: '2025-04' });
+      assert.deepEqual(previousMonth.items.find(item => item.subscriptionId === 59)?.estimate,
+        { currency: 'USD', amount: '1350.00' });
+      assert.deepEqual(renewalMonth.items.find(item => item.subscriptionId === 59)?.estimate,
+        { currency: 'INR', amount: '172.88' });
+      assert.deepEqual(await allocationSnapshot(db), before);
+
       const master = await readSubscriptionReport(db, 'subscription-master', { status: 'active' });
       assert.ok(!master.rows.some(row => row.subscriptionId === 60));
       const m365 = master.rows.find(row => row.subscriptionId === 48);
@@ -1009,7 +1125,9 @@ test('isolated MySQL preserves legacy allocations and enforces transactional ver
       assert.equal(domain.importedEstimate, undefined);
       const before = await allocationSnapshot(db);
       const overview = await service.overview({ month: '2025-04' });
-      assert.ok(overview.items.some(row => row.subscriptionId === 31 && row.estimate === null));
+      assert.deepEqual(overview.items.find(row => row.subscriptionId === 31).estimate, { currency: 'INR', amount: '125.00' });
+      const afterContract = await service.overview({ month: '2025-07' });
+      assert.equal(afterContract.items.find(row => row.subscriptionId === 31).estimateIssue, 'NO_APPLICABLE_FINANCIAL_PERIOD');
       assert.ok(overview.items.every(row => row.subscriptionId !== 32));
       assert.equal(overview.postingStatus, 'approval_required');
       assert.ok(['estimatedMonthly', 'posted', 'unallocated'].every(key => Array.isArray(overview.totals[key])));

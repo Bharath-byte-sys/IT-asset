@@ -1,6 +1,7 @@
 import { Download, Upload, X } from 'lucide-react';
 import { useId, useLayoutEffect, useRef, useState } from 'react';
 import { employeesApi } from '../../../api/employees.api.js';
+import { buhLabel } from './organizationPages.js';
 
 const MAX_FILE_SIZE = 2 * 1024 * 1024;
 const fileFormat = file => file?.name.match(/\.(csv|xlsx)$/iu)?.[1].toLowerCase();
@@ -38,7 +39,7 @@ function DepartmentLookup({ departments }) {
                 <tbody>{departments.map(department => <tr key={department.id}>
                     <td>{department.id}</td><td>{department.departmentName}</td>
                     <td>{department.division?.divisionName ?? '—'}</td>
-                    <td>{department.buh?.buhName ?? department.buh?.displayLabel ?? '—'}</td>
+                    <td>{buhLabel(department.buh)}</td>
                 </tr>)}</tbody>
             </table>
         </div>

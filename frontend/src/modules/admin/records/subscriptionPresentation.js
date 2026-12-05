@@ -1,3 +1,4 @@
+import { formatBuhLabel } from '../organization/organizationPages.js';
 const decimal = /^-?\d+(?:\.\d+)?$/u;
 const fractionDigits = { minimumFractionDigits: 2, maximumFractionDigits: 2 };
 const inrFormat = new Intl.NumberFormat('en-IN', { ...fractionDigits, style: 'currency', currency: 'INR' });
@@ -83,18 +84,42 @@ function subscriptionCost({ cost, sourceCost, billingCycle, sourceEntries = [] }
     const hasSourceAmount = sourceEntries.some(entry =>
         [entry.twoYear, entry.threeYear, entry.yearlyInrAmount, entry.monthlyInrAmount, entry.yearlyUsdAmount, entry.monthlyUsdAmount]
             .some(amount => amount != null && amount !== ''));
-    return hasSourceAmount ? 'See source entries' : '\u2014';
+    return hasSourceAmount ? 'See source entries' : 'Not available';
+}
+
+export const sampleCostNote = 'Sample data, excluded from official reporting';
+export const unverifiedEstimateNote = 'Unverified estimate, not used in official reporting';
+
+// Verified Monthly Cost: the posted financial history's monthly equivalent only.
+export function verifiedMonthlyCostText(item) {
+    const cost = item?.verifiedMonthlyCost;
+    const text = cost && formatSubscriptionMoney(cost.currency, cost.amount, 'monthly');
+    if (!text) return 'Not available';
+    return item.costStatus === 'sample' ? text + ' \u00b7 ' + sampleCostNote : text;
+}
+
+// Source Monthly Estimate: the saved workbook or entered amount of a subscription that is not yet activated.
+export function sourceMonthlyEstimateText(item) {
+    const estimate = item?.sourceMonthlyEstimate;
+    const primary = estimate && formatSubscriptionMoney(estimate.currency, estimate.amount, 'monthly');
+    if (primary) {
+        const equivalent = formatSubscriptionMoney(estimate.equivalentCurrency, estimate.equivalentAmount, 'monthly');
+        return primary + (equivalent ? ' (' + equivalent + ' equivalent)' : '') + ' \u00b7 ' + unverifiedEstimateNote;
+    }
+    return item?.verifiedMonthlyCost ? 'Not used: a verified cost is recorded' : 'Not available';
 }
 
 function sharedValues(item) {
     const hasDivisionOrDepartment = item.divisionId != null || item.departmentId != null;
-    const buh = item.buhId != null ? [item.buhHeadName, item.buhCode].filter(Boolean).join(' \u2014 ') || 'Head unavailable'
+    const buh = item.buhId != null ? (item.buhHeadName || item.buhCode
+        ? formatBuhLabel({ code: item.buhCode, headName: item.buhHeadName, id: item.buhId }) : 'Head unavailable')
         : hasDivisionOrDepartment ? 'Pending ownership' : item.scopeType === 'organization' ? 'Organization-wide' : 'Not scoped';
     const cost = subscriptionCost(item);
     return [
         subscriptionBillingLabel(item.billingCycle) ?? '\u2014', buh,
         item.divisionName ?? 'Not scoped', item.departmentName ?? 'Not scoped',
-        item.expenseClassification ?? 'Not provided', item.isDemoLicense ? cost + ' \u00b7 DEMO / NOT REAL PROCUREMENT' : cost,
+        item.expenseClassification ?? 'Not provided', item.isDemoLicense ? cost + ' \u00b7 DEMO / NOT REAL PROCUREMENT'
+            : item.costStatus === 'sample' && item.cost ? cost + ' \u00b7 Sample data' : cost,
         item.renewalDate ?? 'Not set',
     ];
 }

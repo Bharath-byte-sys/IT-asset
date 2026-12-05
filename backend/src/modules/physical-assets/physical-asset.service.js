@@ -7,8 +7,13 @@ const validation = require('./physical-asset.validation.js');
 const conflicts = {
   ASSET_MASTER_DUPLICATE: 'That code or name is already in use.',
   ASSET_CATEGORY_CYCLE: 'A category cannot be its own parent or ancestor.',
+  ASSET_CATEGORY_PREFIX_DUPLICATE: 'That Asset ID prefix is already assigned to a category.',
+  ASSET_CATEGORY_PREFIX_IN_USE: 'An Asset ID prefix used by registered assets cannot change or be reassigned.',
+  ASSET_CATEGORY_WRITE_CONFLICT: 'Categories changed while saving. Refresh and try again.',
   ASSET_LOCATION_CYCLE: 'A location cannot be its own parent or ancestor.',
-  ASSET_MASTER_REFERENCE_INACTIVE: 'Choose an active manufacturer and category for a new model.',
+  ASSET_MASTER_REFERENCE_INACTIVE: 'Choose an active manufacturer and category when changing a model relationship.',
+  ASSET_MODEL_SPECIFICATION_RELATION: 'Choose specifications configured for this model category.',
+  ASSET_MODEL_SPECIFICATIONS_IN_USE: 'This model has saved specifications, so its category cannot change.',
   ASSET_MODEL_IN_USE: 'Registered assets use this model, so its manufacturer and category cannot change.',
   ASSET_CATEGORY_INACTIVE: 'Choose an active category.',
   ASSET_MANUFACTURER_INACTIVE: 'Choose an active manufacturer.',
@@ -35,6 +40,7 @@ const conflicts = {
   ASSET_RETURN_BEFORE_ASSIGNMENT: 'The return date cannot precede the assignment date.',
   ASSET_RETURN_ITEM_MISMATCH: 'Returned items must belong to the current assignment.',
   ASSET_STATUS_RULE: 'This change is not allowed for the asset’s current status.',
+  ASSET_PROCUREMENT_PO_DUPLICATE: 'This vendor already has a procurement with that purchase order number.',
 };
 const missing = {
   ASSET_MASTER_NOT_FOUND: 'The asset master record could not be found.',
@@ -90,6 +96,7 @@ function createPhysicalAssetService(repository = createPhysicalAssetRepository()
     lookups: () => run(() => repository.lookups()),
     listAssets: () => run(() => repository.listAssets()),
     records: () => run(() => repository.records()),
+    procurements: () => run(() => repository.procurements()),
     getAsset: id => run(async () => notFound(await repository.getAsset(validation.pathId(id, 'physical asset')))),
     createMaster(group, input, context) {
       const name = validation.readMasterGroup(group);
@@ -97,13 +104,21 @@ function createPhysicalAssetService(repository = createPhysicalAssetRepository()
     },
     updateMaster(group, id, input, context) {
       const name = validation.readMasterGroup(group);
-      return run(() => repository.updateMaster(name, validation.pathId(id, 'asset master record'), validation.readMaster(name, input), context));
+      return run(() => repository.updateMaster(name, validation.pathId(id, 'asset master record'),
+        validation.readMaster(name, input, { creating: false }), context));
     },
-    createAsset: (input, context) => run(() => repository.createAsset(validation.readAsset(input, { creating: true }), context)),
+    // An optional assignedEmployeeId registers the asset and assigns it in one transaction; otherwise it stays unassigned.
+    createAsset: (input, context) => run(() => {
+      const { assignedEmployeeId, ...fields } = input ?? {};
+      const values = validation.readAsset(fields, { creating: true });
+      const assignment = validation.readRegistrationAssignment(assignedEmployeeId, values);
+      return repository.createAsset(values, context, assignment);
+    }),
     updateAsset: (id, input, context) => run(() =>
       repository.updateAsset(validation.pathId(id, 'physical asset'), validation.readAsset(input, { creating: false }), context)),
     assignAsset: (id, input, context) => run(() =>
       repository.assignAsset(validation.pathId(id, 'physical asset'), validation.readAssignment(input), context)),
+    createProcurement: (input, context) => run(() => repository.createProcurement(validation.readProcurement(input), context)),
     returnAsset: (id, input, context) => run(() =>
       repository.returnAsset(validation.pathId(id, 'physical asset'), validation.readReturn(input), context)),
   };

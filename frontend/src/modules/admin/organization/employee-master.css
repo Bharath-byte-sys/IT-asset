@@ -7,12 +7,45 @@
   align-items: end;
 }
 
+/* Fits without scrolling from tablet width up; phones scroll rather than crush the columns. */
 .employee-directory-table {
-  min-width: 76rem;
+  min-width: 42rem;
+  table-layout: fixed;
 }
 
-.employee-directory-table .organization-cell-actions {
-  min-width: 13rem;
+.employee-directory-table th,
+.employee-directory-table td {
+  min-inline-size: 0;
+  padding-inline: clamp(10px, 1.2vw, 16px);
+  vertical-align: top;
+}
+
+/* Employee | BUH | Division | Department | Status | Actions */
+.employee-directory-table th:nth-child(1) { inline-size: 26%; }
+.employee-directory-table th:nth-child(2),
+.employee-directory-table th:nth-child(3),
+.employee-directory-table th:nth-child(4) { inline-size: 15%; }
+.employee-directory-table th:nth-child(5) { inline-size: 10%; }
+.employee-directory-table th:nth-child(6) { inline-size: 19%; }
+
+.employee-identity {
+  display: grid;
+  gap: 2px;
+  min-inline-size: 0;
+}
+
+.employee-identity__name {
+  font-weight: 600;
+}
+
+.employee-identity__code,
+.employee-identity__email {
+  color: var(--ui-muted);
+  font-size: .8125rem;
+}
+
+.employee-directory-table .admin-records-status-badge {
+  white-space: nowrap;
 }
 
 .employee-import-dialog details,

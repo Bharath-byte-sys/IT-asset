@@ -51,6 +51,8 @@ test('isolated MySQL protects staged purchases and posts one exact opening perio
       full_name: 'Approval Fixture Admin', work_email: 'approval-admin@example.invalid' });
     const [managerRole] = await db('roles').insert({ code: 'it_manager', name: 'IT Manager Fixture' });
     const [adminRole] = await db('roles').insert({ code: 'admin', name: 'Admin Fixture' });
+    const [viewPermissionId] = await db('permissions').insert({ code: 'subscriptions.view' });
+    await db('role_permissions').insert({ role_id: managerRole, permission_id: viewPermissionId });
     const [manager] = await db('users').insert({ employee_id: ownerId, role_id: managerRole, status: 'active', password_hash: 'fixture-disabled' });
     const [approver] = await db('users').insert({ employee_id: operatorEmployee, role_id: adminRole, status: 'active', password_hash: 'fixture-disabled' });
 
@@ -73,7 +75,7 @@ test('isolated MySQL protects staged purchases and posts one exact opening perio
     async function draft(name) {
       const fields = { subscriptionName: name, vendorId, productId, billingCycle: 'quarterly', scopeType: 'department',
         scopeId: departmentId, ownerEmployeeId: ownerId, responsibleManagerUserId: manager,
-        maximumAllowedUsers: 4, purchaseOrderNumber: 'APPROVED-PO' };
+        startDate: dates.today, billingStartDate: dates.today, maximumAllowedUsers: 4, purchaseOrderNumber: 'APPROVED-PO' };
       const made = await subscriptions.createDraft(fields, options);
       const saved = await subscriptions.get(made.id, options);
       return { id: made.id, fields, payload: {
@@ -154,7 +156,8 @@ test('isolated MySQL protects staged purchases and posts one exact opening perio
     const domainOptions = { userId: manager, domainOnly: true };
     const domainDraft = await subscriptions.createDraft({
       subscriptionName: 'approval-fixture.example.test', vendorId, productId: domainProduct, billingCycle: 'quarterly',
-      scopeType: 'department', scopeId: departmentId,
+      scopeType: 'department', scopeId: departmentId, ownerEmployeeId: ownerId, responsibleManagerUserId: manager,
+      startDate: dates.today, billingStartDate: dates.today,
     }, domainOptions);
     const domainPurchase = {
       revision: domainDraft.revision, planName: 'Quarterly registration', licenseTypeId: null, purchasedQuantity: 0,

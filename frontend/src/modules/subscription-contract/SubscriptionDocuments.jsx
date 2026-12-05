@@ -2,7 +2,7 @@ import { Download, Eye } from 'lucide-react';
 import { ActionIconButton } from '../../components/common/ActionIconButton.jsx';
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { contractApi } from '../../api/subscription-contract.api.js';
-import { ContractActionButtons, ContractResourceStatus, stringFields, useContractResource } from './ContractResource.jsx';
+import { ContractActionButtons, ContractResourceStatus, RecordedAt, stringFields, useContractResource } from './ContractResource.jsx';
 import './subscription-contract.css';
 
 export const contractDocumentTypes = {
@@ -22,6 +22,12 @@ const fileExtensions = {
     csv: 'text/csv',
 };
 const viewableImages = new Set(['image/jpeg', 'image/png']);
+const missingDocumentTarget = {
+    invoice: 'Record the supplier invoice in Invoices before attaching its file.',
+    price_revision: 'Record the eligible price revision and financial period before uploading its evidence.',
+    financial_adjustment: 'Record a verified financial period before uploading correction evidence.',
+    renewal: 'Record the renewal in Renewals & Expiry before uploading its document.',
+};
 
 function fileSize(bytes) {
     if (bytes < 1024) return bytes + ' bytes';
@@ -45,12 +51,13 @@ function saveFile(blob, filename) {
 
 function DocumentMetadata({ item }) {
     return <dl className="admin-records-details">
+        <div><dt>Document ID</dt><dd>#{item.id}</dd></div>
         <div><dt>Document type</dt><dd>{contractDocumentTypes[item.documentType] ?? item.documentType}</dd></div>
         <div><dt>Related record</dt><dd>{item.relatedRecordId == null ? 'Subscription' : '#' + item.relatedRecordId}</dd></div>
         <div><dt>File type</dt><dd>{item.mimeType}</dd></div>
         <div><dt>File size</dt><dd>{fileSize(item.fileSize)}</dd></div>
         <div><dt>Uploaded by</dt><dd>{item.uploadedByName || (item.uploadedBy == null ? 'Unavailable' : 'User #' + item.uploadedBy)}</dd></div>
-        <div><dt>Uploaded at</dt><dd>{item.uploadedAt ?? 'Unavailable'}</dd></div>
+        <div><dt>Uploaded at</dt><dd><RecordedAt value={item.uploadedAt}/></dd></div>
         {item.sha256 && <div className="contract-checksum"><dt>SHA-256</dt><dd>{item.sha256}</dd></div>}
     </dl>;
 }
@@ -94,7 +101,7 @@ function UploadForm({ allowedTypes, options, defaultType, relatedRecordId, savin
                     {targets.map(target => <option key={target.id} value={target.id}>{target.label}</option>)}
                 </select>
             </label>}
-            {!hasTarget && <p>Create or select an eligible related record before uploading this document type.</p>}
+            {!hasTarget && <p>{missingDocumentTarget[documentType]}</p>}
             <label>Document file<input name="documentFile" type="file"
                 accept={[...inputTypes, ...mimeTypes].join(',')} required disabled={!hasTarget}/></label>
             {options.maxBytes > 0 && <p className="contract-muted">Maximum file size {fileSize(options.maxBytes)}.</p>}
@@ -103,7 +110,7 @@ function UploadForm({ allowedTypes, options, defaultType, relatedRecordId, savin
     </form>;
 }
 
-export function SubscriptionDocuments({ subscriptionId, documentType, relatedRecordId, handleSessionError, onBusy, onUploaded }) {
+export function SubscriptionDocuments({ subscriptionId, documentType, relatedRecordId, documentId, handleSessionError, onBusy, onUploaded }) {
     const load = useCallback(signal => contractApi.documents(subscriptionId, signal, {
         documentType, relatedRecordId,
     }), [subscriptionId, documentType, relatedRecordId]);
@@ -119,7 +126,13 @@ export function SubscriptionDocuments({ subscriptionId, documentType, relatedRec
     const { data } = resource;
     const options = data?.options ?? {};
     const allowedTypes = (options.allowedDocumentTypes ?? []).filter(type => !documentType || type === documentType);
-    const canUpload = data?.actions?.upload === true && allowedTypes.length > 0;
+    const canUpload = documentId == null && data?.actions?.upload === true && allowedTypes.length > 0;
+    const items = documentId == null ? data?.items : data?.items.filter(item => String(item.id) === String(documentId));
+    const emptyMessage = documentId != null ? 'No supporting document was found for this financial period.'
+        : 'No documents have been uploaded.' + (canUpload
+            ? documentType ? ' Use Upload document to attach the evidence for this record.'
+                : ' Use Upload document to add the signed contract or the evidence for a saved invoice, renewal or financial period.'
+            : '');
 
     useEffect(() => () => attachmentRead.current?.abort(), []);
 
@@ -193,16 +206,17 @@ export function SubscriptionDocuments({ subscriptionId, documentType, relatedRec
         {notice && <p role="status">{notice}</p>}
         {error && <p role="alert" className="subscription-form-error">{error}</p>}
         {data && <>
+            {documentId == null && data.uploadBlocker && <p>{data.uploadBlocker}</p>}
             {canUpload && !uploading && <button className="admin-records-button admin-records-primary"
                 type="button" onClick={() => { setError(''); setNotice(''); setUploading(true); }}>Upload document</button>}
             {uploading && canUpload && <UploadForm allowedTypes={allowedTypes} options={options}
                 defaultType={documentType} relatedRecordId={relatedRecordId} saving={saving}
                 onUpload={upload} onCancel={() => { setUploading(false); setError(''); }}/>}
-            {data.items.length ? <ul className="contract-list">
-                {data.items.map(item => <li key={item.id}>
+            {items.length ? <ul className="contract-list">
+                {items.map(item => <li key={item.id}>
                     <div className="contract-document-name">
                         <strong>{item.originalFilename}</strong>
-                        <small>{contractDocumentTypes[item.documentType] ?? item.documentType} · {item.uploadedAt ?? 'Date unavailable'}</small>
+                        <small>{contractDocumentTypes[item.documentType] ?? item.documentType} · <RecordedAt value={item.uploadedAt} fallback="Date unavailable"/></small>
                     </div>
                     <div className="admin-records-actions">
                         <ActionIconButton icon={Eye} label="View" disabled={saving || transfer !== null}
@@ -213,7 +227,7 @@ export function SubscriptionDocuments({ subscriptionId, documentType, relatedRec
                             aria-label={'Download ' + item.originalFilename} onClick={() => access(item, true)}/>
                     </div>
                 </li>)}
-            </ul> : <p>No documents have been uploaded.</p>}
+            </ul> : <p>{emptyMessage}</p>}
             {details && <section className="contract-panel" aria-label="Document details">
                 <h4>{details.item.originalFilename}</h4>
                 <DocumentMetadata item={details.item}/>

@@ -92,3 +92,11 @@
   margin: 0 3px 3px;
   width: calc(100% - 6px);
 }
+
+.searchable-select-menu li.searchable-select-create {
+  margin-top: 3px;
+  border-top: 1px solid var(--ui-control-border);
+  border-radius: 0 0 var(--ui-radius-sm) var(--ui-radius-sm);
+  color: var(--ui-accent-hover, var(--ui-text));
+  font-weight: 650;
+}

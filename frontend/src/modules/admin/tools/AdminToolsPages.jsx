@@ -1,5 +1,9 @@
 import { Bell, Building2, Clock3, LockKeyhole, Settings2 } from 'lucide-react';
 import { NotificationPolicySettings } from '../../notifications/NotificationPolicySettings.jsx';
+import { ApprovalPolicy } from '../../approvals/ApprovalPolicy.jsx';
+import { useApiSessionError } from '../../auth/useApiSessionError.js';
+import '../records/records.css';
+import '../../approvals/approvals.css';
 import './admin-tools.css';
 const settings = [
     { title: 'General', icon: Settings2, items: ['Workspace name', 'Locale and date format'] },
@@ -7,8 +11,15 @@ const settings = [
     { title: 'Security', icon: LockKeyhole, items: ['Session policy', 'Account password policy'] },
     { title: 'Organization', icon: Building2, items: ['Default division', 'Default cost center'] },
 ];
+const noop = () => {};
+
 export function AdminSettingsPage() {
+    const handleSessionError = useApiSessionError();
     return (<div className="admin-tools">
+      {/* Purchase approval: IT Admins with the settings grant choose the mode, threshold and decision-makers here. */}
+      <div id="purchase-approval">
+        <ApprovalPolicy onChange={noop} handleSessionError={handleSessionError}/>
+      </div>
       <NotificationPolicySettings/>
       <aside className="admin-tools__settings-notice" aria-labelledby="admin-settings-preview">
         <Clock3 size={20} aria-hidden="true"/>

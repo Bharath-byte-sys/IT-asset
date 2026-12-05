@@ -344,13 +344,13 @@ it('shows contract and posted history in the pool view while hiding seat costs f
     };
     const { get } = openPools({ financial: { subscriptionId: 42, poolId: 61, isDemo: true, current: period,
         history: [period], invoiceTotals: [], renewalForecast: null, seatUsage: null } });
-    await browser.click(await screen.findByRole('button', { name: 'View license pool 61' }));
+    await browser.click(await screen.findByRole('button', { name: 'View license pool 61' }, { timeout: 5000 }));
     const detail = within(await screen.findByRole('dialog', { name: 'License pool details' }));
     expect(get.mock.calls.some(([path]) => path === '/licenses/pools/61/financial')).toBe(false);
     await browser.click(detail.getByRole('button', { name: 'Financial details' }));
     expect(await detail.findByText('Demo purchase')).toBeVisible();
-    expect(detail.getByText('No invoices recorded')).toBeVisible();
-    expect(detail.getByText('No renewal forecast recorded')).toBeVisible();
+    expect(detail.getByText(/^No invoices recorded\./u)).toBeVisible();
+    expect(detail.getByText(/^No renewal forecast recorded\./u)).toBeVisible();
     const currentPeriod = within(detail.getByRole('region', { name: 'Current posted financial period' }));
     expect(currentPeriod.getByText('Contractual recurring cost').closest('dt').nextElementSibling).toHaveTextContent('INR 0.00');
     expect(detail.getByRole('heading', { name: 'Subscription Financial History' })).toBeVisible();

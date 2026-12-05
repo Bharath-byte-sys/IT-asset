@@ -1,5 +1,7 @@
 'use strict';
 
+const { buhDisplayLabelSql } = require('../organization/buh-display-label.js');
+
 const { grantableByRole: physicalAssetGrants } = require('../physical-assets/physical-asset.policy.js');
 const { createHash } = require('node:crypto');
 const { getDatabase } = require('../../config/database.js');
@@ -102,13 +104,10 @@ function roleView(role, ids) {
   return { id: role.id, code: role.code, name: role.name, permissionIds, revision };
 }
 
+// Admin-only screens: BUH codes that are Employee Codes stay hidden while employee-code passwords are configured.
 function buhName(db) {
-  return db.raw(`CASE WHEN b.id IS NULL THEN NULL ELSE COALESCE(
-    NULLIF(TRIM(b.buh_name), ''),
-    CASE WHEN b.head_employee_id IS NOT NULL AND (code_owner.id IS NULL OR LOCATE(b.buh_code, head.full_name) = 0)
-      THEN NULLIF(TRIM(head.full_name), '') END,
-    CASE WHEN code_owner.id IS NULL THEN NULLIF(TRIM(b.buh_code), '') END,
-    CONCAT('BUH ', b.id)) END AS buhName`);
+  const hideEmployeeCodes = process.env.AUTH_LOCAL_EMPLOYEE_CODE_PASSWORDS === 'true';
+  return db.raw(buhDisplayLabelSql(db, { hideEmployeeCodes }) + ' AS buhName');
 }
 
 function scopeRows(db) {

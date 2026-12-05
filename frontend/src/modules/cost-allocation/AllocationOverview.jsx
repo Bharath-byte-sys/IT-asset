@@ -1,13 +1,28 @@
-import { BadgeCheck, Calculator, CircleDollarSign, Layers, Lock, Pencil, PieChart, TriangleAlert } from 'lucide-react';
+import { BadgeCheck, Calculator, CircleDollarSign, Pencil, PieChart } from 'lucide-react';
 import { ActionIconButton } from '../../components/common/ActionIconButton.jsx';
 import { useId } from 'react';
 import { AdminDataTable } from '../admin/records/AdminDataTable.jsx';
 import { formatFinanceMoney } from '../finance/finance-presentation.js';
+import { RecordedAt } from '../subscription-contract/ContractResource.jsx';
 import { ruleStatuses } from './AllocationFilters.jsx';
 import { allocationMethods, departmentLabel, subscriptionLabel } from './allocation-presentation.js';
 
 const dash = '—';
 const idOf = (items, id) => items.find(item => String(item.id) === String(id));
+const estimateIssues = {
+    SAMPLE_SUBSCRIPTION: 'Sample subscription excluded',
+    PURCHASE_UNVERIFIED: 'Purchase verification required',
+    NO_APPLICABLE_FINANCIAL_PERIOD: 'No applicable financial period',
+    ONE_TIME_PURCHASE: 'One-time purchase',
+    INCOMPLETE_FINANCIAL_PERIOD: 'Price, currency or billing cycle unavailable',
+};
+
+function missingPosting(item) {
+    if (item?.isDemo) return 'Sample subscription excluded';
+    if (item?.legacy) return 'Legacy entries without posting approval';
+    if (item && item.monthStatus !== 'unposted') return 'No approved posting evidence';
+    return 'No posted month';
+}
 export const monthStatuses = { unposted: 'Open', posted: 'Posted', closed: 'Locked' };
 
 function lastDay(month) {
@@ -60,7 +75,8 @@ export function ruleDepartmentIds(rule, subscription) {
 
 export function SavedRuleTargets({ rule, subscription, departments }) {
     const owner = idOf(departments, subscription.departmentId);
-    if (rule.method === 'dedicated') return owner ? departmentLabel(owner) : 'Saved owning department';
+    if (rule.method === 'dedicated') return owner ? departmentLabel(owner)
+        : subscription.departmentId == null ? 'Owning department required' : 'Department #' + subscription.departmentId;
     if (rule.method === 'seat_based') return 'Effective-dated seat usage';
     return <ul className="allocation-target-list">
         {rule.targets.map(target => {
@@ -71,6 +87,7 @@ export function SavedRuleTargets({ rule, subscription, departments }) {
                 {department ? departmentLabel(department) : 'Department #' + target.departmentId}
                 {target.percentage != null && <small>{target.percentage}%</small>}
                 {target.amount != null && <small>{amount}</small>}
+                {target.financeClassification && <small>Finance classification {target.financeClassification}</small>}
             </li>;
         })}
     </ul>;
@@ -84,31 +101,30 @@ function SummaryCard({ label, icon: Icon, children, note }) {
     </div>;
 }
 
-export function AllocationSummary({ month, activeRules, items, estimateMissingCount }) {
-    const official = items.filter(item => !item.isDemo);
-    const estimated = sumByCurrency(official.map(item => item.estimate).filter(Boolean));
+export function AllocationSummary({ month, asOf, items, estimateMissingCount }) {
+    const genuine = items.filter(item => !item.isDemo);
+    const estimated = sumByCurrency(genuine.map(item => item.estimate).filter(Boolean));
+    const official = genuine.filter(item => item.isOfficial);
     const posted = sumByCurrency(official.flatMap(item => item.posted));
     const unallocated = sumByCurrency(official.flatMap(item => item.unallocated));
-    const postedMonths = official.filter(item => item.monthStatus !== 'unposted').length;
-    const sample = items.length - official.length;
+    const postedMonths = official.length;
+    const sample = items.length - genuine.length;
     return <dl className="allocation-stats allocation-summary" aria-label="Cost allocation summary">
-        <SummaryCard label="Active Rules" icon={Layers} note={'In effect during ' + month}>
-            {activeRules}
-        </SummaryCard>
         <SummaryCard label="Estimated Monthly Cost" icon={Calculator}
-            note={'Estimate from recorded financial history · not official'
-                + (estimateMissingCount ? ' \u00b7 ' + estimateMissingCount + ' without a recorded period' : '')}>
-            <MoneyLines totals={estimated}/>
+            note={'Recorded monthly equivalent as of ' + asOf
+                + (estimateMissingCount ? ' \u00b7 ' + estimateMissingCount + ' without a usable estimate' : '')}>
+            <MoneyLines totals={estimated} empty={items.length === 1 && estimateIssues[items[0].estimateIssue]
+                ? estimateIssues[items[0].estimateIssue] : 'No recorded estimate'}/>
         </SummaryCard>
         <SummaryCard label="Official Posted Cost" icon={BadgeCheck}
             note={postedMonths ? postedMonths + ' posted subscription month' + (postedMonths === 1 ? '' : 's')
                 : 'No months posted for ' + month}>
-            <MoneyLines totals={posted}/>
+            <MoneyLines totals={posted} empty={items.length === 1 ? missingPosting(items[0]) : 'No approved postings'}/>
         </SummaryCard>
         <SummaryCard label="Unallocated Cost" icon={CircleDollarSign}
-            note={'Posted unused and unattributed cost' + (sample ? ' · ' + sample + ' sample subscription'
+            note={'Posted unused, pending and unattributed cost' + (sample ? ' · ' + sample + ' sample subscription'
                 + (sample === 1 ? '' : 's') + ' excluded' : '')}>
-            <MoneyLines totals={unallocated}/>
+            <MoneyLines totals={unallocated} empty="No posted allocation lines"/>
         </SummaryCard>
     </dl>;
 }
@@ -116,8 +132,10 @@ export function AllocationSummary({ month, activeRules, items, estimateMissingCo
 const ruleColumns = ['Subscription', 'Vendor', 'Product', 'Method', 'Effective', 'Departments', 'Currency',
     'Estimated monthly', 'Posted', 'Status', 'Actions'];
 
-export function AllocationRulesTable({ headingId, rows, month, departments, onPreview, onEdit, canEdit, emptyMessage }) {
-    if (!rows.length) return <p className="allocation-card-body">{emptyMessage}</p>;
+export function AllocationRulesTable({ headingId, rows, month, departments, onPreview, onEdit, canEdit, emptyMessage, emptyAction }) {
+    if (!rows.length) return <div className="allocation-card-body">
+        <p>{emptyMessage}</p><p>{emptyAction}</p>
+    </div>;
     return <AdminDataTable headingId={headingId} columns={ruleColumns} className="allocation-rules-table"
         paginationKey={rows}>
         {rows.map(({ rule, subscription, item }) => {
@@ -129,13 +147,29 @@ export function AllocationRulesTable({ headingId, rows, month, departments, onPr
                 <td>{name}{subscription.isDemo && <small className="allocation-sample-tag">Sample</small>}</td>
                 <td>{subscription.vendorName ?? dash}</td>
                 <td>{subscription.productName ?? dash}</td>
-                <td>{allocationMethods[rule.method] ?? 'Unavailable'}</td>
+                <td>
+                    {allocationMethods[rule.method] ?? 'Unavailable'}
+                    {(rule.createdAt || rule.createdBy != null || rule.financeClassification) && <details className="allocation-rule-record">
+                        <summary>Rule record</summary>
+                        <dl className="admin-records-details">
+                            <div><dt>Rule version</dt><dd>{rule.id}</dd></div>
+                            {rule.createdBy != null && <div><dt>Created by</dt><dd>User #{rule.createdBy}</dd></div>}
+                            {rule.createdAt && <div><dt>Created at</dt><dd><RecordedAt value={rule.createdAt}/></dd></div>}
+                            {rule.updatedAt && rule.updatedAt !== rule.createdAt &&
+                                <div><dt>Updated at</dt><dd><RecordedAt value={rule.updatedAt}/></dd></div>}
+                            {rule.financeClassification && <div><dt>Finance classification</dt><dd>{rule.financeClassification}</dd></div>}
+                        </dl>
+                    </details>}
+                </td>
                 <td><span className="allocation-nowrap">{rule.effectiveFrom}</span> to{' '}
                     <span className="allocation-nowrap">{rule.effectiveTo ?? 'Open'}</span></td>
                 <td><SavedRuleTargets rule={rule} subscription={subscription} departments={departments}/></td>
-                <td>{currency ?? dash}</td>
-                <td>{inMonth && item?.estimate ? formatFinanceMoney(item.estimate.currency, item.estimate.amount) : dash}</td>
-                <td>{inMonth && item?.posted.length ? <MoneyLines totals={item.posted}/> : dash}</td>
+                <td>{currency ?? 'Currency unavailable'}</td>
+                <td>{!inMonth ? 'Rule outside selected month' : item?.estimate
+                    ? formatFinanceMoney(item.estimate.currency, item.estimate.amount)
+                    : estimateIssues[item?.estimateIssue] ?? 'No recorded estimate'}</td>
+                <td>{!inMonth ? 'Rule outside selected month'
+                    : <MoneyLines totals={item?.posted ?? []} empty={missingPosting(item)}/>}</td>
                 <td><span className="admin-records-status-badge" data-rule-status={status}>{ruleStatuses[status]}</span></td>
                 <td><div className="allocation-row-actions">
                     <ActionIconButton icon={Calculator} label="Preview calculation" aria-label={'Preview calculation for ' + name}
@@ -163,10 +197,9 @@ export function AllocationPreviewPanel({ preview, subscription, month }) {
         <div className="allocation-card-body">
             {!preview && <p className="allocation-muted">
                 {subscription ? 'Choose Preview Calculation to see how ' + subscriptionLabel(subscription) + ' splits across departments for ' + month + '.'
-                    : 'Select a subscription, then choose Preview Calculation to see the department-wise split.'}
+                    : 'No department preview yet.'}
             </p>}
             {preview && !preview.data && !preview.error && <p className="allocation-status" role="status">Calculating&hellip;</p>}
-            {preview?.error && <p className="allocation-status">The preview could not be calculated.</p>}
             {data && <>
                 <p className="allocation-side-period"><strong>{subscriptionLabel(subscription)}</strong> &middot; {data.month}</p>
                 <div className="allocation-side-badges">
@@ -196,10 +229,6 @@ export function AllocationPreviewPanel({ preview, subscription, month }) {
                         </li>)}
                     </ul>;
                 }) : <p className="allocation-muted">No department allocation for this month.</p>}
-                {data.issues.length > 0 && <p className="allocation-side-issues">
-                    <TriangleAlert size={15} aria-hidden="true"/> {data.issues.length} attribution
-                    issue{data.issues.length === 1 ? '' : 's'}. See the calculation details below.
-                </p>}
             </>}
         </div>
     </aside>;
@@ -207,38 +236,37 @@ export function AllocationPreviewPanel({ preview, subscription, month }) {
 
 const monthColumns = ['Subscription', 'Month status', 'Approval reference', 'Posted', 'Locked'];
 
-export function MonthControl({ headingId, month, rows, children }) {
+export function OfficialLedger({ headingId, month, rows, selected, children }) {
+    const countsId = useId();
     const counts = { unposted: 0, posted: 0, closed: 0 };
-    for (const { item } of rows) counts[item?.monthStatus ?? 'unposted'] += 1;
-    return <section className="admin-records-card allocation-panel allocation-month-control" aria-labelledby={headingId}>
-        <div className="admin-records-header">
-            <h2 id={headingId}><Lock size={16} aria-hidden="true"/> Posting &amp; Month Control</h2>
-            <span className="allocation-muted">{month}</span>
-        </div>
-        <dl className="allocation-month-counts" aria-label={'Month status for ' + month}>
-            {Object.entries(monthStatuses).map(([key, label]) => <div key={key} data-month-status={key}>
-                <dt>{label}</dt><dd>{counts[key]}</dd>
-            </div>)}
-        </dl>
-        <div className="allocation-approval" role="note">
-            <TriangleAlert size={19} aria-hidden="true"/>
-            <div>
-                <strong>Official posting requires Finance approval</strong>
-                <p>Months are posted only after they end and only under a Finance-approved accounting policy.
-                    Locked months cannot change. Previews and estimates are never posted from this page.</p>
-            </div>
-        </div>
-        {rows.length > 0 && <AdminDataTable headingId={headingId} columns={monthColumns} className="allocation-month-table"
-            paginationKey={rows}>
-            {rows.map(({ subscription, item }) => <tr key={subscription.id}>
-                <td>{subscriptionLabel(subscription)}{subscription.isDemo && <small className="allocation-sample-tag">Sample</small>}</td>
-                <td><span className="admin-records-status-badge" data-month-status={item?.monthStatus ?? 'unposted'}>
-                    {monthStatuses[item?.monthStatus ?? 'unposted']}</span></td>
-                <td>{item?.approvalReference ?? dash}</td>
-                <td>{item?.postedAt ? String(item.postedAt).slice(0, 10) : dash}</td>
-                <td>{item?.closedAt ? String(item.closedAt).slice(0, 10) : dash}</td>
-            </tr>)}
-        </AdminDataTable>}
-        {children}
+    for (const { item } of rows ?? []) {
+        if (item) counts[item.monthStatus] += 1;
+    }
+    const history = selected ? [] : (rows ?? []).filter(({ item }) =>
+        item && (item.monthStatus !== 'unposted' || item.approvalReference || item.postedAt || item.closedAt));
+    return <section className="admin-records-card allocation-panel" aria-labelledby={headingId}>
+        <details className="allocation-ledger">
+            <summary aria-labelledby={headingId} aria-describedby={rows ? countsId : undefined}>
+                <span id={headingId}>Official Ledger</span>
+                {rows && <span className="allocation-ledger-counts" id={countsId}>
+                    {Object.entries(monthStatuses).map(([key, label]) =>
+                        <span key={key} data-month-status={key}>{label} {counts[key]}</span>)}
+                </span>}
+            </summary>
+            {history.length > 0 && <AdminDataTable regionLabel={'Posting history for ' + month} columns={monthColumns}
+                caption={'Posting history for ' + month} className="allocation-month-table" paginationKey={rows}>
+                {history.map(({ subscription, item }) => <tr key={subscription.id}>
+                    <td>{subscriptionLabel(subscription)}{subscription.isDemo && <small className="allocation-sample-tag">Sample</small>}</td>
+                    <td><span className="admin-records-status-badge" data-month-status={item.monthStatus ?? 'unposted'}>
+                        {monthStatuses[item.monthStatus ?? 'unposted']}</span>
+                        {item.legacy && <small className="allocation-money-line">Legacy</small>}</td>
+                    <td>{item.approvalReference ?? (item.legacy ? 'Approval not recorded' : 'No approval reference')}</td>
+                    <td>{item.postedAt ? String(item.postedAt).slice(0, 10) : item.legacy ? 'Date not recorded' : 'Not posted'}</td>
+                    <td>{item.closedAt ? String(item.closedAt).slice(0, 10) : item.monthStatus === 'closed'
+                        ? 'Date not recorded' : 'Not locked'}</td>
+                </tr>)}
+            </AdminDataTable>}
+            {children}
+        </details>
     </section>;
 }

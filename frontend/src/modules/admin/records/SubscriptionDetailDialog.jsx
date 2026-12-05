@@ -1,10 +1,14 @@
 import { X } from 'lucide-react';
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { domainsApi, subscriptionApi } from '../../../api/subscription.api.js';
+import { costAllocationRoute } from '../../cost-allocation/cost-allocation-route.js';
 import { FinancialDetails } from '../../finance/FinancialDetails.jsx';
 import { SubscriptionApprovalHistory } from '../../approvals/ApprovalHistory.jsx';
 import { SubscriptionSourceEntries } from './SubscriptionSourceEntries.jsx';
-import { costCenterLabel, displayedValue, domainValues, formatSubscriptionMoney, statusLabel, subscriptionValues } from './subscriptionPresentation.js';
+import { PurchaseReadiness } from './PurchaseReadiness.jsx';
+import { costCenterLabel, displayedValue, domainValues, formatSubscriptionMoney, sourceMonthlyEstimateText, statusLabel, subscriptionValues,
+    verifiedMonthlyCostText } from './subscriptionPresentation.js';
 import { SubscriptionDocuments } from '../../subscription-contract/SubscriptionDocuments.jsx';
 import { ContractLifecycle } from '../../subscription-contract/ContractLifecycle.jsx';
 import { SubscriptionInvoices } from '../../subscription-contract/SubscriptionInvoices.jsx';
@@ -13,7 +17,7 @@ import { SubscriptionAdjustments } from '../../subscription-contract/Subscriptio
 const tabs = [['overview', 'Overview'], ['lifecycle', 'Lifecycle'], ['documents', 'Documents'],
     ['invoices', 'Invoices'], ['adjustments', 'Adjustments']];
 const domainTabs = [['overview', 'Overview'], ['lifecycle', 'Lifecycle'], ['financial', 'Financial History'],
-    ['invoices', 'Invoices'], ['documents', 'Documents'], ['approval', 'Approval History']];
+    ['invoices', 'Invoices'], ['documents', 'Documents'], ['adjustments', 'Adjustments'], ['approval', 'Approval History']];
 const lifecycleStates = new Set(['draft', 'active', 'suspended', 'expired', 'cancelled', 'archived']);
 
 function formatSourceAttribution(attribution) {
@@ -21,7 +25,45 @@ function formatSourceAttribution(attribution) {
         (original, currency, amount) => formatSubscriptionMoney(currency, amount) ?? original);
 }
 
-export function SubscriptionDetailDialog({ record, columns, domain = false, onClose, onLifecycleChanged, handleSessionError, workspace }) {
+function SavedPurchaseInputs({ item }) {
+    const draft = item.purchaseDraft;
+    if (!draft) return null;
+    const fixed = draft.pricingModel === 'fixed';
+    const price = fixed ? draft.fixedPrice : draft.unitPrice;
+    return <details className="financial-details-period">
+        <summary>Saved purchase inputs</summary>
+        <p>{draft.verified === true ? 'Price verification recorded. Approval and posting are tracked separately.'
+            : 'Price verification is missing. Check the contract or invoice before submitting the purchase.'}</p>
+        <dl className="admin-records-details">
+            {[
+                ['Price source', draft.sourceMode === 'workbook' ? 'Workbook' : draft.sourceMode === 'manual' ? 'Entered price' : null],
+                ['Pricing model', draft.pricingModel === 'fixed' ? 'Fixed price' : draft.pricingModel === 'per_seat' ? 'Per seat' : null],
+                ['License type', item.purchaseLicenseTypeName ?? (draft.licenseTypeId != null ? 'License type #' + draft.licenseTypeId : null)],
+                ['Purchased quantity', item.seatlessPurchase && draft.purchasedQuantity == null ? 'No license seats' : draft.purchasedQuantity],
+                ['Purchase currency', draft.currency],
+                [fixed ? 'Fixed price' : 'Unit price', formatSubscriptionMoney(draft.currency, price)],
+                ['Billing months', draft.billingMonths],
+                ['Discount amount', formatSubscriptionMoney(draft.currency, draft.discountAmount)],
+                ['Tax rate', draft.taxPercentage != null ? draft.taxPercentage + '%' : null],
+                ['Exchange currency', draft.exchangeCurrency],
+                ['Recorded exchange rate', draft.exchangeRate],
+                ['Effective date', draft.effectiveFrom],
+                ['Purchase reason', draft.reason],
+            ].map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value ?? 'Not saved'}</dd></div>)}
+        </dl>
+    </details>;
+}
+
+function monthlyCostExplanation(item) {
+    if (item.verifiedMonthlyCost) return null;
+    if (item.costStatus === 'one_time' || item.billingCycle === 'one_time') return 'This purchase has a one-time cost.';
+    if (item.status === 'draft') return 'Verify and confirm the purchase to record a priced period.';
+    if (item.status === 'pending_approval') return 'The purchase is awaiting a decision.';
+    return 'Review the saved price and effective dates in Financial Details.';
+}
+
+export function SubscriptionDetailDialog({ record, columns, domain = false, onClose, onEditDraft,
+    onLifecycleChanged, handleSessionError, workspace }) {
     const dialog = useRef(null);
     const titleId = useId();
     const tabRefs = useRef({});
@@ -32,7 +74,7 @@ export function SubscriptionDetailDialog({ record, columns, domain = false, onCl
     const [financeRevision, setFinanceRevision] = useState(0);
     const [busy, setBusy] = useState(false);
     const { id } = record;
-    const details = result?.attempt === attempt ? result : null;
+    const details = result?.id === id && (result?.attempt === attempt || result?.item) ? result : null;
     const item = details?.item;
     const load = domain ? domainsApi.getSubscription : subscriptionApi.getSubscription;
 
@@ -44,11 +86,11 @@ export function SubscriptionDetailDialog({ record, columns, domain = false, onCl
 
     useEffect(() => {
         const controller = new AbortController();
-        void load(id, controller.signal).then(({ item }) => {
-            if (!controller.signal.aborted) setResult({ attempt, item });
+        void load(id, controller.signal).then(({ item, actions }) => {
+            if (!controller.signal.aborted) setResult({ id, attempt, item, actions });
         }).catch(error => {
             if (!controller.signal.aborted && !handleSessionError(error)) {
-                setResult({ attempt, error: error.message || 'Could not load the subscription.' });
+                setResult({ id, attempt, error: error.message || 'Could not load the subscription.' });
             }
         });
         return () => controller.abort();
@@ -64,6 +106,9 @@ export function SubscriptionDetailDialog({ record, columns, domain = false, onCl
     const selectedTab = visibleTabs.some(([key]) => key === tab) ? tab : 'overview';
     const showTabs = Boolean(item);
     const showOverview = !showTabs || selectedTab === 'overview';
+    const costExplanation = item ? monthlyCostExplanation(item) : null;
+    const ledgerPath = '/dashboard/' + (workspace === 'manager' ? 'it-manager' : 'admin')
+        + '/' + costAllocationRoute.segment + '?subscriptionId=' + encodeURIComponent(id);
 
     function moveTab(event, key) {
         const index = visibleTabs.findIndex(([value]) => value === key);
@@ -80,10 +125,18 @@ export function SubscriptionDetailDialog({ record, columns, domain = false, onCl
         tabRefs.current[target]?.focus();
     }
 
-    function showPeriodDocuments(periodId) {
-        setDocumentContext({ documentType: 'price_revision', relatedRecordId: periodId });
+    function openDocuments(context = null) {
+        setDocumentContext(context);
         setTab('documents');
         tabRefs.current.documents?.focus();
+    }
+
+    function showPeriodDocuments(periodId) {
+        openDocuments({ documentType: 'price_revision', relatedRecordId: periodId });
+    }
+
+    function showAdjustmentEvidence({ originalPeriodId, documentId }) {
+        openDocuments({ documentType: 'financial_adjustment', relatedRecordId: originalPeriodId, documentId });
     }
 
     return <dialog ref={dialog} className={'admin-records-dialog subscription-detail-dialog' + (withEntries ? ' subscription-detail-with-entries' : '')}
@@ -117,6 +170,16 @@ export function SubscriptionDetailDialog({ record, columns, domain = false, onCl
                 {values.map((value, index) => index !== 1 && <div key={columns[index]}>
                     <dt>{columns[index]}</dt><dd>{displayedValue(value)}</dd>
                 </div>)}
+                {Object.hasOwn(item, 'costStatus') && <>
+                    <div><dt>Verified Monthly Cost</dt><dd>{verifiedMonthlyCostText(item)}
+                        {costExplanation && <small className="financial-details-note"> {costExplanation}</small>}
+                    </dd></div>
+                    <div><dt>Source Monthly Estimate</dt><dd>{sourceMonthlyEstimateText(item)}
+                        {item.costStatus === 'ambiguous' && <small className="financial-details-note">
+                            Check the imported amounts, currency and billing cycle against the purchase evidence.
+                        </small>}
+                    </dd></div>
+                </>}
                 {!domain && item.costCenterId != null && <div>
                     <dt>Cost Center</dt><dd>{costCenterLabel({
                         id: item.costCenterId, costCenterCode: item.costCenterCode,
@@ -137,13 +200,16 @@ export function SubscriptionDetailDialog({ record, columns, domain = false, onCl
                     <dt>Source scope</dt><dd>{item.sourceScope}</dd>
                 </div>}
               </dl>
-              {!domain && <dl className="admin-records-details">
+              <dl className="admin-records-details">
                 {[
+                    ...(domain ? [['Product', item.productName], ['Plan name', item.planName], ['Subscription owner', item.ownerName]] : []),
+                    ...(item.productCategoryName ? [['Product category', item.productCategoryName]] : []),
                     ['Subscription description', item.description],
                     ['Subscription reference ID', item.subscriptionReferenceId],
                     ['External vendor account ID', item.externalVendorAccountId],
                     ['Responsible IT manager', item.responsibleManagerName],
-                    ['License type', item.licenseTypeName],
+                    ...(!domain ? [['License type', item.licenseTypeName ?? item.purchaseLicenseTypeName
+                        ?? (item.seatlessPurchase ? 'No license seats' : null)]] : []),
                     ['Billing start date', item.billingStartDate],
                     ['Subscription start date', item.startDate],
                     ['Subscription end date', item.endDate],
@@ -152,12 +218,19 @@ export function SubscriptionDetailDialog({ record, columns, domain = false, onCl
                     ['Maximum allowed users', item.maximumAllowedUsers],
                     ['Purchase order number', item.purchaseOrderNumber],
                     ['Vendor portal URL', item.vendorPortalUrl],
-                    ['Internal notes', item.internalNotes],
-                    ['Created by', item.createdByName],
+                    ...(Object.hasOwn(item, 'internalNotes') ? [['Internal notes', item.internalNotes]] : []),
+                    ['Created by', item.createdByName ?? (item.createdBy != null ? 'User #' + item.createdBy : null)],
                     ['Created date', item.createdAt],
                 ].map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value ?? '—'}</dd></div>)}
-              </dl>}
-              {!domain && <FinancialDetails key={financeRevision} subscriptionCurrency subscriptionId={id} handleSessionError={handleSessionError}
+              </dl>
+              {item?.purchaseReadiness && <PurchaseReadiness readiness={item.purchaseReadiness}
+                  onEditDraft={item.status === 'draft' && details.actions?.edit === true && onEditDraft ? () => onEditDraft(item) : undefined}
+                  onOpenDocuments={() => openDocuments()}/>}
+              <SavedPurchaseInputs item={item}/>
+              <div className="admin-records-actions">
+                  <Link className="admin-records-button" to={ledgerPath}>Open Cost Allocation</Link>
+              </div>
+              {!domain && <FinancialDetails key={financeRevision} subscriptionCurrency subscriptionId={id} handleSessionError={handleSessionError} subscriptionStatus={item.status}
                   onOpenPeriodDocuments={showPeriodDocuments}/>}
               {!domain && <SubscriptionApprovalHistory subscriptionId={id} workspace={workspace} handleSessionError={handleSessionError}/>}
               {sourceEntries.length > 0 && <SubscriptionSourceEntries entries={sourceEntries} scrollable/>}
@@ -173,23 +246,27 @@ export function SubscriptionDetailDialog({ record, columns, domain = false, onCl
                             onLifecycleChanged?.();
                         }}/>}
                     {selectedTab === key && key === 'financial' && <FinancialDetails key={financeRevision} subscriptionCurrency
-                        subscriptionId={id} handleSessionError={handleSessionError} onOpenPeriodDocuments={showPeriodDocuments}/>}
+                        subscriptionId={id} handleSessionError={handleSessionError} subscriptionStatus={item.status}
+                        onOpenPeriodDocuments={showPeriodDocuments}/>}
                     {selectedTab === key && key === 'approval' && <SubscriptionApprovalHistory subscriptionId={id}
                         workspace={workspace} handleSessionError={handleSessionError}/>}
                     {selectedTab === key && key === 'documents' && <div className="contract-stack">
                         {documentContext && <div className="admin-records-actions">
-                            <p>Price revision documents for financial period #{documentContext.relatedRecordId}</p>
+                            <p>{documentContext.documentType === 'financial_adjustment' ? 'Financial adjustment evidence'
+                                : 'Price revision documents'} for financial period #{documentContext.relatedRecordId}</p>
                             <button className="admin-records-button" type="button" disabled={busy}
                                 onClick={() => setDocumentContext(null)}>All documents</button>
                         </div>}
-                        <SubscriptionDocuments key={documentContext?.relatedRecordId ?? 'all'} subscriptionId={id}
-                            {...documentContext} handleSessionError={handleSessionError} onBusy={setBusy}/>
+                        <SubscriptionDocuments key={documentContext
+                            ? [documentContext.documentType, documentContext.relatedRecordId, documentContext.documentId].join('/') : 'all'}
+                            subscriptionId={id} {...documentContext} handleSessionError={handleSessionError} onBusy={setBusy}
+                            onUploaded={() => setAttempt(value => value + 1)}/>
                     </div>}
                     {selectedTab === key && key === 'invoices' && <SubscriptionInvoices subscriptionId={id}
                         handleSessionError={handleSessionError} onBusy={setBusy}
                         onChanged={() => setFinanceRevision(value => value + 1)}/>}
                     {selectedTab === key && key === 'adjustments' && <SubscriptionAdjustments subscriptionId={id}
-                        handleSessionError={handleSessionError} onBusy={setBusy}/>}
+                        handleSessionError={handleSessionError} onBusy={setBusy} onOpenEvidence={showAdjustmentEvidence}/>}
                 </div>
             ))}
             <button className="admin-records-button" type="button" disabled={busy} onClick={onClose}>Close</button>

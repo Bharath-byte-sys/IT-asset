@@ -4,6 +4,7 @@
   min-width: 0;
 }
 
+.license-allocation-header-actions { flex-wrap: wrap; }
 .license-allocation-toolbar { align-items: end; }
 .license-allocation-toolbar .admin-records-clear { margin-block-start: 0; }
 
@@ -150,6 +151,28 @@
   overflow-wrap: anywhere;
 }
 
+.license-allocation-dialog.license-bulk-dialog { width: min(1060px, calc(100% - 24px)); }
+.license-bulk-dialog :is(.admin-records-dialog-content, .license-action-form, fieldset) {
+  grid-template-columns: minmax(0, 1fr);
+}
+.license-bulk-dialog :is(h2, p) { overflow-wrap: anywhere; }
+.license-bulk-options {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+}
+.admin-data-table.license-bulk-table { min-width: 54rem; }
+.license-bulk-table th:first-child, .license-bulk-table td:first-child { text-align: center; }
+.license-bulk-table td { overflow-wrap: anywhere; }
+.license-bulk-match-flags { display: flex; flex-wrap: wrap; gap: 4px; }
+.license-bulk-dialog .license-bulk-table input[type="checkbox"] {
+  width: 1rem;
+  min-height: 1rem;
+  margin: 0;
+  padding: 0;
+  accent-color: var(--ui-accent);
+}
+.license-bulk-selection { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
 .license-action-errors { display: grid; justify-items: start; gap: 6px; }
 .license-action-notice {
   display: flex;

@@ -58,10 +58,7 @@ function HeadEmployeeSelect({ employees, currentHead, appointedHeadIds, value, u
 }
 
 function divisionOwnerLabel(buh) {
-    const headName = buh.headEmployee?.fullName;
-    if (buh.name) return headName ? buh.name + ' — ' + headName : buh.name;
-    if (!headName) return buhLabel(buh);
-    return buh.buhCode ? headName + ' — ' + buh.buhCode : headName;
+    return buhLabel(buh);
 }
 
 function getDivisionImpact(record) {

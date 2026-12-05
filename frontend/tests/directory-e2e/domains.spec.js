@@ -236,6 +236,8 @@ test('Domains uses category data, summary counts, server filters and pagination 
     await expect(table.getByRole('cell', { name: nextRenewal, exact: true })).toBeVisible();
     await table.getByRole('button', { name: 'View g-d-24.example', exact: true }).click();
     const contract = page.getByRole('dialog', { name: 'g-d-24.example', exact: true });
+    await expect(contract.getByRole('link', { name: 'Open Cost Allocation' }))
+        .toHaveAttribute('href', '/dashboard/admin/subscriptions/cost-allocation?subscriptionId=123');
     const original = contract.getByRole('table', { name: 'Source entries (1)', exact: true });
     await expect(original.getByText('\u20b921,107.92 / 2 years', { exact: true })).toBeVisible();
     await expect(original.getByText('\u20b910,553.96 / year', { exact: true })).toBeVisible();

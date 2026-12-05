@@ -8,7 +8,6 @@ import { LoginPage } from "../modules/auth/LoginPage.jsx";
 import { ResetPasswordPage } from "../modules/auth/ResetPasswordPage.jsx";
 import { DashboardPage } from "../modules/dashboard/DashboardPage.jsx";
 import { InternalThemeToggle } from "../modules/theme/InternalThemeToggle.jsx";
-import { physicalAssetsPath } from '../modules/physical-assets/physicalAssetNavigation.js';
 
 const AdminWorkspace = lazy(() => import("../modules/admin/AdminWorkspace.jsx")
     .then(({ AdminWorkspace }) => ({ default: AdminWorkspace })));
@@ -50,10 +49,7 @@ export function AppRoutes() {
               <ManagerWorkspace account={session.user} capabilities={dashboard.capabilities} {...actions}/>
             </Suspense>)}/>)
             : home}/>
-      <Route path={businessUserHome + physicalAssetsPath} element={session?.user.role === 'business_user' && !session.passwordChangeRequired
-            ? <DashboardPage key={workspaceKey} role="business_user" physicalAssetDashboard/>
-            : home}/>
-      <Route path={businessUserHome} element={session?.user.role === 'business_user' && !session.passwordChangeRequired
+      <Route path={businessUserHome + '/*'} element={session?.user.role === 'business_user' && !session.passwordChangeRequired
             ? <DashboardPage key={workspaceKey} role="business_user"/>
             : home}/>
       <Route path="*" element={session?.passwordChangeRequired ? home : session ? (<div className="dashboard-fallback">

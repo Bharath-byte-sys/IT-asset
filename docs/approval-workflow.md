@@ -338,6 +338,18 @@ Renewal quote review and submission are separate. Q2 assigns renewals to configu
 
 The notification inbox reads durable notification records written in the same transaction as the decisions. Expenditure posting and month closing retain their accounting authorization. Purchase approvals authorize the contract and its pricing period.
 
+### PRD requirement, implementation default and production authorization
+
+These three items are separate. Do not treat one as evidence of another.
+
+| Item | Source | Status |
+| --- | --- | --- |
+| Managers create subscriptions "subject to configured approval rules"; lifecycle includes Pending Approval; renewals are approved or rejected (PRD 1 §4.2, §5.5, §5.10). Disposal needs an approval workflow that the IT Manager cannot bypass; transfers record Approved By (PRD 2 §4.2, §5.8, §5.15). | Original PRDs | Implemented |
+| Conservative workflow: the IT Manager submits, a configured IT Admin decides, and a requester never decides their own request (`APPROVAL_SELF_DECISION`, `ASSET_APPROVAL_SELF_DECISION`). Mode `always_required` is used for testing. Direct Admin activation is refused while approval applies (`PURCHASE_APPROVAL_REQUIRED`). | Implementation default (technical design, not the PRDs) | Used in tests and on disposable clones only |
+| Who may approve production purchases, transfers and disposals, at what threshold, and whether Finance must also approve. | Management / Finance decision | **Unresolved.** `app_settings` on main holds no purchase or asset approval configuration, so submissions on main fail closed with `APPROVAL_POLICY_UNCONFIGURED` (purchases) and `ASSET_APPROVAL_AUTHORITY_UNCONFIGURED` (transfers and disposals) until an IT Admin saves a rule after that decision. |
+
+The Approval policy panel shows the same distinction to IT Admins.
+
 ## Routes
 
 Paths are relative to `/api/v1`. Changes require CSRF and a full session.

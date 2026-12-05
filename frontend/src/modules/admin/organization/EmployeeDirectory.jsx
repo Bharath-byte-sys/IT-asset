@@ -21,6 +21,7 @@ import { buhLabel, buhNameLabel, employeeCodeLabel } from './organizationPages.j
 import './organization.css';
 import './employee-master.css';
 
+// Sort keys the API supports. Designation and Reporting Manager stay sortable although the table no longer shows them.
 const columns = [
     ['employeeCode', 'Employee ID'], ['fullName', 'Employee Name'], ['workEmail', 'Official Email'],
     ['buh', 'BUH'], ['division', 'Division'], ['department', 'Department'], ['designation', 'Designation'],
@@ -28,7 +29,7 @@ const columns = [
 ];
 const employeeStatusFilters = ['active', 'inactive', 'exited'].map(id => ({ id, label: statusLabel(id) }));
 const emptyOrganization = { buhs: [], divisions: [], departments: [] };
-const dataColumns = [...columns.map(([, label]) => label), 'Actions'];
+const dataColumns = ['Employee', 'BUH', 'Division', 'Department', 'Status', 'Actions'];
 
 function useEmployeeDirectory(query, handleSessionError) {
     const [result, setResult] = useState(null);
@@ -87,14 +88,14 @@ function EmployeeRow({ employee, employeeCodesHidden, developmentPreview, action
     const button = (mode, label, icon, tone, name = label + ' ' + fullName) => <ActionIconButton icon={icon} label={label}
         tone={tone} aria-haspopup="dialog" aria-label={name} onClick={event => open(mode, event, employee)}/>;
     return <tr key={id}>
-        <td>{employeeCodeLabel(employee.employeeCode, developmentPreview, employeeCodesHidden)}</td>
-        <td>{fullName}</td>
-        <td>{employee.workEmail ?? '—'}</td>
+        <td><div className="employee-identity">
+            <span className="employee-identity__name">{fullName}</span>
+            <span className="employee-identity__code">{employeeCodeLabel(employee.employeeCode, developmentPreview, employeeCodesHidden)}</span>
+            <span className="employee-identity__email">{employee.workEmail ?? '—'}</span>
+        </div></td>
         <td>{buhNameLabel(employee.buh)}</td>
         <td>{employee.division?.divisionName ?? '—'}</td>
         <td>{employee.department?.departmentName ?? '—'}</td>
-        <td>{employee.designation ?? '—'}</td>
-        <td>{employee.reportingManager?.fullName ?? '—'}</td>
         <td><span className="admin-records-status-badge" data-status={employee.employmentStatus}>{statusLabel(employee.employmentStatus)}</span></td>
         <td><div className="organization-cell-actions">
             {button('view', 'View', Eye)}

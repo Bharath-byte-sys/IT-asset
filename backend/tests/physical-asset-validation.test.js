@@ -35,6 +35,40 @@ test('assignment, return and master inputs enforce PRD rules', () => {
   assert.throws(() => readMaster('manufacturers', { code: 'A', name: 'B', website: 'ftp://x' }), /website/u);
 });
 
+test('new categories derive a valid prefix and require explicit financial flags', () => {
+  const details = { name: 'Fixture Category', code: 'EQ.-_01/23456789' };
+  const fresh = readMaster('categories', details);
+  assert.equal(fresh.asset_code_prefix, 'EQ01234567');
+  assert.equal(fresh.capitalization_applicable, false);
+  assert.equal(fresh.depreciation_applicable, false);
+  assert.equal(fresh.asset_tracking_required, true);
+  assert.equal(fresh.parent_category_id, null);
+
+  const update = readMaster('categories', { ...details, assetCodePrefix: '  ' }, { creating: false });
+  assert.deepEqual(update, { category_code: details.code, category_name: details.name });
+  assert.deepEqual(readMaster('categories', {
+    ...details, assetCodePrefix: 'bx5', parentId: null, description: null,
+    capitalizationApplicable: true, depreciationApplicable: false, defaultUsefulLifeMonths: null, trackingRequired: false,
+  }, { creating: false }), {
+    ...update, asset_code_prefix: 'BX5', parent_category_id: null, description: null, capitalization_applicable: true,
+    depreciation_applicable: false, default_useful_life_months: null, asset_tracking_required: false,
+  });
+});
+
+test('model specifications accept typed values and reject repeated or incomplete entries', () => {
+  const details = { name: 'Fixture Model', manufacturerId: 1, categoryId: 1 };
+  assert.equal(readMaster('models', details).specifications, undefined);
+  assert.deepEqual(readMaster('models', { ...details, specifications: [
+    { attributeId: '1', value: false }, { attributeId: 2, value: null }, { attributeId: 3, value: ' -1.25 ' },
+  ] }).specifications, [
+    { attributeId: 1, value: 'false' }, { attributeId: 2, value: null }, { attributeId: 3, value: '-1.25' },
+  ]);
+  assert.throws(() => readMaster('models', { ...details, specifications: [{ attributeId: 1 }] }), /value/u);
+  assert.throws(() => readMaster('models', { ...details, specifications: [
+    { attributeId: 1, value: 'a' }, { attributeId: '1', value: 'b' },
+  ] }), /once/u);
+});
+
 test('database rule errors become clear conflicts', () => {
   assert.equal(translate(new AssetRuleError('ASSET_ALREADY_ASSIGNED')).status, 409);
   const duplicate = translate(Object.assign(new Error('Duplicate'), { code: 'ER_DUP_ENTRY', sqlMessage: "for key 'uq_asset_assignments_open'" }));

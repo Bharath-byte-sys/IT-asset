@@ -19,7 +19,7 @@ export function BillingMonthsField({ savedMonths }) {
     </label>;
 }
 
-export function ExchangeTermsFields({ currency, period }) {
+export function ExchangeTermsFields({ currency, period, draft }) {
     return <details className="financial-input-options">
         <summary>Recorded exchange rate (optional)</summary>
         {period?.exchangeRate && period.exchangeCurrency && <p>
@@ -27,10 +27,10 @@ export function ExchangeTermsFields({ currency, period }) {
         </p>}
         <p>Enter the amount of exchange currency for one unit of {currency || 'the purchase currency'}.</p>
         <label>Exchange currency
-            <input name="exchangeCurrency" autoCapitalize="characters" maxLength={3} pattern="[A-Za-z]{3}"/>
+            <input name="exchangeCurrency" autoCapitalize="characters" maxLength={3} pattern={draft ? undefined : '[A-Za-z]{3}'} defaultValue={draft?.exchangeCurrency ?? ''}/>
         </label>
         <label>Exchange rate
-            <input name="exchangeRate" inputMode="decimal" maxLength={25}/>
+            <input name="exchangeRate" inputMode="decimal" maxLength={25} defaultValue={draft?.exchangeRate ?? ''}/>
         </label>
     </details>;
 }

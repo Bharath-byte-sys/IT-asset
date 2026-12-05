@@ -1,16 +1,18 @@
-import { ClipboardCheck, Eye, FilePlus2, PackageCheck, Repeat2, UserPlus } from 'lucide-react';
-import { useState } from 'react';
+import { ClipboardCheck, Eye, FilePlus2, PackageCheck, UserPlus } from 'lucide-react';
+import { useCallback, useMemo, useState } from 'react';
+import { SearchableSelect } from '../../components/common/SearchableSelect.jsx';
+import { suggestVendorCode, vendorCategories } from '../admin/vendors/vendorValues.js';
 import { ActionIconButton } from '../../components/common/ActionIconButton.jsx';
 import {
-    AssetDialog, AssetFacts, AssetField, AssetFormActions, AssetFormSection, AssetOwnershipFields,
+    AssetDialog, AssetFacts, AssetField, AssetFormActions, AssetFormSection,
     activeMasterNames, assetConditions, assetDate, assetMoney,
 } from './AssetRecordDialogs.jsx';
 import { assignmentTypes, returnOutcomes, storedValue } from './physicalAssetData.js';
 
+import { AssetApprovalWorkflow } from './AssetApprovals.jsx';
+
 export { AssetDetail, AssetForm } from './AssetRecordDialogs.jsx';
 
-const openTransferStatuses = ['Available', 'Assigned', 'Under Inspection'];
-const blankOwnership = { buh: '', division: '', department: '' };
 const missingOrganization = 'This employee has no active Department in the employee master. Update the employee record first.';
 
 const assetChoices = assets => assets.map(asset => ({ id: asset.id, name: asset.id + ' · ' + asset.name }));
@@ -109,94 +111,117 @@ export function AssetAssignmentDialog({ asset: preselected, data, actions, onClo
     </AssetOperationForm>;
 }
 
-function ProcurementDialog({ onClose, actions }) {
-    function submit(form) {
-        const fields = Object.fromEntries(form);
-        const quantity = Number(fields.quantity);
-        const unitCost = Number(fields.unitCost);
-        const tax = Number(fields.tax);
-        if (!fields.vendor.trim() || !fields.assetName.trim() || !fields.poNumber.trim()) {
-            throw new Error('Enter a vendor, purchase order number and item.');
-        }
-        const purchaseValue = Math.round((quantity * unitCost + tax) * 100) / 100;
-        actions.saveRecord('procurement', { ...fields, quantity, unitCost, tax, purchaseValue, status: 'Draft',
-            vendor: fields.vendor.trim(), assetName: fields.assetName.trim(), poNumber: fields.poNumber.trim() });
-    }
+const vendorLabel = vendor => vendor.name + (vendor.code ? ' — ' + vendor.code : '');
+const sameText = (a, b) => String(a ?? '').trim().toLowerCase() === String(b ?? '').trim().toLowerCase();
+const modelChoice = model => ({ id: model.id, name: [model.manufacturer, model.name].filter(Boolean).join(' ')
+    + (model.modelNumber ? ' (' + model.modelNumber + ')' : '') + ' · ' + model.category });
 
-    return <AssetOperationForm preview title="New Procurement Draft" action="Save Draft" onClose={onClose} onSubmit={submit}>
-        <AssetFormSection title="Purchase details">
-            <AssetField label="Vendor" name="vendor" required maxLength={150}/>
-            <AssetField label="Purchase order number" name="poNumber" required maxLength={100}/>
-            <AssetField label="Invoice number" name="invoiceNumber" maxLength={100}/>
-            <AssetField label="Purchase date" name="purchaseDate" type="date" defaultValue={assetDate()} required/>
-            <AssetField label="Currency" name="currency" choices={['INR', 'USD', 'EUR', 'GBP']} defaultValue="INR" required/>
-            <AssetField label="Item" name="assetName" required maxLength={150}/>
-            <AssetField label="Quantity" name="quantity" type="number" defaultValue={1} min={1} step={1} required/>
-            <AssetField label="Unit cost" name="unitCost" type="number" min={0} step="0.01" required/>
-            <AssetField label="Tax total" name="tax" type="number" min={0} step="0.01" defaultValue={0}/>
-            <AssetField label="Notes" name="notes" as="textarea" maxLength={800}/>
-        </AssetFormSection>
-        <p>Procurement drafts are a preview of a later milestone. They stay in this browser session.</p>
-    </AssetOperationForm>;
+// Whole cents, so the total matches the server's quantity × unit cost exactly.
+export function procurementTotal(quantity, unitCost) {
+    const count = Number(quantity);
+    if (!Number.isSafeInteger(count) || count < 1 || !/^\d{1,16}(\.\d{1,2})?$/u.test(String(unitCost).trim())) return null;
+    const [whole, fraction = ''] = String(unitCost).trim().split('.');
+    return Number(BigInt(count) * BigInt(whole + fraction.padEnd(2, '0'))) / 100;
 }
 
-function TransferDialog({ data, actions, onClose }) {
-    const eligible = data.assets.filter(asset => openTransferStatuses.includes(asset.status));
-    const [assetId, setAssetId] = useState('');
-    const [ownership, setOwnership] = useState(blankOwnership);
-    const [employeeId, setEmployeeId] = useState('');
-    const current = eligible.find(asset => asset.id === assetId);
-    const employees = data.employees.filter(employee => employee.active !== false && !employee.exitDate);
+export function useVendorChoices(vendors) {
+    return useCallback(async (_signal, { q, page }) => {
+        const term = q.trim().toLowerCase();
+        const matches = vendors.filter(vendor => !term || vendor.name.toLowerCase().includes(term)
+            || String(vendor.code ?? '').toLowerCase().includes(term));
+        const start = (page - 1) * 25;
+        return { items: matches.slice(start, start + 25), pagination: { hasNext: matches.length > start + 25 } };
+    }, [vendors]);
+}
 
-    function selectAsset(id) {
-        const asset = eligible.find(item => item.id === id);
-        setAssetId(id);
-        setOwnership(asset ? { buh: asset.buh, division: asset.division, department: asset.department } : blankOwnership);
-        setEmployeeId('');
-    }
+// Small vendor form used from New Procurement Draft. It saves through the existing Vendor API (POST /vendors).
+function NewVendorPanel({ initialName, vendors, onSaved, onCancel, addVendor }) {
+    const [name, setName] = useState(initialName);
+    const [code, setCode] = useState(null);
+    const [category, setCategory] = useState('');
+    const [error, setError] = useState('');
+    const [saving, setSaving] = useState(false);
+    const knownCodes = useMemo(() => vendors.map(vendor => ({ vendorCode: vendor.code })), [vendors]);
+    const vendorCode = code ?? suggestVendorCode(name, knownCodes);
 
-    function selectEmployee(id) {
-        setEmployeeId(id);
-        const employee = employees.find(item => String(item.id) === id);
-        if (employee?.department) setOwnership({ buh: employee.buh, division: employee.division, department: employee.department });
-    }
-
-    function submit(form) {
-        if (!current) throw new Error('Choose an eligible asset.');
-        const employee = employees.find(item => String(item.id) === employeeId);
-        const newLocation = form.get('location');
-        const reason = String(form.get('reason')).trim();
-        if (!reason) throw new Error('Enter a transfer reason.');
-        if (employee && !employee.department) throw new Error(missingOrganization);
-        if (employee?.department && (ownership.department !== employee.department || ownership.division !== employee.division
-            || ownership.buh !== employee.buh)) throw new Error('Choose the receiving employee’s organization.');
-        const newEmployee = employee?.name ?? current.employee;
-        if (newEmployee === current.employee && newLocation === current.location && ownership.department === current.department
-            && ownership.division === current.division && ownership.buh === current.buh) {
-            throw new Error('Choose a destination different from current custody or location.');
+    async function save() {
+        const vendorName = name.trim().replace(/\s+/gu, ' ');
+        const finalCode = vendorCode.trim();
+        if (!vendorName || !finalCode || !category) return setError('Enter the vendor name, vendor code and vendor category.');
+        const existing = vendors.find(vendor => sameText(vendor.name, vendorName));
+        if (existing) return setError('A vendor named ' + existing.name + ' already exists. Choose it from the Vendor list.');
+        if (vendors.some(vendor => sameText(vendor.code, finalCode))) return setError('Vendor code ' + finalCode + ' is already in use.');
+        setError('');
+        setSaving(true);
+        try {
+            const item = await addVendor({ vendorName, vendorCode: finalCode, vendorCategory: category });
+            onSaved({ id: item.id, name: item.vendorName ?? vendorName, code: item.vendorCode ?? finalCode });
+        } catch (failure) {
+            setError(failure.response?.status === 403 ? 'You do not have permission to add vendors. Ask an administrator.'
+                : failure.message || 'Could not add this vendor.');
+            setSaving(false);
         }
-        actions.saveRecord('transfers', { ...assetIdentity(current), previousEmployee: current.employee, newEmployee,
-            previousDepartment: current.department, newDepartment: ownership.department, previousDivision: current.division,
-            newDivision: ownership.division, previousBuh: current.buh, newBuh: ownership.buh, previousLocation: current.location,
-            newLocation, date: form.get('date'), reason, status: 'Pending review' });
     }
 
-    return <AssetOperationForm preview title="Request Asset Transfer" action="Save Request" onClose={onClose}
-        onSubmit={submit} disabled={!eligible.length}>
-        <AssetFormSection title="Asset and destination">
-            <AssetField label="Asset" name="assetId" choices={assetChoices(eligible)} value={assetId}
-                onChange={event => selectAsset(event.target.value)} required/>
-            <EmployeeField label="Receiving employee" employees={employees} value={employeeId}
-                onChange={event => selectEmployee(event.target.value)} placeholder="Keep current employee"/>
-            <AssetOwnershipFields organization={data.organization} value={ownership} onChange={setOwnership}/>
-            <AssetField key={assetId} label="Destination location" name="location" choices={activeMasterNames(data.masters.locations, current?.location)}
-                defaultValue={current?.location} required/>
-            <AssetField label="Transfer date" name="date" type="date" defaultValue={assetDate()} required/>
-            <AssetField label="Transfer reason" name="reason" as="textarea" maxLength={800} required/>
+    return <fieldset className="asset-ops-section asset-new-vendor" aria-label="Add New Vendor">
+        <legend>Add New Vendor</legend>
+        <div className="asset-form-grid">
+            <AssetField label="Vendor name" value={name} maxLength={255} onChange={event => setName(event.target.value)} autoFocus/>
+            <AssetField label="Vendor code" value={vendorCode} maxLength={50} onChange={event => setCode(event.target.value)}/>
+            <AssetField label="Vendor category" choices={vendorCategories} value={category} placeholder="Choose a category"
+                onChange={event => setCategory(event.target.value)}/>
+        </div>
+        {error && <p className="asset-ops-error" role="alert">{error}</p>}
+        <div className="admin-records-actions">
+            <button type="button" className="asset-button" onClick={onCancel} disabled={saving}>Cancel</button>
+            <button type="button" className="asset-button asset-button--primary" onClick={save} disabled={saving}>
+                {saving ? 'Saving vendor…' : 'Save Vendor'}</button>
+        </div>
+    </fieldset>;
+}
+
+function ProcurementDialog({ data, onClose, actions, canAddVendor = false }) {
+    const [vendor, setVendor] = useState(null);
+    const [newVendor, setNewVendor] = useState(null);
+    const [quantity, setQuantity] = useState('1');
+    const [unitCost, setUnitCost] = useState('');
+    const [currency, setCurrency] = useState('INR');
+    const loadVendors = useVendorChoices(data.vendors);
+    const models = useMemo(() => data.masters.models.filter(model => model.status === 'Active').map(modelChoice)
+        .sort((a, b) => a.name.localeCompare(b.name)), [data.masters.models]);
+    const total = procurementTotal(quantity, unitCost);
+
+    async function submit(form) {
+        if (newVendor !== null) throw new Error('Save or cancel the new vendor first.');
+        if (!vendor) throw new Error('Choose a vendor.');
+        const poNumber = String(form.get('poNumber')).trim();
+        if (!poNumber || !form.get('modelId')) throw new Error('Enter a purchase order number and choose an asset model.');
+        if (total == null) throw new Error('Enter a whole quantity of at least 1 and a unit cost with up to two decimals.');
+        await actions.saveProcurement({ vendorId: vendor.id, poNumber, purchaseDate: form.get('purchaseDate'), currency,
+            modelId: form.get('modelId'), quantity: Number(quantity), unitCost: unitCost.trim() });
+    }
+
+    return <AssetOperationForm title="New Procurement Draft" action="Save Draft" onClose={onClose} onSubmit={submit}
+        disabled={newVendor !== null}>
+        <AssetFormSection title="Purchase details">
+            <SearchableSelect label="Vendor" placeholder="Search active vendors" load={loadVendors} selected={vendor}
+                onChange={setVendor} optionLabel={vendorLabel} required emptyMessage="No matching active vendor."
+                createOption={canAddVendor ? { label: typed => 'Add New Vendor: “' + typed + '”', onCreate: typed => setNewVendor(typed) } : undefined}/>
+            <AssetField label="Purchase order number" name="poNumber" required maxLength={60}/>
+            <AssetField label="Purchase date" name="purchaseDate" type="date" defaultValue={assetDate()} max={assetDate()} required/>
+            <AssetField label="Currency" name="currency" choices={['INR', 'USD', 'EUR', 'GBP']} value={currency}
+                onChange={event => setCurrency(event.target.value)} required/>
+            <AssetField label="Asset model / item" name="modelId" choices={models} placeholder="Choose an asset model" required/>
+            <AssetField label="Quantity" name="quantity" type="number" value={quantity} min={1} step={1} required
+                onChange={event => setQuantity(event.target.value)}/>
+            <AssetField label="Unit cost" name="unitCost" type="number" value={unitCost} min={0} step="0.01" required
+                onChange={event => setUnitCost(event.target.value)}/>
         </AssetFormSection>
-        {current && <AssetFacts entries={[['Current employee', current.employee], ['Current department', current.department],
-            ['Current division', current.division], ['Current BUH', current.buh], ['Current location', current.location]]}/>}
-        <p>Requests stay pending in this preview. Current custody changes after an approved transfer.</p>
+        {newVendor !== null && <NewVendorPanel initialName={newVendor} vendors={data.vendors} addVendor={actions.addVendor}
+            onCancel={() => setNewVendor(null)} onSaved={saved => { setVendor(saved); setNewVendor(null); }}/>}
+        <AssetFacts entries={[['Total purchase cost', total == null ? 'Enter quantity and unit cost' : assetMoney(total, currency)]]}/>
+        {!canAddVendor && <p className="asset-ops-hint">Only administrators can add vendors. Ask one to add a missing vendor.</p>}
+        <p className="asset-ops-hint">Saved as a Draft. The invoice number and tax are recorded later, when the purchase is verified.</p>
     </AssetOperationForm>;
 }
 
@@ -329,11 +354,14 @@ function StocktakeDialog({ data, onClose, actions }) {
 const commonAssetColumns = [['Asset ID', 'assetId'], ['Asset', 'assetName']];
 const operationPages = {
     procurement: {
-        kind: 'procurement', title: 'Procurement Drafts', action: 'New Procurement Draft', dialog: ProcurementDialog, icon: FilePlus2,
-        columns: [['Purchase order', 'poNumber'], ['Vendor', 'vendor'], ['Item', 'assetName'], ['Purchase date', 'purchaseDate'],
-            ['Quantity', 'quantity'], ['Purchase value', record => assetMoney(record.purchaseValue, record.currency)], ['Status', 'status']],
-        details: [['Invoice number', 'invoiceNumber'], ['Unit cost', record => assetMoney(record.unitCost, record.currency)], ['Notes', 'notes']],
-        empty: 'No procurement drafts in this session.',
+        kind: 'procurement', live: true, permission: 'register', title: 'Procurement Drafts', action: 'New Procurement Draft',
+        dialog: ProcurementDialog, icon: FilePlus2,
+        columns: [['Reference', 'reference'], ['Purchase order', 'poNumber'], ['Vendor', 'vendor'], ['Asset model / item', 'assetName'],
+            ['Purchase date', 'purchaseDate'], ['Quantity', 'quantity'],
+            ['Total purchase cost', record => assetMoney(record.purchaseValue, record.currency)], ['Status', 'status']],
+        details: [['Category', 'category'],
+            ['Unit cost', record => record.unitCost == null ? '' : assetMoney(record.unitCost, record.currency)], ['Created by', 'createdBy']],
+        empty: 'No procurement drafts have been saved.',
     },
     assignments: {
         kind: 'assignments', live: true, title: 'Assignment History', action: 'Assign Asset', dialog: AssetAssignmentDialog, icon: UserPlus,
@@ -344,15 +372,6 @@ const operationPages = {
             ['Condition', 'condition'], ['Acknowledgement', 'acknowledgement'], ['Accessories', record => record.accessories?.join(', ')],
             ['Handover remarks', 'notes'], ['Assigned by', 'assignedBy']],
         empty: 'No assignments have been recorded.',
-    },
-    transfers: {
-        kind: 'transfers', title: 'Transfer Requests', action: 'Request Transfer', dialog: TransferDialog, icon: Repeat2,
-        columns: [...commonAssetColumns, ['Previous employee', 'previousEmployee'], ['Receiving employee', 'newEmployee'],
-            ['Previous location', 'previousLocation'], ['Destination location', 'newLocation'], ['Transfer date', 'date'], ['Status', 'status']],
-        details: [['Previous department', 'previousDepartment'], ['Destination department', 'newDepartment'],
-            ['Previous division', 'previousDivision'], ['Destination division', 'newDivision'], ['Previous BUH', 'previousBuh'],
-            ['Destination BUH', 'newBuh'], ['Reason', 'reason']],
-        empty: 'No transfer requests in this session.',
     },
     returns: {
         kind: 'returns', live: true, title: 'Asset Returns', action: 'Record Return', dialog: ReturnDialog, icon: PackageCheck,
@@ -381,7 +400,7 @@ function readValue(record, field) {
     return typeof field === 'function' ? field(record) : record[field];
 }
 
-function OperationPanel({ config, data, actions, canEdit }) {
+function OperationPanel({ config, data, actions, canEdit, canAddVendor = false }) {
     const [open, setOpen] = useState(null);
     const records = data.records[config.kind] ?? [];
     const Drawer = config.dialog;
@@ -411,7 +430,7 @@ function OperationPanel({ config, data, actions, canEdit }) {
                 </tr>)}</tbody>
             </table>
         </div> : <p className="asset-empty">{config.empty}</p>}
-        {open?.mode === 'add' && <Drawer data={data} actions={actions} onClose={() => setOpen(null)}/>}
+        {open?.mode === 'add' && <Drawer data={data} actions={actions} canAddVendor={canAddVendor} onClose={() => setOpen(null)}/>}
         {open?.mode === 'view' && <AssetDialog title={open.record.assetName ?? open.record.employee ?? config.title} preview={!config.live}
             onClose={() => setOpen(null)}>
             <AssetFacts entries={[...config.columns, ...config.details].map(([label, field]) => [label, readValue(open.record, field)])}/>
@@ -420,11 +439,19 @@ function OperationPanel({ config, data, actions, canEdit }) {
     </section>;
 }
 
-export function AssetOperations({ page, data, actions, canEdit, canAssign = false }) {
+export function AssetOperations({ page, data, actions, canEdit, canAssign = false, canRegister = false, canAddVendor = false, role }) {
+    // Transfers are persisted and approved through the API (PRD §5.8); returns stay on the same page.
+    if (page === 'transfers') {
+        return <div className="asset-operations">
+            <AssetApprovalWorkflow kind="transfers" data={data} actions={actions} role={role} canRequest={canAssign}/>
+            <OperationPanel config={operationPages.returns} data={data} actions={actions} canEdit={canAssign}/>
+        </div>;
+    }
     const config = operationPages[page];
     if (!config) return null;
+    const allowed = config.permission === 'register' ? canRegister : config.live ? canAssign : canEdit;
     return <div className="asset-operations">
-        <OperationPanel key={page} config={config} data={data} actions={actions} canEdit={config.live ? canAssign : canEdit}/>
+        <OperationPanel key={page} config={config} data={data} actions={actions} canEdit={allowed} canAddVendor={canAddVendor}/>
         {page === 'transfers' && <OperationPanel config={operationPages.returns} data={data} actions={actions} canEdit={canAssign}/>}
     </div>;
 }

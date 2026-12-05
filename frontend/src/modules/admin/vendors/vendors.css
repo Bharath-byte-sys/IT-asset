@@ -1,5 +1,5 @@
 .vendor-table {
-  min-width: 59rem;
+  min-width: 64rem;
 }
 
 .vendor-table :is(th, td) {
@@ -7,12 +7,12 @@
 }
 
 /* Vendor Name, Category, Contact Person, Contact Email, Subscriptions, Monthly Cost, Status, Actions */
-.vendor-table th:nth-child(1) { width: 20%; }
+.vendor-table th:nth-child(1) { width: 19%; }
 .vendor-table th:nth-child(2) { width: 13%; }
-.vendor-table th:nth-child(3) { width: 14%; }
+.vendor-table th:nth-child(3) { width: 13%; }
 .vendor-table th:nth-child(4) { width: 19%; }
 .vendor-table th:nth-child(5) { width: 9%; }
-.vendor-table th:nth-child(6) { width: 11%; }
+.vendor-table th:nth-child(6) { width: 15%; }
 .vendor-table th:nth-child(7) { width: 7%; }
 
 .vendor-table :is(th, td):is(:nth-child(5), :nth-child(7)) {
@@ -20,12 +20,32 @@
 }
 
 .vendor-table :is(th, td):nth-child(6) {
-  min-inline-size: 8rem;
+  min-inline-size: 9rem;
   text-align: end;
+}
+
+.vendor-cost-reasons {
+  margin: 6px 0 0;
+  padding-inline-start: 1.1rem;
+  color: var(--ui-text-muted, inherit);
+  font-size: 0.9em;
+  text-align: start;
+}
+
+.vendor-cost-badge {
+  display: inline-block;
+  margin-inline-start: 6px;
+  padding: 0 6px;
+  border: 1px solid currentColor;
+  border-radius: 999px;
+  font-size: 0.75em;
+  color: var(--ui-warning-text, #b45309);
   white-space: nowrap;
 }
 
 .vendor-cost-pending {
+  /* Contains the screen-reader note so it cannot widen the page outside the scrolling table. */
+  position: relative;
   cursor: help;
 }
 

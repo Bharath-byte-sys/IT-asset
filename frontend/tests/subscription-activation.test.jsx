@@ -5,6 +5,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { expect, it, vi } from 'vitest';
 import App from '../src/App.jsx';
 import { ApiError, apiClient } from '../src/api/client.js';
+import { SubscriptionEditor } from '../src/modules/admin/records/SubscriptionEditor.jsx';
 
 vi.mock('../src/services/auth.service', async importOriginal => {
     const actual = await importOriginal();
@@ -14,6 +15,8 @@ vi.mock('../src/services/auth.service', async importOriginal => {
 const draft = {
     id: 42, subscriptionName: 'Fixture subscription', vendorId: 3, vendorName: 'Fixture vendor', productId: 4,
     productName: 'Fixture product', status: 'draft', billingCycle: 'yearly', revision: 'a'.repeat(64),
+    ownerEmployeeId: 7, ownerName: 'Subscription owner', responsibleManagerUserId: 8, responsibleManagerName: 'IT Manager',
+    scopeType: 'organization', startDate: '2026-01-01', billingStartDate: '2026-01-01',
 };
 const savedRevision = 'b'.repeat(64);
 const licenseTypes = [
@@ -23,7 +26,8 @@ const licenseTypes = [
 ];
 
 function openRegister({ role = 'admin', types = licenseTypes, canActivate = true, detailAllowed = canActivate,
-    item = draft, failure, domain, archived, approvalAvailable = false } = {}) {
+    item = draft, failure, domain, archived, approvalAvailable = false, preparePurchase = false, approvalPolicy,
+    canReviewPurchase, noReview = false } = {}) {
     const slug = role === 'admin' ? 'admin' : 'it-manager';
     const user = { id: '7', email: 'fixture-admin@example.test', displayName: 'Fixture Admin', role };
     let row = item;
@@ -35,13 +39,13 @@ function openRegister({ role = 'admin', types = licenseTypes, canActivate = true
             const items = params?.status === 'archived' ? (archived ? [archived] : [])
                 : [row, ...(domain && params?.includeDomains === 'true' ? [domain] : [])];
             return { data: { items, actions: { create: true, activate: canActivate, submit: approvalAvailable, edit: true,
-                preparePurchase: Boolean(row.importedPurchase) },
+                preparePurchase: preparePurchase || Boolean(row.importedPurchase), approvalPolicy, canReviewPurchase },
                 ...(params?.page && { pagination: { page: 1, pageSize: params.pageSize, total: items.length, totalPages: 1 } }),
             } };
         }
         if (path === '/subscriptions/42') return { data: { item: row, actions: {
             edit: row.status === 'draft', activate: detailAllowed && !row.importedPurchase,
-            preparePurchase: Boolean(row.importedPurchase), submit: approvalAvailable,
+            preparePurchase: preparePurchase || Boolean(row.importedPurchase), submit: approvalAvailable, approvalPolicy, canReviewPurchase,
         } } };
         if (path === '/licenses/types') return { data: { items: types } };
         if (path === '/auth/csrf') return { data: { csrfToken: 'purchase-csrf' } };
@@ -54,10 +58,14 @@ function openRegister({ role = 'admin', types = licenseTypes, canActivate = true
     });
     const post = vi.spyOn(apiClient, 'post').mockImplementation(async (path, purchase) => {
         if (path.endsWith('/opening-purchase/preview')) return {
-            data: { currency: purchase.currency, totalAmount: purchase.fixedPrice,
+            data: { currency: purchase.currency, totalAmount: purchase.fixedPrice ?? '25.25', taxAmount: '0.25', discountAmount: '0.00',
                 monthlyEquivalent: purchase.currency === 'INR' ? '879.50' : '10.47' },
         };
         if (path.endsWith('/submit')) {
+            if (noReview) {
+                row = { ...row, status: 'active' };
+                return { data: { subscriptionStatus: 'active' } };
+            }
             row = { ...row, status: 'pending_approval' };
             return { data: { subscriptionStatus: 'pending_approval', item: { id: 10, subscriptionId: 42 } } };
         }
@@ -319,4 +327,135 @@ it('keeps the contract total available while the pricing model and entitlements 
     await browser.click(dialog.getByRole('button', { name: 'Preview cost' }));
     expect(await dialog.findByLabelText('Opening cost preview')).toBeVisible();
     expect(post.mock.calls[0][1]).toHaveProperty('fixedPrice', '21107.92');
+});
+
+it('saves and restores opening purchase inputs even when approval policy is missing', async () => {
+    const browser = userEvent.setup();
+    const { patch, post } = openRegister({ canActivate: false, preparePurchase: true });
+    const dialog = await openEditor(browser);
+    await fillPurchase(browser, dialog, 'other_multi_year');
+    fireEvent.change(dialog.getByLabelText('Billing duration in months'), { target: { value: '18' } });
+    fireEvent.change(dialog.getByLabelText('Discount amount (optional)'), { target: { value: '1.25' } });
+    fireEvent.change(dialog.getByLabelText('Tax percentage (optional)'), { target: { value: '18' } });
+    await browser.click(dialog.getByText('Recorded exchange rate (optional)'));
+    await browser.type(dialog.getByLabelText('Exchange currency'), 'inr');
+    await browser.type(dialog.getByLabelText('Exchange rate'), '83.33');
+    expect(dialog.queryByRole('button', { name: 'Save & Activate' })).not.toBeInTheDocument();
+    expect(dialog.queryByRole('button', { name: 'Submit for Approval' })).not.toBeInTheDocument();
+    await browser.click(dialog.getByRole('button', { name: 'Save as Draft' }));
+    await screen.findByText('Subscription draft saved.');
+    expect(patch).toHaveBeenCalledOnce();
+    expect(patch.mock.calls[0][1]).toMatchObject({
+        planName: 'Verified plan', billingCycle: 'other_multi_year', purchaseDraft: {
+            licenseTypeId: '5', purchasedQuantity: '2', pricingModel: 'per_seat', unitPrice: '12.50', currency: 'USD',
+            billingMonths: '18', discountAmount: '1.25', taxPercentage: '18', exchangeCurrency: 'INR', exchangeRate: '83.33',
+            effectiveFrom: '2026-01-01', reason: 'Approved purchase reference', verified: true,
+        },
+    });
+    expect(post).not.toHaveBeenCalled();
+    const reopened = await openEditor(browser);
+    await reopened.findByRole('option', { name: 'Named user' });
+    expect(reopened.getByLabelText('License type')).toHaveValue('5');
+    expect(reopened.getByLabelText('Purchased quantity')).toHaveValue(2);
+    expect(reopened.getByLabelText('Unit price')).toHaveValue('12.50');
+    expect(reopened.getByLabelText('Tax percentage (optional)')).toHaveValue('18');
+    expect(reopened.getByLabelText('Billing duration in months')).toHaveValue(18);
+    expect(reopened.getByLabelText('Exchange rate')).toHaveValue('83.33');
+    expect(reopened.getByRole('checkbox', { name: /verified the purchase details/ })).toBeChecked();
+    fireEvent.change(reopened.getByLabelText('Purchase currency'), { target: { value: 'US' } });
+    await browser.click(reopened.getByRole('button', { name: 'Save as Draft' }));
+    await vi.waitFor(() => expect(patch).toHaveBeenCalledTimes(2));
+    expect(patch.mock.calls[1][1].purchaseDraft.currency).toBe('US');
+    expect(post).not.toHaveBeenCalled();
+});
+
+it('clears an opening cost preview when the form billing cycle changes', async () => {
+    const browser = userEvent.setup();
+    openRegister();
+    const dialog = await openEditor(browser);
+    await fillPurchase(browser, dialog, 'yearly');
+    await browser.click(dialog.getByRole('button', { name: 'Preview cost' }));
+    expect(await dialog.findByText('Preview monthly equivalent before tax')).toBeVisible();
+    expect(dialog.getByText('Tax amount')).toBeVisible();
+    expect(dialog.getByText('$25.25 / year')).toBeVisible();
+    await browser.selectOptions(dialog.getByLabelText('Billing cycle'), 'quarterly');
+    expect(dialog.queryByText('Preview monthly equivalent before tax')).not.toBeInTheDocument();
+    await browser.selectOptions(dialog.getByLabelText('Billing cycle'), 'yearly');
+    expect(dialog.queryByText('Preview monthly equivalent before tax')).not.toBeInTheDocument();
+    expect(dialog.getByLabelText('Unit price')).toHaveValue('12.50');
+});
+
+it('uses gross rounded tax and the exact approval threshold to show the available action', async () => {
+    const browser = userEvent.setup();
+    openRegister({ approvalAvailable: true, canReviewPurchase: true,
+        approvalPolicy: { mode: 'threshold', currency: 'USD', thresholdAmount: '25.19' } });
+    const dialog = await openEditor(browser);
+    await fillPurchase(browser, dialog, 'yearly');
+    fireEvent.change(dialog.getByLabelText('Discount amount (optional)'), { target: { value: '1.00' } });
+    fireEvent.change(dialog.getByLabelText('Tax percentage (optional)'), { target: { value: '5' } });
+    expect(dialog.getByRole('button', { name: 'Submit for Approval' })).toBeEnabled();
+    expect(dialog.queryByRole('button', { name: 'Save & Activate' })).not.toBeInTheDocument();
+    fireEvent.change(dialog.getByLabelText('Tax percentage (optional)'), { target: { value: '4.95' } });
+    expect(dialog.getByRole('button', { name: 'Save & Activate' })).toBeEnabled();
+    expect(dialog.queryByRole('button', { name: 'Submit for Approval' })).not.toBeInTheDocument();
+    fireEvent.change(dialog.getByLabelText('Purchase currency'), { target: { value: 'INR' } });
+    expect(dialog.getByText('Use USD for this approval threshold.')).toBeVisible();
+    expect(dialog.queryByRole('button', { name: 'Save & Activate' })).not.toBeInTheDocument();
+});
+
+it('labels an authorized Manager no-review purchase as confirmation', async () => {
+    const browser = userEvent.setup();
+    const { post } = openRegister({ role: 'it_manager', canActivate: false, approvalAvailable: true,
+        approvalPolicy: { mode: 'disabled' }, canReviewPurchase: false, noReview: true });
+    const dialog = await openEditor(browser);
+    await fillPurchase(browser, dialog, 'yearly');
+    fireEvent.change(dialog.getByLabelText('Renewal date'), { target: { value: '2099-01-01' } });
+    expect(dialog.queryByRole('button', { name: 'Submit for Approval' })).not.toBeInTheDocument();
+    await browser.click(dialog.getByRole('button', { name: 'Confirm Purchase' }));
+    expect(await screen.findByText('Subscription activated under the configured policy.')).toBeVisible();
+    expect(post).toHaveBeenCalledExactlyOnceWith('/subscriptions/42/submit', expect.objectContaining({ currency: 'USD' }),
+        { headers: { 'X-CSRF-Token': 'purchase-csrf' } });
+});
+
+it('requires assignment and term fields for confirmation while allowing an incomplete Draft', async () => {
+    const browser = userEvent.setup();
+    const { patch, post } = openRegister({ item: { ...draft, ownerEmployeeId: null } });
+    const dialog = await openEditor(browser);
+    await fillPurchase(browser, dialog, 'yearly');
+    fireEvent.change(dialog.getByLabelText('Renewal date'), { target: { value: '2099-01-01' } });
+    await browser.click(dialog.getByRole('button', { name: 'Save & Activate' }));
+    expect(dialog.getByRole('alert')).toHaveTextContent('Select a subscription owner and a responsible IT manager.');
+    expect(patch).not.toHaveBeenCalled();
+    await browser.click(dialog.getByRole('button', { name: 'Save as Draft' }));
+    expect(await screen.findByText('Subscription draft saved.')).toBeVisible();
+    expect(patch).toHaveBeenCalledOnce();
+    expect(post).not.toHaveBeenCalled();
+});
+
+it('uses the Domain Draft route for seatless purchase details and required term fields', async () => {
+    const browser = userEvent.setup();
+    const item = { ...draft, subscriptionName: 'example.test' };
+    const get = vi.spyOn(apiClient, 'get').mockImplementation(async path => {
+        if (path === '/subscriptions/domains/42') return { data: { item, actions: { edit: true, preparePurchase: true } } };
+        if (path === '/auth/csrf') return { data: { csrfToken: 'purchase-csrf' } };
+        throw new Error('Unexpected fixture GET ' + path);
+    });
+    const patch = vi.spyOn(apiClient, 'patch').mockImplementation(async (_path, body) => ({
+        data: { item: { ...item, ...body } },
+    }));
+    const post = vi.spyOn(apiClient, 'post').mockImplementation(async path => { throw new Error('Unexpected fixture POST ' + path); });
+    const onSaved = vi.fn();
+    render(<MemoryRouter><SubscriptionEditor domain record={item} workspace="admin"
+        onClose={vi.fn()} onSaved={onSaved} handleSessionError={() => false}/></MemoryRouter>);
+    const dialog = within(await screen.findByRole('dialog', { name: 'Edit Domain' }));
+    fireEvent.change(await dialog.findByLabelText('Billing start date'), { target: { value: '2026-02-01' } });
+    fireEvent.change(dialog.getByLabelText('Fixed price for the billing cycle'), { target: { value: '999.00' } });
+    fireEvent.change(dialog.getByLabelText('Purchase currency'), { target: { value: 'INR' } });
+    await browser.click(dialog.getByRole('button', { name: 'Save Draft' }));
+    await vi.waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
+    expect(patch).toHaveBeenCalledExactlyOnceWith('/subscriptions/domains/42', expect.objectContaining({
+        billingStartDate: '2026-02-01', purchaseDraft: { pricingModel: 'fixed', fixedPrice: '999.00', currency: 'INR' },
+    }), { headers: { 'X-CSRF-Token': 'purchase-csrf' } });
+    expect(get.mock.calls.some(([path]) => path === '/licenses/types')).toBe(false);
+    expect(post).not.toHaveBeenCalled();
 });

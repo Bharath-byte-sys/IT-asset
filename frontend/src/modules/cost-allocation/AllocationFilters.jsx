@@ -1,5 +1,6 @@
 import { ChevronDown, Search } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
+import { allocationMethods } from './allocation-presentation.js';
 
 export const validAllocationMonth = month => /^[1-9][0-9]{3}-(0[1-9]|1[0-2])$/u.test(month);
 
@@ -103,7 +104,7 @@ function FilterSelect({ label, value, onChange, options, any }) {
 
 export function AllocationFilters({ subscriptions, selectedId, onSubscriptionChange, optionLabel,
     fieldRef, month, onMonthChange, onSubmit, busy, canPreview, filters = emptyAllocationFilters, onFiltersChange,
-    filterOptions, methods }) {
+    filterOptions }) {
     const set = (key, value) => {
         const next = { ...filters, [key]: value };
         // Keep BUH → Division → Department consistent with the saved organization structure.
@@ -112,38 +113,40 @@ export function AllocationFilters({ subscriptions, selectedId, onSubscriptionCha
         onFiltersChange?.(next);
     };
     const { vendors = [], buhs = [], divisions = [], departments = [] } = filterOptions ?? {};
-    const active = Object.values(filters).some(Boolean);
+    const activeCount = Object.values(filters).filter(Boolean).length;
     return <form className="allocation-filters subscription-form" onSubmit={onSubmit} aria-label="Cost allocation filters">
         <SubscriptionPicker subscriptions={subscriptions} selectedId={selectedId} optionLabel={optionLabel}
             onSubscriptionChange={onSubscriptionChange} label="Subscription" fieldRef={fieldRef}/>
-        {onFiltersChange && <>
-            <FilterSelect label="Vendor" any="All vendors" value={filters.vendorId} onChange={value => set('vendorId', value)}
-                options={vendors}/>
-            <FilterSelect label="BUH" any="All BUHs" value={filters.buhId} onChange={value => set('buhId', value)} options={buhs}/>
-            <FilterSelect label="Division" any="All divisions" value={filters.divisionId}
-                onChange={value => set('divisionId', value)}
-                options={divisions.filter(([, , buhId]) => !filters.buhId || String(buhId) === filters.buhId)}/>
-            <FilterSelect label="Department" any="All departments" value={filters.departmentId}
-                onChange={value => set('departmentId', value)}
-                options={departments.filter(([, , divisionId, buhId]) => (!filters.divisionId || String(divisionId) === filters.divisionId)
-                    && (!filters.buhId || String(buhId) === filters.buhId))}/>
-        </>}
         <label>Allocation month
             <input type="month" min="1000-01" max="9999-12" value={month} required
                 onChange={event => onMonthChange(event.target.value)}/>
         </label>
-        {onFiltersChange && <>
-            <FilterSelect label="Method" any="All methods" value={filters.method} onChange={value => set('method', value)}
-                options={Object.entries(methods ?? {})}/>
-            <FilterSelect label="Rule status" any="All statuses" value={filters.status} onChange={value => set('status', value)}
-                options={Object.entries(ruleStatuses)}/>
-        </>}
         <div className="allocation-filter-actions">
             <button type="submit" className="admin-records-button admin-records-primary" disabled={!canPreview || busy}>
                 {busy ? 'Calculating…' : 'Preview Calculation'}
             </button>
-            {onFiltersChange && active && <button type="button" className="admin-records-button"
-                onClick={() => onFiltersChange(emptyAllocationFilters)}>Clear filters</button>}
         </div>
+        {onFiltersChange && <details className="allocation-advanced">
+            <summary>Advanced Filters{activeCount > 0 && <span> ({activeCount} applied)</span>}</summary>
+            <div className="allocation-advanced-fields">
+                <FilterSelect label="Vendor" any="All vendors" value={filters.vendorId}
+                    onChange={value => set('vendorId', value)} options={vendors}/>
+                <FilterSelect label="BUH" any="All BUHs" value={filters.buhId}
+                    onChange={value => set('buhId', value)} options={buhs}/>
+                <FilterSelect label="Division" any="All divisions" value={filters.divisionId}
+                    onChange={value => set('divisionId', value)}
+                    options={divisions.filter(([, , buhId]) => !filters.buhId || String(buhId) === filters.buhId)}/>
+                <FilterSelect label="Department" any="All departments" value={filters.departmentId}
+                    onChange={value => set('departmentId', value)}
+                    options={departments.filter(([, , divisionId, buhId]) => (!filters.divisionId || String(divisionId) === filters.divisionId)
+                        && (!filters.buhId || String(buhId) === filters.buhId))}/>
+                <FilterSelect label="Method" any="All methods" value={filters.method}
+                    onChange={value => set('method', value)} options={Object.entries(allocationMethods)}/>
+                <FilterSelect label="Rule status" any="All statuses" value={filters.status}
+                    onChange={value => set('status', value)} options={Object.entries(ruleStatuses)}/>
+                {activeCount > 0 && <button type="button" className="admin-records-button"
+                    onClick={() => onFiltersChange(emptyAllocationFilters)}>Clear filters</button>}
+            </div>
+        </details>}
     </form>;
 }

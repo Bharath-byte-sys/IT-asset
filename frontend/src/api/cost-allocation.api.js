@@ -20,9 +20,13 @@ async function rules(id, signal) {
     return data.items;
 }
 
-async function saveRule(id, draft) {
+async function write(path, body) {
     const { data: { csrfToken } } = await apiClient.get('/auth/csrf');
-    const { data } = await apiClient.post(subscriptionPath(id) + '/rules', draft, { headers: { 'X-CSRF-Token': csrfToken } });
+    return (await apiClient.post(path, body, { headers: { 'X-CSRF-Token': csrfToken } })).data;
+}
+
+async function saveRule(id, draft) {
+    const data = await write(subscriptionPath(id) + '/rules', draft);
     const saved = data?.item;
     if (saved?.id == null || saved.method !== draft.method || saved.effectiveFrom !== draft.effectiveFrom
         || saved.effectiveTo !== draft.effectiveTo) {
@@ -42,11 +46,24 @@ async function preview(id, month, signal) {
     return data;
 }
 
+function matchesLedger(data, id, month, statuses) {
+    return String(data?.subscriptionId) === String(id) && data.month === month
+        && statuses.includes(data.status) && Array.isArray(data.items);
+}
+
 async function ledger(id, month, signal) {
     const { data } = await apiClient.get(subscriptionPath(id) + '/ledger', { signal, params: { month } });
-    if (String(data?.subscriptionId) !== String(id) || data.month !== month
-        || !['unposted', 'posted', 'closed'].includes(data.status) || !Array.isArray(data.items)) {
+    if (!matchesLedger(data, id, month, ['unposted', 'posted', 'closed'])) {
         throw new Error('The API did not return the requested ledger status.');
+    }
+    return data;
+}
+
+async function writeLedger(id, month, action, expectedStatus) {
+    const data = await write(subscriptionPath(id) + '/ledger/' + action, { month });
+    if (!matchesLedger(data, id, month, [expectedStatus])) {
+        throw new ApiError('The API did not confirm the month change. Check the ledger before retrying.',
+            undefined, 'COST_ALLOCATION_SAVE_UNCONFIRMED');
     }
     return data;
 }
@@ -60,4 +77,8 @@ async function overview(month, signal) {
     return data;
 }
 
-export const costAllocationApi = { catalog, overview, rules, saveRule, preview, ledger };
+export const costAllocationApi = {
+    catalog, overview, rules, saveRule, preview, ledger,
+    postMonth: (id, month) => writeLedger(id, month, 'post', 'posted'),
+    closeMonth: (id, month) => writeLedger(id, month, 'close', 'closed'),
+};

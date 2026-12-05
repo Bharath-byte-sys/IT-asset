@@ -1,6 +1,7 @@
 import { apiClient } from './client.js';
 
 const allocationPath = '/licenses/allocations';
+const bulkPath = allocationPath + '/bulk';
 const exitQueuePath = '/licenses/exit-queue';
 const isCount = value => Number.isSafeInteger(value) && value >= 0;
 
@@ -37,6 +38,34 @@ async function mutate(path, payload) {
     return (await apiClient.post(path, payload, { headers: { 'X-CSRF-Token': csrfToken } })).data;
 }
 
+async function listBulkSources(signal) {
+    const { data } = await apiClient.get(bulkPath + '/sources', { signal });
+    if (!Array.isArray(data?.items)) {
+        throw new Error('The API did not return any source subscription options.');
+    }
+    return data.items;
+}
+
+async function previewBulkAllocation(subscriptionId, poolId, signal) {
+    const { data } = await apiClient.get(bulkPath + '/preview', {
+        signal, params: { subscriptionId, ...(poolId && { poolId }) },
+    });
+    if (String(data?.subscription?.id) !== String(subscriptionId) || !Array.isArray(data?.pools)
+        || !Array.isArray(data?.rows) || typeof data?.revision !== 'string') {
+        throw new Error('The API did not return a valid allocation preview.');
+    }
+    return data;
+}
+
+async function confirmBulkAllocation(payload) {
+    const data = await mutate(bulkPath + '/confirm', payload);
+    if (!Array.isArray(data?.items) || data.items.length !== payload.sourceKeys.length
+        || data.items.some(item => !Number.isSafeInteger(Number(item?.id)) || Number(item.id) <= 0)) {
+        throw new Error('The API did not confirm the selected license allocations.');
+    }
+    return data.items;
+}
+
 async function listExitQueue(signal, query) {
     const params = Object.fromEntries(Object.entries(query).filter(([, value]) => value !== ''));
     const { data } = await apiClient.get(exitQueuePath, { signal, params });
@@ -68,6 +97,9 @@ export const licenseApi = {
     listAllocations,
     getAllocation,
     lookupAllocations,
+    listBulkSources,
+    previewBulkAllocation,
+    confirmBulkAllocation,
     listExitQueue,
     revokeAll,
     allocate: payload => saveAllocation(allocationPath, payload),

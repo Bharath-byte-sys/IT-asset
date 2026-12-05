@@ -1,15 +1,15 @@
 import { Plus } from 'lucide-react';
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { costAllocationApi } from '../../api/cost-allocation.api.js';
 import { useRecordSessionError } from '../admin/records/AdminRecordsPage.jsx';
 import { AllocationFilters, emptyAllocationFilters, validAllocationMonth } from './AllocationFilters.jsx';
 import {
-    AllocationPreviewPanel, AllocationRulesTable, AllocationSummary, MonthControl, ruleDepartmentIds, ruleStatus,
+    AllocationPreviewPanel, AllocationRulesTable, AllocationSummary, OfficialLedger, ruleDepartmentIds, ruleStatus,
 } from './AllocationOverview.jsx';
 import { AllocationRuleDialog } from './AllocationRuleDialog.jsx';
-import { AllocationLedger, AllocationRequestError, CostAllocationResults, ImportedCostEstimate } from './CostAllocationResults.jsx';
-import { allocationMethods, availableMethods, subscriptionLabel } from './allocation-presentation.js';
+import { LedgerDetails, AllocationRequestError, CostAllocationResults, ImportedCostEstimate } from './CostAllocationResults.jsx';
+import { availableMethods, subscriptionLabel } from './allocation-presentation.js';
 import { costAllocationRoute } from './cost-allocation-route.js';
 import './cost-allocation.css';
 
@@ -17,7 +17,7 @@ const idOf = (items, id) => items.find(item => String(item.id) === String(id));
 
 function subscriptionOption(item) {
     const status = item.isDemo ? 'Demo' : item.historical || item.status === 'archived' ? 'Archived'
-        : item.status === 'draft' ? 'Draft' : null;
+        : item.status === 'draft' ? 'Draft' : item.status === 'pending_approval' ? 'Pending approval' : null;
     return subscriptionLabel(item) + (status ? ' (' + status + ')' : '');
 }
 
@@ -41,13 +41,16 @@ export function CostAllocationPage() {
     const subscriptionField = useRef(null);
     const handleSessionError = useRecordSessionError();
     const [params, setParams] = useSearchParams();
+    const latestParams = useRef(params);
+    useLayoutEffect(() => { latestParams.current = params; }, [params]);
     const [catalogAttempt, setCatalogAttempt] = useState(0);
     const [catalogResult, setCatalogResult] = useState(null);
     const [overviewAttempt, setOverviewAttempt] = useState(0);
     const [overviewResult, setOverviewResult] = useState(null);
     const [editor, setEditor] = useState(null);
     const [notice, setNotice] = useState('');
-    const [month, setMonth] = useState(() => new Date().toISOString().slice(0, 7));
+    const [currentMonth] = useState(() => new Date().toISOString().slice(0, 7));
+    const month = params.get('month') ?? currentMonth;
     const [filters, setFilters] = useState(emptyAllocationFilters);
     const [query, setQuery] = useState(null);
     const [previewResult, setPreviewResult] = useState(null);
@@ -103,8 +106,9 @@ export function CostAllocationPage() {
             && departmentMatches(ruleDepartmentIds(rule, item)))
         .sort((x, y) => subscriptionLabel(x.subscription).localeCompare(subscriptionLabel(y.subscription))
             || y.rule.effectiveFrom.localeCompare(x.rule.effectiveFrom));
-    const activeRules = ruleRows.filter(({ rule }) => ruleStatus(rule, month) === 'active').length;
-    const monthRows = scopedSubscriptions.map(item => ({ subscription: item, item: itemsBySubscription.get(String(item.id)) }));
+    const filteredRuleSubscriptions = new Set(ruleRows.map(row => row.subscription.id));
+    const monthRows = scopedSubscriptions.filter(item => (!filters.method && !filters.status) || filteredRuleSubscriptions.has(item.id))
+        .map(item => ({ subscription: item, item: itemsBySubscription.get(String(item.id)) }));
     const estimateMissingCount = monthRows.filter(({ subscription, item }) =>
         subscription.status === 'active' && item && !item.isDemo && item.estimate == null).length;
     const hasOpenRule = item => (rulesBySubscription.get(String(item.id)) ?? []).some(rule => rule.effectiveTo == null);
@@ -152,22 +156,50 @@ export function CostAllocationPage() {
         return () => controller.abort();
     }, [handleSessionError, selectedQuery]);
 
+    function updateParams(next) {
+        latestParams.current = next;
+        setParams(next, { replace: true });
+    }
+
     function chooseSubscription(id) {
-        if (String(subscriptionId ?? '') === id) return;
-        setParams(current => {
-            const next = new URLSearchParams(current);
-            if (id) next.set('subscriptionId', id);
-            else next.delete('subscriptionId');
-            return next;
-        }, { replace: true });
+        if ((latestParams.current.get('subscriptionId') ?? '') === id) return;
+        const next = new URLSearchParams(latestParams.current);
+        if (id) next.set('subscriptionId', id);
+        else next.delete('subscriptionId');
+        updateParams(next);
         setNotice('');
         setQuery(null);
         setEditor(null);
     }
 
+    function changeMonth(value) {
+        const next = new URLSearchParams(latestParams.current);
+        next.set('month', value);
+        updateParams(next);
+        setQuery(null);
+        setNotice('');
+    }
+
     function previewSubscription(item) {
         chooseSubscription(String(item.id));
-        if (validMonth) setQuery({ id: item.id, month });
+        const selectedMonth = latestParams.current.get('month') ?? currentMonth;
+        if (validAllocationMonth(selectedMonth)) setQuery({ id: item.id, month: selectedMonth });
+    }
+
+    function submitPreview(event) {
+        event.preventDefault();
+        const selected = currentSelection();
+        if (selected && !previewPending) previewSubscription(selected);
+    }
+
+    function currentSelection() {
+        return idOf(subscriptions, latestParams.current.get('subscriptionId'));
+    }
+
+    function openEditor() {
+        if (!overview?.data) return;
+        const selected = currentSelection();
+        setEditor({ subscriptionId: configurable(selected) ? selected.id : null, rule: null });
     }
 
     function closeEditor() {
@@ -185,9 +217,18 @@ export function CostAllocationPage() {
         setQuery(null);
     }
 
-    const showConfigure = configureAllowed && (subscription ? canConfigure : subscriptions.some(configurable));
+    const showConfigure = (!subscription || (!subscription.isDemo && !subscription.historical && subscription.status !== 'archived'))
+        && subscriptions.some(configurable);
     const overviewLoading = validMonth && !overview;
     const selectedRules = subscription ? rulesBySubscription.get(String(subscription.id)) ?? [] : [];
+    const missingPricingModel = configureAllowed && subscription && !subscription.isDemo && !subscription.historical
+        && !subscription.seatlessPurchase && !['fixed', 'per_seat'].includes(subscription.pricingModel);
+    const pricingGuidance = missingPricingModel ? 'Confirm the pricing model before configuring shared allocation rules.'
+        + (subscription.departmentId == null ? ' Dedicated also requires an owning department.' : '') : null;
+    const hasActiveRule = selectedRules.some(rule => ruleStatus(rule, month) === 'active');
+    const missingRuleAction = pricingGuidance ?? (canConfigure ? 'Choose Configure Allocation to save an effective-dated rule for this subscription.'
+        : configureAllowed ? 'Complete the subscription setup before saving a rule.'
+            : 'Ask an IT Admin with settings access to configure the allocation rule.');
 
     return <div className="cost-allocation-page">
         {!catalog && <p className="allocation-status" role="status">Loading eligible subscriptions&hellip;</p>}
@@ -197,12 +238,9 @@ export function CostAllocationPage() {
             {subscriptions.length ? <>
                 <AllocationFilters subscriptions={subscriptions} optionLabel={subscriptionOption}
                     fieldRef={subscriptionField} selectedId={subscriptionId} onSubscriptionChange={chooseSubscription}
-                    month={month} onMonthChange={value => { setMonth(value); setQuery(null); }}
-                    filters={filters} onFiltersChange={setFilters} filterOptions={options} methods={allocationMethods}
-                    canPreview={canPreview} busy={previewPending} onSubmit={event => {
-                        event.preventDefault();
-                        if (canPreview && !previewPending) setQuery({ id: subscriptionId, month });
-                    }}/>
+                    month={month} onMonthChange={changeMonth}
+                    filters={filters} onFiltersChange={setFilters} filterOptions={options}
+                    canPreview={canPreview} busy={previewPending} onSubmit={submitPreview}/>
                 {!subscription && <p className="allocation-status" role={requestedId ? 'alert' : undefined}>
                     {requestedId ? 'The saved subscription is unavailable for cost allocation. Choose an eligible subscription.'
                         : 'Choose a subscription to enable Preview Calculation.'}
@@ -210,7 +248,7 @@ export function CostAllocationPage() {
             </> : <p className="allocation-status">No subscriptions are available for cost allocation.</p>}
             {overview?.error && <AllocationRequestError error={overview.error} subject="the cost allocation overview"
                 retry={() => setOverviewAttempt(value => value + 1)}/>}
-            {overview?.data && <AllocationSummary month={month} activeRules={activeRules}
+            {overview?.data && <AllocationSummary month={month} asOf={overview.data.asOf}
                 items={monthRows.map(row => row.item).filter(Boolean)} estimateMissingCount={estimateMissingCount}/>}
             <div className="allocation-workspace">
                 <section className="admin-records-card allocation-panel allocation-rules-panel" aria-labelledby={rulesHeading}
@@ -218,17 +256,16 @@ export function CostAllocationPage() {
                     <div className="admin-records-header">
                         <h2 id={rulesHeading}>Allocation Rules</h2>
                         {showConfigure && <button type="button" className="admin-records-button admin-records-primary" ref={trigger}
-                            aria-haspopup="dialog" aria-disabled={!overview?.data || undefined} onClick={() => {
-                                if (overview?.data) setEditor({ subscriptionId: subscriptionId ?? null, rule: null });
-                            }}>
+                            aria-haspopup="dialog" aria-disabled={!overview?.data || undefined} onClick={openEditor}>
                             <Plus size={16} aria-hidden="true"/> Configure Allocation
                         </button>}
                     </div>
-                    {subscription?.status === 'draft' && !subscription.pricingModel && !subscription.seatlessPurchase &&
-                        <p className="allocation-card-body">Confirm the pricing model before configuring shared allocation rules.</p>}
+                    {pricingGuidance && hasActiveRule && <p className="allocation-card-body">{pricingGuidance}</p>}
                     {notice && <p className="allocation-status" role="status">{notice}</p>}
                     {!validMonth && <p className="allocation-card-body">Choose an allocation month to load the rules.</p>}
                     {overviewLoading && <p className="allocation-status" role="status">Loading allocation rules&hellip;</p>}
+                    {overview?.data && selectedRules.length > 0 && !hasActiveRule &&
+                        <p className="allocation-card-body">No saved allocation rule is in effect for {month}. {missingRuleAction}</p>}
                     {overview?.data && <AllocationRulesTable headingId={rulesHeading} rows={ruleRows} month={month}
                         departments={departments} onPreview={previewSubscription}
                         canEdit={(rule, item) => configurable(item) && rule.effectiveTo == null}
@@ -237,7 +274,9 @@ export function CostAllocationPage() {
                             setEditor({ subscriptionId: item.id, rule });
                         }}
                         emptyMessage={subscription && !selectedRules.length ? 'No saved allocation rules for this subscription.'
-                            : 'No allocation rules match the selected filters.'}/>}
+                            : 'No allocation rules match the selected filters.'}
+                        emptyAction={subscription && !selectedRules.length ? missingRuleAction
+                            : 'Review the filters or selected subscription.'}/>}
                 </section>
                 <AllocationPreviewPanel preview={selectedQuery ? preview ?? {} : null} subscription={subscription} month={month}/>
             </div>
@@ -246,11 +285,11 @@ export function CostAllocationPage() {
                 <p className="allocation-status">No imported cost estimate is available. Confirm the billing cycle and matching contract amount.</p>}
             {selectedQuery && <CostAllocationResults preview={preview} subscription={subscription}
                 retry={() => setQuery({ ...selectedQuery })}/>}
-            <div className="allocation-footer">
-                <MonthControl headingId={monthHeading} month={validMonth ? month : '\u2014'}
-                    rows={overview?.data ? monthRows : []}/>
-                <AllocationLedger query={ledgerQuery} handleSessionError={handleSessionError}/>
-            </div>
+            <OfficialLedger headingId={monthHeading} month={validMonth ? month : null}
+                rows={overview?.data ? monthRows : null} selected={Boolean(subscription)}>
+                <LedgerDetails query={ledgerQuery} revision={overviewAttempt} canManage={configureAllowed}
+                    handleSessionError={handleSessionError} onUpdated={() => setOverviewAttempt(value => value + 1)}/>
+            </OfficialLedger>
         </>}
         {editor && <AllocationRuleDialog key={(editor.subscriptionId ?? 'new') + '-' + (editor.rule?.id ?? 'add')}
             subscription={editor.subscriptionId != null ? idOf(subscriptions, editor.subscriptionId) : null}

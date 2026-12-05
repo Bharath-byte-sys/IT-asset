@@ -164,29 +164,11 @@ it('keeps ownership editable on an assigned asset but locks its location', async
         buh: 'Fixture BUH West', division: 'Fixture Operations', department: 'Fixture Support' });
 });
 
-it('keeps transfer requests and stocktake findings as previews that never change asset custody', async () => {
+// Transfers are persisted and approved through the API: see physical-asset-approvals.test.jsx.
+it('keeps stocktake findings as previews that never change asset custody', async () => {
     const user = userEvent.setup();
     const store = createPhysicalAssetStore({ initialData: fixtureAssetData() });
     const asset = store.getSnapshot().assets[0];
-    const transfer = openPage(store, 'transfers');
-    await user.click(screen.getByRole('button', { name: 'Request Transfer' }));
-    const request = within(screen.getByRole('dialog', { name: 'Request Asset Transfer' }));
-    expect(request.getByText('PREVIEW')).toBeVisible();
-    await user.selectOptions(request.getByLabelText('Asset', { exact: true }), asset.id);
-    await user.selectOptions(request.getByLabelText('BUH', { exact: true }), 'Fixture BUH West');
-    await user.selectOptions(request.getByLabelText('Division', { exact: true }), 'Fixture Operations');
-    await user.selectOptions(request.getByLabelText('Department', { exact: true }), 'Fixture Support');
-    const location = store.getSnapshot().masters.locations.find(item => item.name !== asset.location).name;
-    await user.selectOptions(request.getByLabelText('Destination location', { exact: true }), location);
-    await user.type(request.getByLabelText('Transfer reason'), 'Move the bench to a larger room');
-    await user.click(request.getByRole('button', { name: 'Save Request' }));
-    await waitFor(() => expect(store.getSnapshot().records.transfers.at(-1)).toMatchObject({
-        assetId: asset.id, newLocation: location, status: 'Pending review',
-        newBuh: 'Fixture BUH West', newDivision: 'Fixture Operations', newDepartment: 'Fixture Support',
-    }));
-    expect(store.getSnapshot().assets.find(item => item.id === asset.id)).toEqual(asset);
-    transfer.unmount();
-
     openPage(store, 'verification');
     await user.click(screen.getByRole('button', { name: 'Verify Asset' }));
     const finding = within(screen.getByRole('dialog', { name: 'Verify Physical Asset' }));

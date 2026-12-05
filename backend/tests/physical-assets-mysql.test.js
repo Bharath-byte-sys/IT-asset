@@ -1,11 +1,13 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const { execFile } = require('node:child_process');
 const { randomBytes } = require('node:crypto');
 const { once } = require('node:events');
 const { readdirSync } = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
+const { promisify } = require('node:util');
 const express = require('express');
 const knex = require('knex');
 const { readDatabaseConfig } = require('../src/config/database.js');
@@ -34,11 +36,14 @@ async function seed(db) {
     { id: 11, buh_code: 'FIX-BUH-N', buh_name: 'Fixture North' },
     { id: 12, buh_code: 'FIX-BUH-S', buh_name: 'Fixture South' },
     { id: 13, buh_code: 'SMP-BUH', buh_name: 'Archived Sample BUH', status: 'Inactive', archived_at: db.fn.now() },
+    { id: 14, buh_code: 'FIX-BUH-E', buh_name: 'Fixture East' },
   ]);
   await db('divisions').insert([
     { id: 21, division_name: 'Engineering', buh_id: 11 },
     { id: 22, division_name: 'Business Systems', buh_id: 12 },
     { id: 23, division_name: 'Archived Sample Division', buh_id: 13, status: 'inactive', archived_at: db.fn.now() },
+    // An active BUH and Division without any Department still appear in organization filters.
+    { id: 24, division_name: 'Planning', buh_id: 14 },
   ]);
   await db('departments').insert([
     { id: 31, department_name: 'Development', division_id: 21 },
@@ -64,10 +69,10 @@ async function seed(db) {
 
 async function startApi(db) {
   const origin = 'http://127.0.0.1:5173';
-  const all = ['physical-assets.view', 'physical-assets.masters', 'physical-assets.register', 'physical-assets.assign'];
+  const all = ['physical-assets.view', 'physical-assets.masters', 'physical-assets.register', 'physical-assets.assign', 'physical-assets.dispose'];
   const accounts = new Map([
     ['admin', ['1', 'admin', all]],
-    ['manager', ['2', 'it_manager', ['physical-assets.view', 'physical-assets.assign']]],
+    ['manager', ['2', 'it_manager', ['physical-assets.view', 'physical-assets.assign', 'physical-assets.dispose']]],
     ['business', ['3', 'business_user', all]],
   ].map(([name, [id, role, grants]]) => [name, { token: newAuthToken(), user: { id, role }, grants }]));
   const loadPermissions = async (id, _role, requested) =>
@@ -76,30 +81,57 @@ async function startApi(db) {
     enabled: true, origin, secureCookies: false,
     service: { async getSession(token) { return [...accounts.values()].find(account => account.token === token); } },
   };
+  const proof = newAuthToken();
   const app = express();
+  app.get('/_physical-asset-test-fixture', (request, response) =>
+    response.sendStatus(request.get('X-Physical-Asset-Fixture') === proof ? 204 : 404));
   app.use(express.json());
   app.use('/api/v1', createPhysicalAssetRoutes(auth, loadPermissions, createPhysicalAssetService(createPhysicalAssetRepository(() => db))));
   app.use(errorHandler);
   const server = app.listen(0, '127.0.0.1');
   await once(server, 'listening');
-  async function call(route, { method = 'GET', account = 'admin', body, status = 200, code } = {}) {
+  async function request(route, { method = 'GET', account = 'admin', body } = {}) {
     const token = newAuthToken();
     const headers = { Origin: origin, Cookie: 'iam_session=' + accounts.get(account).token + (method === 'GET' ? '' : '; iam_csrf=' + token) };
     if (method !== 'GET') headers['X-CSRF-Token'] = token;
     if (body !== undefined) headers['Content-Type'] = 'application/json';
     const response = await fetch('http://127.0.0.1:' + server.address().port + '/api/v1' + route, { method, headers, body: JSON.stringify(body) });
-    const data = await response.json();
-    assert.equal(response.status, status, method + ' ' + route + ' ' + JSON.stringify(data));
-    if (code) assert.equal(data.error?.code, code);
-    return data;
+    return { status: response.status, data: await response.json() };
+  }
+  async function call(route, { status = 200, code, ...options } = {}) {
+    const response = await request(route, options);
+    assert.equal(response.status, status, (options.method ?? 'GET') + ' ' + route + ' ' + JSON.stringify(response.data));
+    if (code) assert.equal(response.data.error?.code, code);
+    return response.data;
   }
   return {
-    call, accounts,
+    call, request, accounts, origin, proof, baseUrl: 'http://127.0.0.1:' + server.address().port,
     async raw(route, options) {
       try { return { ok: true, data: await call(route, options) }; } catch (error) { return { ok: false, error }; }
     },
     close: () => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }),
   };
+}
+
+// Opt in from the MySQL test so Chromium can exercise the same temporary schema while it is running.
+async function runCategoryBrowserTest(api) {
+  const frontend = path.resolve(__dirname, '../../frontend');
+  const { stdout } = await promisify(execFile)(process.execPath, [
+    path.join(frontend, 'node_modules/@playwright/test/cli.js'), 'test',
+    '--config', 'playwright.directory.config.js', 'physical-assets.spec.js',
+    '--grep', 'Admin adds, views and edits a category',
+  ], {
+    cwd: frontend,
+    env: {
+      ...process.env,
+      PHASE2_CATEGORY_MYSQL_BASE_URL: api.baseUrl,
+      PHASE2_CATEGORY_MYSQL_REQUEST_ORIGIN: api.origin,
+      PHASE2_CATEGORY_MYSQL_PROOF: api.proof,
+      PHASE2_CATEGORY_MYSQL_SESSION: api.accounts.get('admin').token,
+    },
+    timeout: 90_000,
+  });
+  console.log(stdout.trim());
 }
 
 test('Phase 2 masters, registration, assignment and return persist with audit history in isolated MySQL', {
@@ -127,18 +159,23 @@ test('Phase 2 masters, registration, assignment and return persist with audit hi
     // Permissions: business users are blocked; IT Managers read and assign but cannot manage masters or register by default.
     await call('/physical-assets/lookups', { account: 'business', status: 403, code: 'FORBIDDEN' });
     const managerLookups = await call('/physical-assets/lookups', { account: 'manager' });
-    assert.deepEqual(managerLookups.actions, { masters: false, register: false, assign: true });
-    assert.deepEqual((await call('/physical-assets/lookups')).actions, { masters: true, register: true, assign: true });
+    assert.deepEqual(managerLookups.actions, { masters: false, register: false, assign: true, dispose: true });
+    assert.deepEqual((await call('/physical-assets/lookups')).actions, { masters: true, register: true, assign: true, dispose: true });
 
     // Lookups reuse Phase 1 masters and leave out archived sample employees and units.
     assert.deepEqual(managerLookups.employees.map(employee => employee.employeeCode),
       ['FIX-ADMIN', 'FIX-DEV', 'FIX-MGR', 'FIX-OPS', 'FIX-NODEPT']);
     assert.equal(managerLookups.employees.find(employee => employee.employeeCode === 'FIX-NODEPT').departmentId, null);
     assert.deepEqual(managerLookups.employees.find(employee => employee.employeeCode === 'FIX-DEV'), {
-      id: 3, employeeCode: 'FIX-DEV', fullName: 'Fixture Developer', departmentId: 31, departmentName: 'Development',
+      id: 3, employeeCode: 'FIX-DEV', fullName: 'Fixture Developer', email: 'dev@example.test', departmentId: 31, departmentName: 'Development',
       divisionId: 21, divisionName: 'Engineering', buhId: 11, buhName: 'Fixture North',
     });
     assert.deepEqual(managerLookups.organization.map(row => row.departmentName), ['Development', 'IT Operations']);
+    assert.deepEqual(managerLookups.organizationUnits, {
+      buhs: [{ id: 14, name: 'Fixture East' }, { id: 11, name: 'Fixture North' }, { id: 12, name: 'Fixture South' }],
+      divisions: [{ id: 22, name: 'Business Systems', buhId: 12 }, { id: 21, name: 'Engineering', buhId: 11 },
+        { id: 24, name: 'Planning', buhId: 14 }],
+    });
     assert.deepEqual(managerLookups.vendors.map(vendor => vendor.name), ['Fixture Hardware Vendor']);
     assert.deepEqual(managerLookups.costCenters, [{ id: 41, departmentId: 31, code: 'FIX-CC', name: 'Fixture Center' }]);
 
@@ -151,8 +188,45 @@ test('Phase 2 masters, registration, assignment and return persist with audit hi
     assert.equal(laptop.name, 'Laptop');
     await call(masters + 'categories', { method: 'POST', status: 409, code: 'ASSET_MASTER_DUPLICATE', body: { code: 'LAP2', name: 'Laptop' } });
     const { item: monitor } = await call(masters + 'categories', { method: 'POST', status: 201, body: { code: 'MON', name: 'Monitor' } });
-    await call(masters + 'categories/' + laptop.id, { method: 'PUT', status: 409, code: 'ASSET_CATEGORY_CYCLE',
-      body: { code: 'LAP', name: 'Laptop', parentId: laptop.id, assetCodePrefix: 'LTP' } });
+    assert.deepEqual([monitor.assetCodePrefix, monitor.parentId, monitor.capitalizationApplicable, monitor.depreciationApplicable,
+      monitor.trackingRequired], ['MON', null, false, false, true]);
+    await call(masters + 'categories', { method: 'POST', status: 409, code: 'ASSET_MASTER_DUPLICATE',
+      body: { code: 'laP', name: 'Duplicate laptop code' } });
+    await call(masters + 'categories', { method: 'POST', status: 409, code: 'ASSET_CATEGORY_PREFIX_DUPLICATE',
+      body: { code: 'CAMERA', name: 'Duplicate laptop prefix', assetCodePrefix: 'ltp' } });
+    await call(masters + 'categories', { method: 'POST', status: 404, code: 'ASSET_MASTER_REFERENCE_NOT_FOUND',
+      body: { code: 'INVALIDP', name: 'Invalid parent', parentId: 99 } });
+
+    const { item: child } = await call(masters + 'categories', { method: 'POST', status: 201,
+      body: { code: 'LAP-DK/1', name: 'Laptop docks', parentId: laptop.id, description: 'Docking hardware',
+        capitalizationApplicable: true, depreciationApplicable: false, defaultUsefulLifeMonths: 24, trackingRequired: false } });
+    assert.deepEqual([child.assetCodePrefix, child.parentId, child.parentName], ['LAPDK1', laptop.id, 'Laptop']);
+    const childPath = masters + 'categories/' + child.id;
+    await call(childPath, { method: 'PUT', status: 409, code: 'ASSET_CATEGORY_PREFIX_DUPLICATE',
+      body: { code: 'LAP-DK/1', name: child.name, assetCodePrefix: 'MON' } });
+    const { item: editedChild } = await call(childPath, { method: 'PUT',
+      body: { code: 'LAP-DOCK', name: 'Laptop docking hardware', status: 'active' } });
+    assert.deepEqual([editedChild.id, editedChild.assetCodePrefix, editedChild.parentId, editedChild.description,
+      editedChild.capitalizationApplicable, editedChild.depreciationApplicable, editedChild.defaultUsefulLifeMonths,
+      editedChild.trackingRequired], [child.id, 'LAPDK1', laptop.id, 'Docking hardware', true, false, 24, false]);
+    for (const parentId of [laptop.id, child.id]) {
+      await call(masters + 'categories/' + laptop.id, { method: 'PUT', status: 409, code: 'ASSET_CATEGORY_CYCLE',
+        body: { code: 'LAP', name: 'Laptop', parentId } });
+    }
+    const prefixRace = await Promise.all(['A', 'B'].map(letter => api.request(masters + 'categories', {
+      method: 'POST',
+      body: { code: 'FIX-RACE-' + letter, name: 'Concurrent prefix ' + letter, assetCodePrefix: 'RACE' },
+    })));
+    assert.deepEqual(prefixRace.map(reply => reply.status).sort(), [201, 409]);
+    assert.equal(prefixRace.find(reply => reply.status === 409).data.error.code, 'ASSET_CATEGORY_PREFIX_DUPLICATE');
+    const otherCategory = prefixRace.find(reply => reply.status === 201).data.item;
+    const parentRace = await Promise.all([[monitor, otherCategory], [otherCategory, monitor]].map(([category, parent]) =>
+      api.request(masters + 'categories/' + category.id, {
+        method: 'PUT',
+        body: { code: category.code, name: category.name, parentId: parent.id },
+      })));
+    assert.deepEqual(parentRace.map(reply => reply.status).sort(), [200, 409]);
+    assert.equal(parentRace.find(reply => reply.status === 409).data.error.code, 'ASSET_CATEGORY_CYCLE');
     const { item: maker } = await call(masters + 'manufacturers', { method: 'POST', status: 201,
       body: { code: 'NS', name: 'Northstar', website: 'https://northstar.example', contactEmail: 'help@northstar.example' } });
     const { item: retiredMaker } = await call(masters + 'manufacturers', { method: 'POST', status: 201,
@@ -163,6 +237,54 @@ test('Phase 2 masters, registration, assignment and return persist with audit hi
       body: { name: 'Fieldbook 14', modelNumber: 'FB14', manufacturerId: maker.id, categoryId: laptop.id, defaultWarrantyMonths: 24 } });
     const { item: secondModel } = await call(masters + 'models', { method: 'POST', status: 201,
       body: { name: 'Fieldbook 16', manufacturerId: maker.id, categoryId: laptop.id } });
+    await db('asset_specification_attributes').insert([
+      { id: 101, category_id: laptop.id, attribute_key: 'ram', attribute_label: 'Memory', data_type: 'number',
+        unit: 'GB', applies_to: 'model', is_required: true },
+      { id: 102, category_id: laptop.id, attribute_key: 'touch', attribute_label: 'Touchscreen', data_type: 'boolean' },
+      { id: 103, category_id: laptop.id, attribute_key: 'legacy', attribute_label: 'Legacy configuration', status: 'inactive' },
+      { id: 104, category_id: monitor.id, attribute_key: 'resolution', attribute_label: 'Resolution' },
+      { id: 105, category_id: laptop.id, attribute_key: 'per_asset', attribute_label: 'Device setting', applies_to: 'asset' },
+    ]);
+    await db('model_specifications').insert({ model_id: model.id, attribute_id: 103, value_text: 'Stored legacy value' });
+    const modelPath = masters + 'models/' + model.id;
+    const modelDetails = { name: model.name, modelNumber: 'FB14', manufacturerId: maker.id, categoryId: laptop.id, defaultWarrantyMonths: 24 };
+    const legacyValue = { attributeId: 103, value: 'Stored legacy value' };
+    assert.deepEqual((await call(modelPath, { method: 'PUT', body: modelDetails })).item.specifications, [legacyValue]);
+    const lookups = (await call('/physical-assets/lookups')).masters;
+    const memory = lookups.specificationAttributes.find(attribute => attribute.id === 101);
+    assert.deepEqual(memory, { id: 101, categoryId: laptop.id, key: 'ram', label: 'Memory', dataType: 'number',
+      unit: 'GB', appliesTo: 'model', required: true, sortOrder: 0, status: 'active' });
+    assert.equal(lookups.specificationAttributes.some(attribute => attribute.id === 105), false);
+    assert.deepEqual(lookups.models.find(item => item.id === model.id).specifications, [legacyValue]);
+    await call(masters + 'models', { method: 'POST', status: 400, code: 'INVALID_PHYSICAL_ASSET_INPUT',
+      body: { ...modelDetails, name: 'Invalid missing specification' } });
+    assert.equal(await db('asset_models').where('model_name', 'Invalid missing specification').first('id'), undefined);
+    await call(modelPath, { method: 'PUT', status: 400, code: 'INVALID_PHYSICAL_ASSET_INPUT',
+      body: { ...modelDetails, specifications: [{ attributeId: 101, value: 'large' }] } });
+    await call(modelPath, { method: 'PUT', status: 409, code: 'ASSET_MODEL_SPECIFICATION_RELATION',
+      body: { ...modelDetails, specifications: [{ attributeId: 104, value: '4K' }] } });
+    await call(modelPath, { method: 'PUT', status: 409, code: 'ASSET_MODEL_SPECIFICATION_RELATION',
+      body: { ...modelDetails, specifications: [{ attributeId: 103, value: null }] } });
+    const { item: savedModel } = await call(modelPath, { method: 'PUT', body: { ...modelDetails,
+      specifications: [{ attributeId: 101, value: 16 }, { attributeId: 102, value: false }] } });
+    assert.deepEqual(savedModel.specifications, [{ attributeId: 101, value: '16' }, { attributeId: 102, value: 'false' }, legacyValue]);
+    const { item: editedSpecifications } = await call(modelPath, { method: 'PUT', body: { ...modelDetails,
+      specifications: [{ attributeId: 101, value: 32 }, { attributeId: 102, value: null }] } });
+    assert.deepEqual(editedSpecifications.specifications, [{ attributeId: 101, value: '32' }, legacyValue]);
+    await call(modelPath, { method: 'PUT', status: 400, code: 'INVALID_PHYSICAL_ASSET_INPUT',
+      body: { ...modelDetails, specifications: [{ attributeId: 101, value: null }] } });
+    await call(modelPath, { method: 'PUT', status: 409, code: 'ASSET_MODEL_SPECIFICATIONS_IN_USE',
+      body: { ...modelDetails, categoryId: monitor.id } });
+    await call(modelPath, { method: 'PUT', status: 409, code: 'ASSET_MASTER_REFERENCE_INACTIVE',
+      body: { ...modelDetails, manufacturerId: retiredMaker.id } });
+    const { item: newModel } = await call(masters + 'models', { method: 'POST', status: 201, body: {
+      ...modelDetails, name: 'Configured model', specifications: [{ attributeId: 101, value: 8 }] } });
+    assert.deepEqual(newModel.specifications, [{ attributeId: 101, value: '8' }]);
+    const latestModelAudit = await db('audit_logs').where({ module: 'physical_assets', action: 'model_updated' }).orderBy('id', 'desc').first();
+    const auditedSpecifications = values => (typeof values === 'string' ? JSON.parse(values) : values).specifications;
+    assert.deepEqual(auditedSpecifications(latestModelAudit.previous_values), { 101: '16', 102: 'false', 103: 'Stored legacy value' });
+    assert.deepEqual(auditedSpecifications(latestModelAudit.new_values), { 101: '32', 103: 'Stored legacy value' });
+
     const { item: location } = await call(masters + 'locations', { method: 'POST', status: 201,
       body: { code: 'HQ-STORE', name: 'Head office store', locationType: 'store' } });
     const { item: lab } = await call(masters + 'locations', { method: 'POST', status: 201, body: { code: 'LAB', name: 'Engineering lab', parentId: location.id } });
@@ -183,6 +305,20 @@ test('Phase 2 masters, registration, assignment and return persist with audit hi
     await call('/physical-assets', { method: 'POST', body: { ...asset, status: 'assigned' }, status: 400 });
     const { item: first } = await call('/physical-assets', { method: 'POST', body: asset, status: 201 });
     assert.equal(first.assetCode, 'LTP-0001');
+    // Warranty expiry is the latest active asset_warranties end date; superseded or void cover is ignored.
+    assert.equal(first.warrantyEndDate, null);
+    await db('asset_warranties').insert([
+      { asset_id: first.id, provider_name: 'Fixture Maker', start_date: '2026-04-01', end_date: '2027-03-31', created_by: 1 },
+      { asset_id: first.id, provider_name: 'Fixture Maker', start_date: '2026-04-01', end_date: '2029-03-31', status: 'void', created_by: 1 },
+    ]);
+    assert.equal((await call('/physical-assets/' + first.id)).item.warrantyEndDate, '2027-03-31');
+    const laptopAfterRegistration = (await call('/physical-assets/lookups')).masters.categories.find(item => item.id === laptop.id);
+    assert.equal(laptopAfterRegistration.assetCodePrefixLocked, true);
+    await call(masters + 'categories/' + laptop.id, { method: 'PUT', status: 409, code: 'ASSET_CATEGORY_PREFIX_IN_USE',
+      body: { code: 'LAP', name: 'Laptop', assetCodePrefix: 'NEWLAP' } });
+    const { item: savedLaptop } = await call(masters + 'categories/' + laptop.id, { method: 'PUT',
+      body: { code: 'LAP', name: 'Laptop', status: 'active' } });
+    assert.deepEqual([savedLaptop.id, savedLaptop.assetCodePrefix, savedLaptop.defaultUsefulLifeMonths], [laptop.id, 'LTP', 36]);
     assert.deepEqual([first.status, first.buhName, first.divisionName, first.departmentName, first.costCenterCode],
       ['available', 'Fixture North', 'Engineering', 'Development', 'FIX-CC']);
     await call('/physical-assets', { method: 'POST', body: { ...asset, serialNumber: ' sn-0001 ' }, status: 409, code: 'ASSET_SERIAL_DUPLICATE' });
@@ -268,6 +404,69 @@ test('Phase 2 masters, registration, assignment and return persist with audit hi
       'asset_registered', 'asset_assigned', 'asset_updated', 'asset_returned']) assert.ok(auditActions.includes(action), action);
     const listed = await call('/physical-assets', { account: 'manager' });
     assert.deepEqual(listed.items.map(item => item.assetCode), ['LTP-0001', 'LTP-0002', 'LTP-0003']);
+
+    if (process.env.PHYSICAL_ASSETS_CATEGORY_BROWSER_TEST === '1') {
+      await runCategoryBrowserTest(api);
+      const saved = await db('asset_categories').where('category_code', 'QA-ROBOT2').first();
+      assert.ok(saved, 'The Chromium save must persist in the isolated schema');
+      assert.deepEqual([saved.category_name, saved.asset_code_prefix, saved.parent_category_id, saved.description,
+        Boolean(saved.capitalization_applicable), Boolean(saved.depreciation_applicable), saved.default_useful_life_months,
+        Boolean(saved.asset_tracking_required), saved.status],
+      ['Fixture Robotics Equipment', 'QBTOOLS', laptop.id, 'Fixture category notes', true, false, 60, false, 'active']);
+      assert.deepEqual(await db('physical_assets').orderBy('id').pluck('asset_code'), ['LTP-0001', 'LTP-0002', 'LTP-0003']);
+    }
+
+    // Register Asset with an optional employee: one transaction registers and assigns through the assignment rules.
+    const assetCount = async () => Number((await db('physical_assets').count('* as n').first()).n);
+    const countBefore = await assetCount();
+    await call('/physical-assets', { method: 'POST', status: 409, code: 'ASSET_EMPLOYEE_ORGANIZATION_MISSING',
+      body: { ...asset, name: 'Unplaced handover', serialNumber: 'SN-REG-X', assignedEmployeeId: 5 } });
+    await call('/physical-assets', { method: 'POST', status: 409, code: 'ASSET_EMPLOYEE_INELIGIBLE',
+      body: { ...asset, name: 'Ineligible handover', serialNumber: 'SN-REG-Y', assignedEmployeeId: 6 } });
+    await call('/physical-assets', { method: 'POST', status: 400,
+      body: { ...asset, name: 'Stocked handover', serialNumber: 'SN-REG-Z', status: 'in_stock', assignedEmployeeId: 3 } });
+    await call('/physical-assets', { method: 'POST', account: 'business', status: 403,
+      body: { ...asset, name: 'Business handover', serialNumber: 'SN-REG-B', assignedEmployeeId: 3 } });
+    assert.equal(await assetCount(), countBefore, 'A rejected assignment rolls back the whole registration.');
+    assert.equal(await db('physical_assets').where('serial_number', 'SN-REG-X').first('id'), undefined);
+
+    const { item: handedOver } = await call('/physical-assets', { method: 'POST', status: 201,
+      body: { ...asset, name: 'Registered with employee', serialNumber: 'SN-REG-1', assignedEmployeeId: '3' } });
+    assert.deepEqual([handedOver.status, handedOver.assignment.employeeCode, handedOver.assignment.departmentName,
+      handedOver.assignment.divisionName, handedOver.assignment.buhName, handedOver.assignment.isTest],
+    ['assigned', 'FIX-DEV', 'Development', 'Engineering', 'Fixture North', false]);
+    // The owning organization is the one chosen on the form, kept apart from the employee snapshot.
+    assert.deepEqual([handedOver.departmentName, handedOver.costCenterCode], ['Development', 'FIX-CC']);
+    const { item: unassigned } = await call('/physical-assets', { method: 'POST', status: 201,
+      body: { ...asset, name: 'Registered without employee', serialNumber: 'SN-REG-2', assignedEmployeeId: '' } });
+    assert.deepEqual([unassigned.status, unassigned.assignment], ['available', null]);
+    assert.equal(await db('asset_assignments').where('asset_id', unassigned.id).first('id'), undefined);
+
+    // Persisted after a fresh read: one open assignment, Registered → Assigned history and both audit events.
+    const { item: reloaded } = await call('/physical-assets/' + handedOver.id, { account: 'manager' });
+    assert.equal(reloaded.status, 'assigned');
+    assert.deepEqual(reloaded.history.statusHistory.map(row => row.toStatus), ['assigned', 'available']);
+    assert.equal(reloaded.history.statusHistory.at(-1).reason, 'Registered');
+    assert.equal(reloaded.history.statusHistory[0].reason, 'Assigned to FIX-DEV');
+    assert.equal(reloaded.history.assignments.length, 1);
+    const openRows = await db('asset_assignments').where({ asset_id: handedOver.id, status: 'active' })
+      .select('employee_id', 'employee_code_snapshot', 'department_name', 'data_class');
+    assert.deepEqual(openRows.map(row => ({ ...row })), [{ employee_id: 3, employee_code_snapshot: 'FIX-DEV',
+      department_name: 'Development', data_class: 'official' }]);
+    assert.deepEqual(await db('audit_logs').where({ module: 'physical_assets', record_id: handedOver.id }).orderBy('id').pluck('action'),
+      ['asset_registered', 'asset_assigned']);
+    // Sample hardware registered with an employee gets a TEST assignment, never genuine custody.
+    const { item: sample } = await call('/physical-assets', { method: 'POST', status: 201,
+      body: { ...asset, name: 'Fixture sample laptop', serialNumber: 'DEMO-REG-1', notes: '[SAMPLE DATA] fixture', assignedEmployeeId: 4 } });
+    assert.deepEqual([sample.isSample, sample.status, sample.assignment.isTest], [true, 'assigned', true]);
+    assert.equal((await db('asset_assignments').where('asset_id', sample.id).first('data_class')).data_class, 'sample_test');
+    assert.match((await db('asset_status_history').where({ asset_id: sample.id, to_status: 'assigned' }).first('reason')).reason,
+      /^TEST assignment/u);
+    // Duplicate assignment is refused; changing the holder still requires Return or Transfer.
+    await call(assignPath(handedOver.id), { method: 'POST', body: { ...handover, employeeId: 4, accessoryIds: [] },
+      status: 409, code: 'ASSET_ALREADY_ASSIGNED' });
+    await call('/physical-assets/' + handedOver.id, { method: 'PUT', status: 400,
+      body: { ...asset, name: 'Registered with employee', serialNumber: 'SN-REG-1', assignedEmployeeId: 4 } });
 
     // Phase 1 master rows are untouched.
     const phaseOneAfter = await Promise.all(phaseOneBefore.map(async ([table]) => [table, Number((await db(table).count('* as n').first()).n)]));

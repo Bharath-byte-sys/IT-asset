@@ -6,6 +6,7 @@ const { assertDashboardFinanceFixtureDatabase, fixtureFinancialReason, fixtureMo
 const { AuthError } = require('../auth/auth.service.js');
 const { writeAuditEvent } = require('../audit/audit.service.js');
 const { isBillingCycle, isDemoLicenseReference, readSubscriptionId } = require('../subscriptions/subscription-draft.validation.js');
+const { appendFinancialPeriod } = require('../subscriptions/subscription-financial.repository.js');
 const { calculatePurchaseAmounts, periodInputs, readPurchaseDate, validateRenewalDate } = require('../finance/cost-calculation.service.js');
 
 const financialFields = [
@@ -273,7 +274,7 @@ async function revisePoolCapacity(db, id, body, actorUserId, audit = {}) {
   const termId = await successorTerm(db, state.period, financial, date);
   const changeReason = demo && !fixturePreset
     ? 'DEMO / NOT REAL PROCUREMENT - ' + [...input.reason].slice(0, 223).join('') : input.reason;
-  const [financialPeriodId] = await db('subscription_financial_history').insert({
+  const [financialPeriodId] = await appendFinancialPeriod(db, pool.subscriptionId, {
     ...financial.amounts, ...financial.metadata, subscription_term_id: termId, currency: state.period.currency,
     quantity: input.purchasedQuantity, effective_from: date,
     change_reason: changeReason,

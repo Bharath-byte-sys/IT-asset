@@ -1,4 +1,5 @@
 import { PageStatus } from '../../components/PageStatus.jsx';
+import { AssetApprovalWorkflow } from './AssetApprovals.jsx';
 import { AssetManagement } from './AssetManagement.jsx';
 import { AssetOperations } from './AssetOperations.jsx';
 import { AssetRegister } from './AssetRegister.jsx';
@@ -7,10 +8,10 @@ import { canOpenPhysicalAssetPage, findPhysicalAssetPage } from './physicalAsset
 import { usePhysicalAssets } from './PhysicalAssetStore.jsx';
 import './physical-assets.css';
 
-const managementPages = new Set(['masters', 'warranty', 'maintenance', 'depreciation', 'disposal']);
-const managerEditablePages = new Set(['procurement', 'transfers', 'clearance', 'maintenance', 'verification']);
-// Pages backed by MySQL in M4-M5. The rest preview later milestones.
-const livePages = new Set(['dashboard', 'reports', 'masters', 'register', 'assignments']);
+const managementPages = new Set(['masters', 'warranty', 'maintenance', 'depreciation']);
+const managerEditablePages = new Set(['transfers', 'clearance', 'maintenance', 'verification']);
+// Pages backed by MySQL (M4-M5, plus the M6/M10 transfer and disposal approval workflow). The rest preview later milestones.
+const livePages = new Set(['dashboard', 'reports', 'masters', 'register', 'assignments', 'procurement', 'transfers', 'disposal']);
 
 function LoadStatus({ data, retry }) {
     if (data.status === 'loading') return <p className="asset-directory-status" role="status">Loading physical assets…</p>;
@@ -27,15 +28,13 @@ function Notice({ page, business, samples }) {
             <span>Your department’s asset dashboard is part of a later milestone.</span></div>;
     }
     if (livePages.has(page)) {
-        if (!samples || page === 'masters') return null;
+        if (!samples || page === 'masters' || page === 'procurement') return null;
         return <div className="asset-sample-notice"><strong>SAMPLE DATA</strong>
             <span>{samples} fictional test {samples === 1 ? 'asset is' : 'assets are'} included (DEMO- serial numbers). Their values are
                 excluded from official purchase and book-value totals.</span></div>;
     }
     return <div className="asset-sample-notice"><strong>PREVIEW</strong>
-        <span>{page === 'transfers'
-            ? 'Returns are saved to the database. Transfer requests are a preview: they stay in this browser session and do not change assets.'
-            : 'This page previews a later milestone. Entries stay in this browser session and never change registered assets.'}</span>
+        <span>This page previews a later milestone. Entries stay in this browser session and never change registered assets.</span>
     </div>;
 }
 
@@ -53,9 +52,16 @@ export function PhysicalAssetWorkspace({ page, role }) {
     if (page === 'dashboard' || page === 'reports') content = <AssetReporting page={page} assets={scopedAssets} data={reportData} role={role}/>;
     else if (page === 'register') {
         content = <AssetRegister data={data} actions={actions} canRegister={permissions.register} canAssign={permissions.assign}/>;
+    } else if (page === 'disposal') {
+        // Requesting and completing a disposal need physical-assets.dispose; deciding needs a configured approver.
+        content = <AssetApprovalWorkflow kind="disposal" data={data} actions={actions} role={role} canRequest={permissions.dispose}/>;
     } else if (managementPages.has(page)) {
         content = <AssetManagement page={page} data={data} actions={actions} canEdit={page === 'masters' ? permissions.masters : canEdit}/>;
-    } else content = <AssetOperations page={page} data={data} actions={actions} canEdit={canEdit} canAssign={permissions.assign}/>;
+    } else {
+        // Adding a vendor uses the Vendor API, which only administrators with settings.manage may call; the server enforces it.
+        content = <AssetOperations page={page} data={data} actions={actions} canEdit={canEdit} canAssign={permissions.assign}
+            canRegister={permissions.register} canAddVendor={role === 'admin'} role={role}/>;
+    }
     return <section className="physical-assets" aria-label="Physical Assets">
         {business && <h1 className="asset-business-title">Asset Dashboard</h1>}
         <Notice page={page} business={business} samples={business ? 0 : data.assets.filter(asset => asset.isSample).length}/>

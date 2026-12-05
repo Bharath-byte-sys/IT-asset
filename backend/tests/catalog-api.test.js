@@ -521,3 +521,114 @@ test('repository safeguards protect subscription classification and preserve exi
     assert.deepEqual(writes.at(-1).bindings, [categoryId, 14]);
   }
 });
+
+test('vendor reads normalize posted recurring costs and require complete verified pricing', async t => {
+  const compiler = knex({ client: 'mysql2' });
+  t.after(() => compiler.destroy());
+  const db = table => compiler(table);
+  db.raw = (...args) => compiler.raw(...args);
+  db.transaction = async (read, { readOnly }) => {
+    assert.equal(readOnly, true);
+    return read(db);
+  };
+  const vendors = [1, 2, 3, 4, 5, 6].map(id => ({ id }));
+  const yearly = { vendorId: 1, billingCycle: 'yearly', currency: 'INR', totalAmount: '141600.00', taxAmount: '21600.00' };
+  const prices = [
+    yearly,
+    { ...yearly, billingCycle: 'quarterly', currency: 'inr', totalAmount: '35400.00', taxAmount: '5400.00' },
+    { ...yearly, billingCycle: 'monthly', currency: 'USD', totalAmount: '118.00', taxAmount: '18.00' },
+    { ...yearly, billingCycle: 'one_time', monthlyEquivalent: '1000.00' },
+    { ...yearly, vendorId: 2 },
+    { vendorId: 2, billingCycle: 'yearly', currency: null },
+    { ...yearly, vendorId: 3, billingCycle: 'one_time', monthlyEquivalent: null },
+    { ...yearly, vendorId: 4, monthlyEquivalent: '0.00' },
+  ];
+  // Each subscription is counted once: verified, workbook estimate, sample data or unavailable.
+  const notes = metadata => '\n[AssetCentral subscription draft v1]\n' + JSON.stringify(metadata);
+  const seatRow = { sourceKey: 'ROW-S', values: { 'Monthly usd': 21.32, Renewal: 'Monthly' } };
+  const costSources = [
+    { id: 1, vendorId: 1, status: 'active', billingCycle: 'yearly', financialId: 9, isDemo: 0, internalNotes: null },
+    { id: 2, vendorId: 2, status: 'active', billingCycle: 'yearly', financialId: 8, isDemo: 1, internalNotes: null },
+    { id: 3, vendorId: 5, status: 'draft', billingCycle: 'yearly', financialId: null, isDemo: 0,
+      internalNotes: notes({ sourceCost: { currency: 'INR', monthlyAmount: '74.92', equivalentCurrency: 'USD', equivalentAmount: '0.78' },
+        provenance: { workbookSources: [{ sourceKey: 'ROW-1', values: { 'Yearly INR Amount': 899, Renewal: 'Yearly' } }] } }) },
+    { id: 4, vendorId: 5, status: 'pending_approval', billingCycle: 'monthly', financialId: null, isDemo: 0,
+      internalNotes: notes({ sourceCost: { currency: 'USD', monthlyAmount: '42.64' }, provenance: { workbookSources: [seatRow, seatRow] } }) },
+    { id: 5, vendorId: 5, status: 'draft', billingCycle: 'monthly', financialId: null, isDemo: 0,
+      internalNotes: notes({ sourceCost: { currency: 'INR', monthlyAmount: '1000.00' } }) },
+    { id: 6, vendorId: 6, status: 'draft', billingCycle: null, financialId: null, isDemo: 0,
+      internalNotes: notes({ sourceCost: null, provenance: { workbookSources: [{ sourceKey: 'ROW-2', values: { 'Yearly INR Amount': 173873 } }] } }) },
+    { id: 7, vendorId: 6, status: 'draft', billingCycle: 'monthly', financialId: null, isDemo: 0,
+      internalNotes: notes({ sourceCost: { currency: 'USD', monthlyAmount: '2132.00' }, provenance: { workbookSources: [seatRow] } }) },
+  ];
+  compiler.client.runner = query => ({ async run() {
+    const { sql, bindings } = query.toSQL();
+    if (sql.includes('from `vendors`')) {
+      return bindings.includes(1) ? [vendors[0]] : vendors;
+    }
+    if (sql.includes('from `vendor_contacts`') || sql.includes('from `products` as `p`')) return [];
+    if (sql.includes('from `app_settings`')) return undefined; // No purchase approval policy is configured.
+    if (sql.includes('inner join `products` as `p`')) {
+      assert.ok(bindings.includes('DEMO / NOT REAL PROCUREMENT%'));
+      return [
+        { ...yearly, id: 10, subscriptionName: 'Annual', isDemo: 0 },
+        { ...yearly, id: 11, subscriptionName: 'Sample', isDemo: 1 },
+      ];
+    }
+    if (sql.includes('`s`.`internal_notes` as `internalNotes`') && sql.includes('left join `subscription_financial_history`')
+      && !sql.includes('inner join `products` as `p`')) {
+      for (const status of ['draft', 'pending_approval', 'active']) assert.ok(bindings.includes(status));
+      return bindings.includes(1) ? costSources.filter(row => row.vendorId === 1) : costSources;
+    }
+    if (sql.includes('left join `subscription_financial_history`')) {
+      assert.ok(bindings.includes('active'));
+      assert.ok(bindings.includes('DEMO / NOT REAL PROCUREMENT%'));
+      assert.match(sql, /UTC_DATE\(\)/u);
+      assert.match(sql, /COUNT\(\*\) = 1/u);
+      return bindings.includes(1) ? prices.filter(row => row.vendorId === 1) : prices;
+    }
+    if (sql.includes('from `subscriptions` as `s`')) {
+      return [{ vendorId: 5, subscriptionCount: 1, draftCount: 1 }, { vendorId: 6, subscriptionCount: 1, draftCount: 0 }];
+    }
+    assert.fail('Unexpected catalog query: ' + sql);
+  } });
+
+  const { request, grant } = await api(t, createCatalogService(createCatalogRepository(() => db)));
+  const options = { token: grant('admin') };
+  const list = await request('/vendors', options);
+  assert.equal(list.status, 200);
+  const { items } = await list.json();
+  const verified = [{ currency: 'INR', amount: '20000.00' }, { currency: 'USD', amount: '100.00' }];
+  assert.deepEqual(items.map(item => item.monthlyCost), [verified, null, null, [{ currency: 'INR', amount: '0.00' }], null, null]);
+  assert.equal(items[4].draftSubscriptionCount, 1);
+  assert.deepEqual(items.map(item => item.verifiedMonthlyCost), items.map(item => item.monthlyCost));
+  assert.deepEqual(items.map(item => [item.sourceMonthlyEstimate, item.sourceEstimateSubscriptionCount,
+    item.costUnavailableSubscriptionIds, item.sampleSubscriptionCount]), [
+    [null, 0, [], 0],
+    [null, 0, [], 1],
+    [null, 0, [], 0],
+    [null, 0, [], 0],
+    // INR workbook and entered estimates total together; USD stays separate and the USD equivalent is never added.
+    [[{ currency: 'INR', amount: '1074.92' }, { currency: 'USD', amount: '42.64' }], 3, [], 0],
+    // No billing cycle (#6) and a total that no longer matches its single seat row (#7) are reported, not estimated.
+    [null, 0, [6, 7], 0],
+  ]);
+  // A vendor without a verified amount gets the exact reasons, naming the subscriptions involved.
+  assert.deepEqual(items[0].verifiedCostReasons, []);
+  assert.deepEqual(items[1].verifiedCostReasons.map(reason => [reason.code, reason.subscriptionIds]), [['sample_only', [2]]]);
+  assert.equal(items[1].verifiedCostReasons[0].message, '1 sample subscription (#2) is DEMO data and never counts as genuine expenditure.');
+  assert.deepEqual(items[2].verifiedCostReasons.map(reason => reason.code), ['no_subscriptions']);
+  assert.deepEqual(items[5].verifiedCostReasons.map(reason => [reason.code, reason.subscriptionIds]), [
+    ['purchase_not_submitted', [6, 7]], ['missing_contract_dates', [6, 7]], ['missing_responsible_it_manager', [6, 7]],
+    ['missing_owner', [6, 7]], ['missing_scope', [6, 7]], ['missing_invoice_evidence', [6, 7]], ['approval_policy_unconfigured', []],
+  ]);
+
+  const detail = await request('/vendors/1', options);
+  assert.equal(detail.status, 200);
+  const { item } = await detail.json();
+  assert.deepEqual(item.monthlyCost, verified);
+  assert.deepEqual(item.subscriptions.map(row => row.cost), [
+    { currency: 'INR', totalAmount: '141600.00', monthlyEquivalent: '10000.00' }, null,
+  ]);
+  assert.deepEqual(item.subscriptions.map(row => [row.isSample, row.sourceEstimate]), [[false, null], [true, null]]);
+});

@@ -152,6 +152,22 @@
 }
 
 .physical-assets .asset-form-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+
+.physical-assets .asset-category-advanced {
+  margin-block: 16px;
+  border: 1px solid var(--ui-border);
+  border-radius: var(--ui-radius-sm);
+}
+
+.physical-assets .asset-category-advanced > summary {
+  padding: 10px 12px;
+  color: var(--ui-text);
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.physical-assets .asset-category-advanced > .asset-form-grid { padding: 0 12px 12px; }
+
 .physical-assets .asset-field {
   display: grid;
   gap: 5px;

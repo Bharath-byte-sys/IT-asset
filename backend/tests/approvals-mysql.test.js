@@ -74,9 +74,11 @@ async function purchaseFixture(db, manager) {
     "DATE_FORMAT(DATE_ADD(UTC_DATE(), INTERVAL 3 MONTH), '%Y-%m-%d') AS renewalDate");
   const subscriptions = createSubscriptionService(createSubscriptionRepository(() => db));
   const options = { userId: manager.id, nonDomainOnly: true };
+  const { employee_id: ownerEmployeeId } = await db('users').where({ id: manager.id }).first('employee_id');
 
   async function draft(name) {
-    const fields = { subscriptionName: name, vendorId, productId, billingCycle: 'quarterly', scopeType: 'department', scopeId: departmentId };
+    const fields = { subscriptionName: name, vendorId, productId, billingCycle: 'quarterly', scopeType: 'department', scopeId: departmentId,
+      ownerEmployeeId, responsibleManagerUserId: manager.id, startDate: dates.today, billingStartDate: dates.today };
     const item = await subscriptions.createDraft(fields, options);
     return { id: item.id, fields };
   }
@@ -137,7 +139,7 @@ test('isolated MySQL approval rules and decisions preserve requests, audit, noti
     }
 
     const unconfigured = await draft('Unconfigured workflow');
-    await assert.rejects(submit(unconfigured), denied);
+    await assert.rejects(submit(unconfigured), { code: 'APPROVAL_POLICY_UNCONFIGURED' });
     assert.equal(await status(unconfigured.id), 'draft');
     assert.equal(await count('approval_requests'), 0);
     await assert.rejects(async () => approvals.list(buh, {}), { status: 403 });
@@ -171,7 +173,7 @@ test('isolated MySQL approval rules and decisions preserve requests, audit, noti
     await savePolicy('always_required');
     await db('users').where('id', approver.id).update({ status: 'disabled' });
     const nobody = await draft('No eligible approver');
-    await assert.rejects(submit(nobody), denied);
+    await assert.rejects(submit(nobody), { code: 'APPROVAL_AUTHORITY_UNCONFIGURED' });
     assert.equal(await status(nobody.id), 'draft');
     await db('users').where('id', approver.id).update({ status: 'active' });
 

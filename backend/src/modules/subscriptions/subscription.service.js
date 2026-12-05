@@ -38,11 +38,11 @@ function createSubscriptionService(repository = createSubscriptionRepository(), 
       const filters = readDomainFilters(query);
       return subscriptionOperation(() => repository.listDomains(filters, options));
     },
-    domainCatalog: () => subscriptionOperation(() => repository.domainCatalog()),
-    purchaseApprovalMode: () => subscriptionOperation(() => repository.purchaseApprovalMode()),
-    lookups(kind, query) {
+    domainCatalog: options => subscriptionOperation(() => repository.domainCatalog(options)),
+    purchaseApprovalOptions: requesterId => subscriptionOperation(() => repository.purchaseApprovalOptions(requesterId)),
+    lookups(kind, query, options) {
       const filters = readLookupFilters(kind, query);
-      return subscriptionOperation(() => repository.lookups(kind, filters));
+      return subscriptionOperation(() => repository.lookups(kind, filters, options));
     },
     get(value, options) {
       const id = readSubscriptionId(value);

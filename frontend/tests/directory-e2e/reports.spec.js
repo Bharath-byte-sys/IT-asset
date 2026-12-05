@@ -245,17 +245,18 @@ test('BUH sees scoped approved-currency values, active subscriptions, and a mean
                 postedActiveSubscriptions: { count: 2, month: '2026-11' },
                 subscriptions: [{ id: 20, name: 'Draft fixture history', currency: 'INR', amount: '1200.00' }],
             },
-            activeSubscriptions: { status: 'ready', items: [{ id: 21, subscriptionName: 'Current saved subscription',
+            activeSubscriptions: { status: 'ready', draftCount: 21, items: [{ id: 21, subscriptionName: 'Current saved subscription',
                 productName: 'Fixture active software', departmentName: 'Architecture', divisionName: 'Design' }] },
         } });
     });
     await page.goto('/dashboard/business-user');
     const authorized = page.getByRole('region', { name: 'Authorized organization scope' });
-    await expect(authorized.getByText('Architecture')).toBeVisible();
+    await authorized.getByText('Full scope details', { exact: true }).click();
+    await expect(authorized.getByRole('listitem').filter({ hasText: 'Architecture' })).toBeVisible();
     const current = page.getByRole('heading', { name: 'Current Month Expenditure' }).locator('..');
     await expect(current.getByText('INR 1,200.00')).toBeVisible();
     await expect(current.getByText('USD 50.00')).toBeVisible();
-    await expect(page.getByRole('heading', { name: 'Month-over-Month Change' }).locator('..').getByText('20.00%')).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Monthly Cost Change' }).locator('..').getByText('20.00%')).toBeVisible();
     const departmentChart = page.getByRole('group', { name: 'Department-wise Expenditure chart' });
     await expect(departmentChart.getByText('Architecture')).toBeVisible();
     expect(await departmentChart.locator('.buh-chart-bar').evaluate(bar => bar.getBoundingClientRect().width)).toBeGreaterThan(0);
@@ -267,20 +268,26 @@ test('BUH sees scoped approved-currency values, active subscriptions, and a mean
     await expect(page.getByRole('group', { name: 'Vendor-wise Expenditure chart' }).getByText('Fixture Publisher')).toBeVisible();
     await expect(page.getByRole('group', { name: 'Division-wise Expenditure chart' }).getByText('Design')).toBeVisible();
     await expect(page.getByRole('group', { name: 'Monthly Expenditure Trend chart' }).getByText('2026-10')).toBeVisible();
-    const comparison = page.getByRole('table', { name: 'Monthly category comparison' });
+    const comparison = page.getByRole('table', { name: 'Current vs Previous Month by Category' });
     await expect(comparison.getByRole('row').filter({ hasText: 'Engineering software' }).getByRole('cell'))
         .toHaveText(['Engineering software', 'INR', '1,200.00', '1,000.00', '200.00', '20.00%']);
-    await expect(page.getByRole('heading', { name: 'Active Subscriptions', exact: true }).locator('..').getByText('2', { exact: true })).toBeVisible();
-    await expect(page.getByRole('heading', { name: 'Operational Active Subscriptions' }).locator('..').getByText('1', { exact: true })).toBeVisible();
+    // Dashboard-only view: no Draft, posted-count or subscription-wise duplicates of the PRD figures.
+    for (const removed of ['Active Subscriptions With Posted Cost', 'Draft Subscriptions', 'Subscription-wise Expenditure'])
+        await expect(page.getByRole('heading', { name: removed, exact: true })).toHaveCount(0);
+    await expect(page.getByLabel('Financial Year')).toHaveCount(0);
+    await expect(page.getByRole('heading', { name: 'Active Subscriptions', exact: true }).locator('..').getByText('1', { exact: true })).toBeVisible();
     await expect(page.getByRole('table', { name: 'Active subscriptions in scope' }).getByText('Current saved subscription')).toBeVisible();
     await page.getByRole('combobox', { name: 'Division', exact: true }).selectOption('3');
     await page.getByRole('combobox', { name: 'Department', exact: true }).selectOption('6');
     await page.getByRole('combobox', { name: 'Month', exact: true }).selectOption('11');
     await page.getByRole('button', { name: 'Apply', exact: true }).click();
-    await expect(page.getByText('No approved expenditure has been posted for the selected organization and period.')).toBeVisible();
+    await expect(page.getByText('No approved expenditure posted', { exact: true })).toBeVisible();
+    await expect(page.getByText(/Finance-approved accounting policy and posted cost allocations/u)).toBeVisible();
     expect(queries.at(-1)).toEqual({ divisionId: '3', departmentId: '6', month: '11' });
     await expect(current.getByText('INR 1,200.00')).toHaveCount(0);
-    await expect(page.getByText('No active subscriptions match the selected organization scope.')).toBeVisible();
+    await expect(page.getByRole('table', { name: 'Active subscriptions in scope' })).toHaveCount(0);
+    await expect(page.getByText(/Charts and the current vs previous month comparison appear once/u)).toBeVisible();
+    await expect(page.getByRole('group', { name: 'Department-wise Expenditure chart' })).toHaveCount(0);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });
 
@@ -301,11 +308,20 @@ for (const level of ['division', 'department']) {
                 grants: [{ level, id, name }], divisions: hasDivision ? [division] : [], departments: [department],
             } });
             expect(path).toBe('/dashboards/business-user/report');
-            return route.fulfill({ json: { expenditure: { status: 'empty' }, activeSubscriptions: { status: 'empty', items: [] } } });
+            // Charts render only when posted expenditure exists, so the scope check uses a posted fixture row.
+            const row = { currency: 'INR', amount: '100.00' };
+            return route.fulfill({ json: { reporting: { basis: 'calendar', financialYearStartMonth: null }, expenditure: {
+                status: 'ready', periods: { currentMonth: '2026-11', previousMonth: '2026-10', yearStart: '2026-01' },
+                currentMonth: [row], previousMonth: [], yearToDate: [row], monthChange: [], monthly: [{ month: '2026-11', ...row }],
+                departments: [{ id: department.id, name: department.name, ...row }],
+                divisions: hasDivision ? [{ id: division.id, name: division.name, ...row }] : [],
+                categories: [], vendors: [], subscriptions: [], categoryComparison: [],
+            }, activeSubscriptions: { status: 'empty', items: [] } } });
         });
         await page.goto('/dashboard/business-user');
         await expect(page.getByRole('heading', { name: 'Business User Dashboard' })).toBeVisible();
         const scope = page.getByRole('region', { name: 'Authorized organization scope' });
+        await scope.getByText('Full scope details', { exact: true }).click();
         await expect(scope.getByText(hasDivision ? 'Division grants' : 'Department grants')).toBeVisible();
         const departmentControl = page.getByRole('combobox', { name: 'Department', exact: true });
         if (hasDivision) {

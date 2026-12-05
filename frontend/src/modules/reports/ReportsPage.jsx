@@ -387,6 +387,8 @@ function ReportsWorkspace({ catalog, handleSessionError, initialReport, initialF
             {data && !data.rows.length && <div className="admin-tools__empty" id={feedbackId} role="status">
                 <span className="admin-tools__icon"><FileSpreadsheet size={21} aria-hidden="true"/></span>
                 <strong>{data.emptyMessage || 'No report rows match the selected filters.'}</strong>
+                {definition.dateMode === 'periods' && <span>Check the report filters or ask Finance to confirm
+                    that cost allocations are approved and posted for this period.</span>}
             </div>}
         </section>
     </>;

@@ -2,11 +2,14 @@
 
 const { getDatabase } = require('../../config/database.js');
 const { filterDashboardSubscriptions } = require('../dashboard/it-dashboard-scope.js');
-const { subscriptionScope } = require('../finance/financial-read.service.js');
+const { calculateRecordedRecurringCosts, sumMoney } = require('../finance/cost-calculation.service.js');
+const { demoCondition, subscriptionScope } = require('../finance/financial-read.service.js');
 const { writeAuditEvent } = require('../audit/audit.service.js');
 const { currentFinancialRecord } = require('../subscriptions/subscription-financial.repository.js');
 const { operationalSubscriptions } = require('../subscriptions/subscription-demo.repository.js');
-const { isDemoLicenseReference } = require('../subscriptions/subscription-draft.validation.js');
+const { readDraftNotes } = require('../subscriptions/subscription-draft.validation.js');
+const { sourceMonthlyEstimate, totalByCurrency } = require('../finance/source-monthly-estimate.js');
+const { readPolicy } = require('../approvals/approvals.repository.js');
 
 const DOMAIN_CATEGORY_NAME = 'Domain Registration';
 
@@ -155,34 +158,135 @@ function subscriptionPrices(db) {
     .leftJoin('subscription_financial_history as f', 'f.id', currentFinancialRecord(db));
 }
 
-function monthlyCosts(db, vendorId) {
-  // A non-monthly term needs an explicitly saved monthly equivalent.
-  const monthly = db.raw("COALESCE(f.monthly_equivalent, CASE WHEN t.billing_cycle = 'monthly' THEN f.total_amount END)");
+function selectRecurringPeriod(query) {
+  query.select('t.billing_cycle as billingCycle', 'f.currency', 'f.total_amount as totalAmount',
+    'f.monthly_equivalent as monthlyEquivalent', 'f.billing_months as billingMonths',
+    'f.tax_amount as taxAmount', 'f.tax_percentage as taxPercentage');
+}
+
+function activeVendorPeriods(db, vendorId) {
   return forVendor(subscriptionPrices(db)
     .where('s.status', 'active')
-    .where(builder => builder.whereNull('s.subscription_reference_id')
-      .orWhereRaw('CAST(?? AS BINARY) NOT LIKE ?', ['s.subscription_reference_id', 'DEMO-LICENSE-%']))
-    .select('s.vendor_id as vendorId', 'f.currency')
-    .count('* as subscriptionCount')
-    .count({ pricedCount: monthly })
-    .sum({ amount: monthly })
-    .groupBy('s.vendor_id', 'f.currency')
-    .orderBy('f.currency'), 's.vendor_id', vendorId);
+    .whereRaw('NOT ??', [demoCondition(db)])
+    .select('s.vendor_id as vendorId')
+    .modify(selectRecurringPeriod), 's.vendor_id', vendorId);
 }
 
 function verifiedMonthlyCosts(rows) {
   const byVendor = new Map();
-  for (const { vendorId, currency, subscriptionCount, pricedCount, amount } of rows) {
-    if (!currency || Number(pricedCount) !== Number(subscriptionCount)) {
+  for (const period of rows) {
+    const { vendorId, billingCycle } = period;
+    if (billingCycle === 'one_time' || byVendor.get(vendorId) === null) continue;
+    const currency = period.currency?.trim().toUpperCase() ?? '';
+    const recurring = calculateRecordedRecurringCosts(period);
+    if (!recurring || !/^[A-Z]{3}$/u.test(currency)) {
       byVendor.set(vendorId, null);
-    } else if (byVendor.get(vendorId) !== null) {
-      const cost = { currency, amount };
-      if (byVendor.has(vendorId)) byVendor.get(vendorId).push(cost);
-      else byVendor.set(vendorId, [cost]);
+      continue;
     }
+    const amountsByCurrency = byVendor.get(vendorId) ?? new Map();
+    const amounts = amountsByCurrency.get(currency) ?? [];
+    amounts.push(recurring.monthlyEquivalentCost);
+    amountsByCurrency.set(currency, amounts);
+    byVendor.set(vendorId, amountsByCurrency);
   }
-  return byVendor;
+  return new Map([...byVendor].map(([vendorId, costs]) => [vendorId,
+    costs && [...costs.keys()].sort().map(currency => ({ currency, amount: sumMoney(costs.get(currency)) })),
+  ]));
 }
+
+// Every Draft, Pending approval or Active subscription is counted once: verified, estimated, sample data or unavailable.
+function vendorCostSources(db, vendorId) {
+  return forVendor(subscriptionPrices(db)
+    .whereIn('s.status', ['draft', 'pending_approval', 'active'])
+    .select('s.id', 's.vendor_id as vendorId', 's.status', 's.internal_notes as internalNotes',
+      't.billing_cycle as billingCycle', 'f.id as financialId', db.raw('?? AS isDemo', [demoCondition(db)]),
+      // Readiness and evidence for the opening purchase workflow; read only to explain a missing verified cost.
+      's.owner_employee_id as ownerId', 's.responsible_it_manager_user_id as itManagerId',
+      db.raw('COALESCE(s.department_id, s.division_id, s.buh_id) AS scopeId'),
+      't.start_date as startDate', 't.billing_start_date as billingStartDate',
+      db.raw("(SELECT ar.status FROM approval_requests AS ar WHERE ar.subscription_id = s.id AND ar.request_type = 'subscription' " +
+        'ORDER BY ar.id DESC LIMIT 1) AS approvalStatus'),
+      db.raw('EXISTS (SELECT 1 FROM subscription_invoices AS si WHERE si.subscription_id = s.id) AS hasInvoice'))
+    .orderBy('s.id'), 's.vendor_id', vendorId);
+}
+
+// Purchase approval must be configured before any opening purchase can be submitted or activated.
+async function approvalPolicyState(db) {
+  try {
+    return (await readPolicy(db)) ? 'configured' : 'unconfigured';
+  } catch {
+    return 'invalid';
+  }
+}
+
+const idList = ids => ids.map(id => '#' + id).join(', ');
+const count = (ids, noun) => ids.length + ' ' + noun + (ids.length === 1 ? '' : 's') + ' (' + idList(ids) + ')';
+const verb = (ids, one, many) => ids.length === 1 ? one : many;
+const organizationWide = row => readDraftNotes(row.internalNotes).metadata?.organizationWide === true;
+
+// Exact reasons a vendor has no Verified Monthly Cost, each naming the affected subscriptions.
+function verifiedCostReasons(rows, subscriptionCount, policyState) {
+  if (!subscriptionCount && !rows.length) return [{ code: 'no_subscriptions', message: 'No subscriptions are recorded for this vendor.', subscriptionIds: [] }];
+  const pick = test => rows.filter(test).map(row => row.id);
+  const real = row => !Number(row.isDemo);
+  const drafts = row => real(row) && row.status === 'draft';
+  const groups = [
+    ['sample_only', pick(row => Number(row.isDemo)), ids => count(ids, 'sample subscription') + ' ' + verb(ids, 'is DEMO data and never counts', 'are DEMO data and never count') + ' as genuine expenditure.'],
+    ['active_without_financial_history', pick(row => real(row) && row.status === 'active' && row.financialId == null),
+      ids => count(ids, 'Active subscription') + ' ' + verb(ids, 'has', 'have') + ' no current verified financial history.'],
+    ['pending_approval', pick(row => real(row) && row.status === 'pending_approval'),
+      ids => count(ids, 'subscription') + ' ' + verb(ids, 'awaits', 'await') + ' a purchase approval decision.'],
+    ['approved_not_activated', pick(row => drafts(row) && row.approvalStatus === 'approved'),
+      ids => count(ids, 'Draft') + ' ' + verb(ids, 'has', 'have') + ' an approved purchase that has not been activated.'],
+    ['approval_returned', pick(row => drafts(row) && ['rejected', 'returned', 'withdrawn'].includes(row.approvalStatus)),
+      ids => count(ids, 'Draft') + ' had the purchase request rejected, returned or withdrawn.'],
+    ['purchase_not_submitted', pick(row => drafts(row) && row.approvalStatus == null),
+      ids => count(ids, 'Draft') + ' ' + verb(ids, 'has', 'have') + ' no submitted opening purchase, so no financial history is posted.'],
+    ['missing_contract_dates', pick(row => drafts(row) && (row.startDate == null || row.billingStartDate == null)),
+      ids => count(ids, 'Draft') + ' ' + verb(ids, 'lacks', 'lack') + ' a subscription start or billing start date.'],
+    ['missing_responsible_it_manager', pick(row => drafts(row) && row.itManagerId == null),
+      ids => count(ids, 'Draft') + ' ' + verb(ids, 'has', 'have') + ' no responsible IT manager.'],
+    ['missing_owner', pick(row => drafts(row) && row.ownerId == null), ids => count(ids, 'Draft') + ' ' + verb(ids, 'has', 'have') + ' no subscription owner.'],
+    ['missing_scope', pick(row => drafts(row) && row.scopeId == null && !organizationWide(row)), ids => count(ids, 'Draft') + ' ' + verb(ids, 'has', 'have') + ' no BUH, Division or Department.'],
+    ['missing_invoice_evidence', pick(row => real(row) && !Number(row.hasInvoice) && row.status !== 'active'),
+      ids => count(ids, 'subscription') + ' ' + verb(ids, 'has', 'have') + ' no recorded invoice.'],
+  ];
+  const reasons = groups.filter(([, ids]) => ids.length)
+    .map(([code, ids, message]) => ({ code, message: message(ids), subscriptionIds: ids }));
+  if (policyState !== 'configured' && rows.some(row => real(row) && row.status !== 'active')) {
+    reasons.push({ code: policyState === 'invalid' ? 'approval_policy_invalid' : 'approval_policy_unconfigured', subscriptionIds: [],
+      message: policyState === 'invalid' ? 'The saved purchase approval policy is unavailable; the configuration owner must review it.'
+        : 'Purchase approval is not configured; an IT Admin must configure it before any purchase can be submitted or activated.' });
+  }
+  return reasons;
+}
+
+function classifyCost({ status, billingCycle, internalNotes, financialId, isDemo }) {
+  if (Number(isDemo)) return { reason: 'demo', estimate: null };
+  if (status === 'active') return { reason: financialId == null ? 'missing' : 'verified', estimate: null };
+  return sourceMonthlyEstimate({ status, billingCycle, metadata: readDraftNotes(internalNotes).metadata,
+    hasVerifiedCost: financialId != null });
+}
+
+function vendorCostCoverage(rows) {
+  const byVendor = new Map();
+  for (const row of rows) {
+    const coverage = byVendor.get(row.vendorId) ?? { estimates: [], unavailable: [], demo: 0 };
+    const { estimate, reason } = classifyCost(row);
+    if (estimate) coverage.estimates.push(estimate);
+    else if (reason === 'demo') coverage.demo += 1;
+    else if (reason !== 'verified') coverage.unavailable.push(row.id);
+    byVendor.set(row.vendorId, coverage);
+  }
+  return new Map([...byVendor].map(([vendorId, { estimates, unavailable, demo }]) => [vendorId, {
+    sourceMonthlyEstimate: estimates.length ? totalByCurrency(estimates) : null,
+    sourceEstimateSubscriptionCount: estimates.length,
+    costUnavailableSubscriptionIds: unavailable,
+    sampleSubscriptionCount: demo,
+  }]));
+}
+
+const emptyCoverage = { sourceMonthlyEstimate: null, sourceEstimateSubscriptionCount: 0, costUnavailableSubscriptionIds: [], sampleSubscriptionCount: 0 };
 
 async function vendorRows(db, vendorId, filters = {}, status) {
   const vendorQuery = forVendor(db('vendors').select('id', 'vendor_name as vendorName',
@@ -196,7 +300,7 @@ async function vendorRows(db, vendorId, filters = {}, status) {
       .select(db.raw('1'));
     vendorQuery.whereExists(filterDashboardSubscriptions(db, cohort, filters, db.raw('UTC_DATE()')));
   }
-  const [vendors, contacts, counts, costRows] = await Promise.all([
+  const [vendors, contacts, counts, costRows, sourceRows, policyState] = await Promise.all([
     vendorQuery,
     forVendor(db('vendor_contacts').select('id', 'vendor_id as vendorId', 'contact_name as contactName',
       'contact_email as contactEmail', 'contact_phone as contactPhone', 'is_primary as isPrimary', 'status')
@@ -205,7 +309,9 @@ async function vendorRows(db, vendorId, filters = {}, status) {
       .count('* as subscriptionCount')
       .select(db.raw("SUM(CASE WHEN TRIM(s.status) = 'draft' THEN 1 ELSE 0 END) as draftCount"))
       .groupBy('s.vendor_id'), 's.vendor_id', vendorId),
-    monthlyCosts(db, vendorId),
+    activeVendorPeriods(db, vendorId),
+    vendorCostSources(db, vendorId),
+    approvalPolicyState(db),
   ]);
 
   const contactsByVendor = new Map();
@@ -216,12 +322,18 @@ async function vendorRows(db, vendorId, filters = {}, status) {
   const countsByVendor = new Map(counts.map(row => [row.vendorId, Number(row.subscriptionCount)]));
   const draftsByVendor = new Map(counts.map(row => [row.vendorId, Number(row.draftCount ?? 0)]));
   const costsByVendor = verifiedMonthlyCosts(costRows);
+  const coverageByVendor = vendorCostCoverage(sourceRows);
   return vendors.map(vendor => ({
     ...vendor,
     contacts: contactsByVendor.get(vendor.id) ?? [],
     subscriptionCount: countsByVendor.get(vendor.id) ?? 0,
     draftSubscriptionCount: draftsByVendor.get(vendor.id) ?? 0,
+    // monthlyCost stays the verified figure for existing clients; verifiedMonthlyCost names it explicitly.
     monthlyCost: costsByVendor.get(vendor.id) ?? null,
+    verifiedMonthlyCost: costsByVendor.get(vendor.id) ?? null,
+    ...(coverageByVendor.get(vendor.id) ?? emptyCoverage),
+    verifiedCostReasons: costsByVendor.get(vendor.id)?.length ? []
+      : verifiedCostReasons(sourceRows.filter(row => row.vendorId === vendor.id), countsByVendor.get(vendor.id) ?? 0, policyState),
   }));
 }
 
@@ -234,18 +346,25 @@ async function vendorDetail(db, vendorId) {
       .innerJoin('products as p', join => join.on('p.id', '=', 's.product_id').andOn('p.vendor_id', '=', 's.vendor_id'))
       .where('s.vendor_id', vendorId)
       .select('s.id', 's.subscription_name as subscriptionName', 's.product_id as productId',
-        'p.product_name as productName', 't.billing_cycle as billingCycle', 's.status',
-        's.subscription_reference_id as subscriptionReference',
-        'f.currency', 'f.total_amount as totalAmount', 'f.monthly_equivalent as monthlyEquivalent')
+        'p.product_name as productName', 's.status', 's.internal_notes as internalNotes', 'f.id as financialId',
+        db.raw('?? AS isDemo', [demoCondition(db)]))
+      .modify(selectRecurringPeriod)
       .orderBy('s.subscription_name').orderBy('s.id'),
   ]);
   return {
     ...vendor,
     products: relatedProducts,
-    subscriptions: subscriptions.map(({ currency, totalAmount, monthlyEquivalent, subscriptionReference, ...item }) => ({
-      ...item, cost: currency === null || isDemoLicenseReference(subscriptionReference) ? null
-        : { currency, totalAmount, monthlyEquivalent },
-    })),
+    subscriptions: subscriptions.map(period => {
+      const { id, subscriptionName, productId, productName, billingCycle, status, currency, totalAmount, isDemo } = period;
+      const cost = currency === null || Number(isDemo) ? null : {
+        currency, totalAmount,
+        monthlyEquivalent: calculateRecordedRecurringCosts(period)?.monthlyEquivalentCost ?? null,
+      };
+      const { estimate, reason } = classifyCost(period);
+      return { id, subscriptionName, productId, productName, billingCycle, status, cost,
+        sourceEstimate: estimate, costStatus: estimate ? 'estimated' : reason === 'verified' && !cost ? 'missing' : reason,
+        isSample: Boolean(Number(isDemo)) };
+    }),
   };
 }
 

@@ -17,15 +17,44 @@ export function employeeCodeLabel(code, developmentPreview, employeeCodesHidden)
     return employeeCodeText(code) ?? 'Not available';
 }
 
-// The configured BUH Name (`name`) is the preferred label wherever it has been entered.
-export function buhLabel(buh) {
-    if (!buh) return '—';
-    return buh.name ?? buh.buhCode ?? buh.buhName ?? buh.displayLabel ?? 'Business unit';
+const labelText = value => typeof value === 'string' && value.trim() ? value.trim() : null;
+
+// One BUH label everywhere: "<BUH Code> — Head: <head name>", matching the API's displayLabel.
+// A configured BUH Name stays preferred; without a head the label is the code only.
+// The API withholds codes that are Employee Codes while codes are protected, giving "Head: <name>".
+export function formatBuhLabel({ name, code, headName, id } = {}) {
+    const configured = labelText(name);
+    if (configured) return configured;
+    const buhCode = labelText(code);
+    const head = labelText(headName);
+    if (head) return buhCode ? buhCode + ' — Head: ' + head : 'Head: ' + head;
+    return buhCode ?? (id != null ? 'BUH ' + id : 'Business unit');
 }
 
-export function buhNameLabel(buh) {
+export function buhLabel(buh) {
     if (!buh) return '—';
-    return buh.name ?? buh.buhName ?? buh.displayLabel ?? 'Name unavailable';
+    const saved = labelText(buh.displayLabel);
+    if (saved) return saved;
+    // Records without an API label: use the linked head when present, else any saved snapshot label.
+    if (labelText(buh.headEmployee?.fullName)) {
+        return formatBuhLabel({ name: buh.name, code: buh.buhCode, headName: buh.headEmployee.fullName, id: buh.id });
+    }
+    return labelText(buh.name) ?? labelText(buh.buhName) ?? formatBuhLabel({ code: buh.buhCode, id: buh.id });
+}
+
+export const buhNameLabel = buhLabel;
+
+// BUH Details "BUH Name" fact: the saved name only; the code and head have their own facts beside it.
+export function buhSavedNameLabel(buh) {
+    if (!buh) return '—';
+    return labelText(buh.name) ?? labelText(buh.buhName) ?? 'Name unavailable';
+}
+
+// BUH Master rows never fall back to the code owner's name (`buhName`), which stays private in preview.
+export function buhDirectoryLabel(buh) {
+    return labelText(buh.displayLabel) ?? formatBuhLabel({
+        name: buh.name, code: buh.buhCode, headName: buh.headEmployee?.fullName, id: buh.id,
+    });
 }
 
 export const buhHeadEmployeeCodeHeading = 'BUH Head Employee Code';

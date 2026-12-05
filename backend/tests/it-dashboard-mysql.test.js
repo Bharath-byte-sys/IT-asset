@@ -470,8 +470,11 @@ test('isolated MySQL staff dashboards keep filtered operations, approved expendi
       const endpoint = '/business-user/report?month=' + historicalYear + '-02';
       const scope = await request('/business-user/scope', { as: 'business-user' });
       assert.deepEqual(scope.grants, [{ level: 'department', id: north.id, name: north.department }]);
-      assert.deepEqual(currencyTotals((await request(endpoint, { as: 'business-user' })).expenditure.currentMonth),
-        { INR: '11.11', USD: '70.20' });
+      const report = await request(endpoint, { as: 'business-user' });
+      assert.deepEqual(currencyTotals(report.expenditure.currentMonth), { INR: '11.11', USD: '70.20' });
+      assert.deepEqual(report.activeSubscriptions.items.map(item => [item.id, item.categoryName]),
+        [[domainRegistration, 'Domain Registration']]);
+      assert.equal(report.activeSubscriptions.draftCount, 0);
       await request(endpoint + '&departmentId=' + south.id, { as: 'business-user', status: 403 });
     });
 

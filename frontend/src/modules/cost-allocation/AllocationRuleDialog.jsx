@@ -63,7 +63,7 @@ export function AllocationRuleDialog({ subscription: fixedSubscription, choices 
     const [chosenId, setChosenId] = useState('');
     const subscription = fixedSubscription ?? choices.find(item => String(item.id) === chosenId) ?? null;
     const editing = Boolean(initialRule);
-    const [method, setMethod] = useState(initialRule?.method ?? '');
+    const [chosenMethod, setMethod] = useState(initialRule?.method ?? '');
     const [targets, setTargets] = useState(() => initialRule?.targets.length
         ? initialRule.targets.map((target, key) => ({ key, departmentId: String(target.departmentId),
             percentage: target.percentage ?? undefined, amount: target.amount ?? undefined }))
@@ -72,6 +72,7 @@ export function AllocationRuleDialog({ subscription: fixedSubscription, choices 
     const [saving, setSaving] = useState(false);
     const [error, setError] = useState(null);
     const methods = subscription ? availableMethods(subscription) : [];
+    const method = methods.includes(chosenMethod) ? chosenMethod : '';
     const canSupersede = Boolean(subscription) && (typeof canSupersedeFor === 'function'
         ? canSupersedeFor(subscription) : Boolean(canSupersedeFor));
     const withTargets = targetMethods.has(method);
@@ -162,11 +163,18 @@ export function AllocationRuleDialog({ subscription: fixedSubscription, choices 
                     </label>}
                     <label>Allocation method
                         <select value={method} onChange={event => changeMethod(event.target.value)} autoFocus={Boolean(fixedSubscription)}
-                            required disabled={!subscription}>
+                            required disabled={!methods.length}>
                             <option value="">Select a method</option>
                             {methods.map(value => <option key={value} value={value}>{allocationMethods[value]}</option>)}
                         </select>
                     </label>
+                    {!subscription && <p className="allocation-muted">Select a subscription to see its applicable methods.</p>}
+                    {editing && !method && <p className="allocation-muted">
+                        Choose a method compatible with the current subscription setup before saving a new version.
+                    </p>}
+                    {subscription && !methods.includes('dedicated') && <p className="allocation-muted">
+                        Assign an owning department to use Dedicated.
+                    </p>}
                     {method === 'dedicated' && <p>
                         Owning department &middot; {owner ? departmentLabel(owner) : 'Department #' + departmentId}
                     </p>}

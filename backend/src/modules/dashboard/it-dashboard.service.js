@@ -8,6 +8,7 @@ const { readDashboardExpenditure } = require('../reports/official-expenditure.re
 const { readRenewalCalendar } = require('../renewals/renewal.repository.js');
 const { loadDashboardPermissions } = require('./dashboard.repository.js');
 const { getDashboardPolicy } = require('./dashboard.validation.js');
+const { codesAreProtected } = require('../organization/buh-display-label.js');
 const { readItDashboardQuery, resolveItDashboardPeriods, validateItDashboardOptions } = require('./it-dashboard-filters.js');
 const {
   readItDashboardFilterOptions, readItDashboardPortfolio, hasGenuinePortfolioFinancialHistory, countActiveVendors, readItDashboardSeats,
@@ -51,7 +52,7 @@ function createItDashboardService({ database = getDatabase, loadPermissions = lo
           const { asOf, fixtureFinance } = await readDashboardFinanceContext(db);
           const { applied, historical } = resolveItDashboardPeriods(cohortFilters, asOf);
           const filterOptions = await readItDashboardFilterOptions(db, { asOf, filters: applied,
-            mayReadSubscriptions, mayReadLicenses, mayReadExpenditure });
+            mayReadSubscriptions, mayReadLicenses, mayReadExpenditure, hideEmployeeCodes: codesAreProtected(session) });
           if (mayReadSubscriptions || mayReadLicenses) validateItDashboardOptions(cohortFilters, filterOptions);
 
           const subscriptions = mayReadSubscriptions || mayReadLicenses

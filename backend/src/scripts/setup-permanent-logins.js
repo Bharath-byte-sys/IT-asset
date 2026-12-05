@@ -12,15 +12,35 @@ const { hashPassword } = require('../modules/auth/auth.password.js');
 const { createAuthRepository, PermanentLoginSetupError } = require('../modules/auth/auth.repository.js');
 const { AuthError, validatePermanentPassword } = require('../modules/auth/auth.service.js');
 
-const selectedAccounts = [
-    { userId: 1, employeeId: 94, name: 'Kamalesh B', role: 'admin' },
-    { userId: 2, employeeId: 72, name: 'Keerthi Rajan Nagappan', role: 'it_manager' },
-    { userId: 5, employeeId: 9, name: 'Rahul Tholath Mathew', role: 'business_user' },
-    { userId: 6, employeeId: 64, name: 'Rathinavelrajan R', role: 'business_user' },
-];
-const preservedUserIds = [3, 4, 7, 8, 9];
+// Each set names exact accounts; every other listed account must stay unchanged during the run.
+const accountSets = Object.freeze({
+    staff: {
+        countWord: 'four',
+        accounts: [
+            { userId: 1, employeeId: 94, name: 'Kamalesh B', role: 'admin' },
+            { userId: 2, employeeId: 72, name: 'Keerthi Rajan Nagappan', role: 'it_manager' },
+            { userId: 5, employeeId: 9, name: 'Rahul Tholath Mathew', role: 'business_user' },
+            { userId: 6, employeeId: 64, name: 'Rathinavelrajan R', role: 'business_user' },
+        ],
+        preservedUserIds: [3, 4, 7, 8, 9],
+    },
+    // BUH heads with Business User dashboard scopes (BUH 1, 2, 4, 6 and 7), authorized 2026-12-04.
+    'buh-heads': {
+        countWord: 'five',
+        accounts: [
+            { userId: 9, employeeId: 2, name: 'Sudarsan Krishnan', role: 'business_user' },
+            { userId: 3, employeeId: 3, name: 'Nithish S Sairam', role: 'business_user' },
+            { userId: 7, employeeId: 59, name: 'Sam Zegenbal', role: 'business_user' },
+            { userId: 4, employeeId: 67, name: 'Pratistha Suhasini', role: 'business_user' },
+            { userId: 8, employeeId: 87, name: 'SARAN KANNAN', role: 'business_user' },
+        ],
+        preservedUserIds: [1, 2, 5, 6],
+    },
+});
+const selectedAccounts = accountSets.staff.accounts;
 
-async function readSelectedAccounts(repository) {
+async function readSelectedAccounts(repository, set = accountSets.staff) {
+    const selectedAccounts = set.accounts;
     const rows = await repository.readPermanentSetupAccounts(selectedAccounts.map(({ userId }) => userId));
     const byId = new Map(rows.map(account => [account.id, account]));
     return selectedAccounts.map(({ userId, employeeId, name, role }) => {
@@ -66,10 +86,11 @@ function generatePasswords(accounts) {
     return [...passwords];
 }
 
-async function savePermanentPasswords(repository, accounts, passwords, signal) {
+async function savePermanentPasswords(repository, accounts, passwords, signal, set = accountSets.staff) {
+    const selectedAccounts = set.accounts;
     if (accounts.length !== selectedAccounts.length || passwords.length !== selectedAccounts.length
         || selectedAccounts.some(({ userId }, index) => accounts[index].id !== userId)) {
-        throw new PermanentLoginSetupError('Password setup requires exactly the four selected accounts.');
+        throw new PermanentLoginSetupError('Password setup requires exactly the ' + set.countWord + ' selected accounts.');
     }
     for (const [index, account] of accounts.entries()) {
         validatePermanentPassword(passwords[index], account.employee_code);
@@ -77,7 +98,7 @@ async function savePermanentPasswords(repository, accounts, passwords, signal) {
     const hashes = await Promise.all(passwords.map(hashPassword));
     signal?.throwIfAborted();
     const updates = accounts.map((account, index) => ({ account, passwordHash: hashes[index] }));
-    return repository.setPermanentPasswords(updates, preservedUserIds);
+    return repository.setPermanentPasswords(updates, set.preservedUserIds);
 }
 
 function createTerminal(input, output, controller) {
@@ -127,8 +148,11 @@ async function readManualPasswords(accounts, terminal, output) {
 
 async function main() {
     const { stdin, stdout } = process;
-    if (process.argv.length !== 2 || !stdin.isTTY || !stdout.isTTY) {
-        throw new PermanentLoginSetupError('Run npm run accounts:setup-permanent without arguments in a private interactive terminal.');
+    // Passwords are never accepted as arguments; the only argument selects the account set.
+    const args = process.argv.slice(2);
+    const set = args.length === 0 ? accountSets.staff : args.length === 1 && args[0] === '--buh-heads' ? accountSets['buh-heads'] : null;
+    if (!set || !stdin.isTTY || !stdout.isTTY) {
+        throw new PermanentLoginSetupError('Run npm run accounts:setup-permanent or npm run accounts:setup-buh-heads in a private interactive terminal.');
     }
     const environment = loadEnvironment();
     if (environment.NODE_ENV !== 'development' || environment.DB_NAME !== 'it_asset_management'
@@ -136,8 +160,8 @@ async function main() {
         throw new PermanentLoginSetupError('This setup requires the local development it_asset_management database.');
     }
     const repository = createAuthRepository(getDatabase);
-    const accounts = await readSelectedAccounts(repository);
-    stdout.write('This sets permanent passwords and signs out these four existing accounts.\n');
+    const accounts = await readSelectedAccounts(repository, set);
+    stdout.write('This sets permanent passwords and signs out these ' + set.countWord + ' existing accounts.\n');
     for (const account of accounts) stdout.write('  ' + account.full_name + ' <' + account.work_email + '>\n');
 
     const controller = new AbortController();
@@ -152,7 +176,7 @@ async function main() {
             throw new PermanentLoginSetupError('No setup mode selected. No passwords were changed.');
         }
         const passwords = choice === 'G' ? generatePasswords(accounts) : await readManualPasswords(accounts, terminal, stdout);
-        const result = await savePermanentPasswords(repository, accounts, passwords, controller.signal);
+        const result = await savePermanentPasswords(repository, accounts, passwords, controller.signal, set);
         stdout.write('Committed ' + result.updated + ' password updates and verified ' + result.preserved + ' unselected user rows.\n');
         if (choice === 'G') {
             const credentials = accounts.map((account, index) => '  ' + account.work_email + '  ' + passwords[index]);
@@ -173,4 +197,4 @@ if (require.main === module) {
     });
 }
 
-module.exports = { readSelectedAccounts, generatePasswords, savePermanentPasswords, createTerminal };
+module.exports = { accountSets, selectedAccounts, readSelectedAccounts, generatePasswords, savePermanentPasswords, createTerminal };

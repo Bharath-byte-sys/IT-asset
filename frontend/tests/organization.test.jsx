@@ -50,14 +50,15 @@ it('cascades the employee filters through API records and searches names and cod
     open('employees');
     const unassigned = await screen.findByRole('row', { name: /Dana Sample/ });
     expect(screen.getAllByRole('columnheader').map(heading => heading.textContent)).toEqual([
-        'Employee ID', 'Employee Name', 'Official Email', 'BUH', 'Division', 'Department',
-        'Designation', 'Reporting Manager', 'Employment Status', 'Actions',
+        'Employee', 'BUH', 'Division', 'Department', 'Status', 'Actions',
     ]);
+    expect(screen.queryByRole('columnheader', { name: 'Designation' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('columnheader', { name: 'Reporting Manager' })).not.toBeInTheDocument();
     const assignedEmployee = within(screen.getByRole('row', { name: /Ari Sample/ }));
-    expect(assignedEmployee.getByRole('cell', { name: '00123', exact: true })).toBeVisible();
+    expect(assignedEmployee.getByText('00123', { selector: '.employee-identity__code' })).toBeVisible();
     expect(assignedEmployee.getByRole('cell', { name: 'East Unit', exact: true })).toBeVisible();
-    expect(within(unassigned).getAllByText('—')).toHaveLength(6);
-    expect(within(unassigned).getByRole('cell', { name: 'Not available', exact: true })).toBeVisible();
+    expect(within(unassigned).getAllByText('—')).toHaveLength(4);
+    expect(within(unassigned).getByText('Not available', { selector: '.employee-identity__code' })).toBeVisible();
     const view = assignedEmployee.getByRole('button', { name: 'View Ari Sample' });
     await user.click(view);
     const details = within(screen.getByRole('dialog', { name: 'Employee details' }));
@@ -303,7 +304,7 @@ it('blocks duplicate BUH heads and codes in Add BUH and releases a filled code f
     await user.click(dialog.getByRole('button', { name: 'Save BUH' }));
     expect(await dialog.findByRole('alert')).toHaveTextContent('The selected employee is already the head of another BUH.');
     await user.click(dialog.getByRole('button', { name: 'Save BUH' }));
-    expect(await screen.findByRole('button', { name: 'View NEW-CODE' })).toBeVisible();
+    expect(await screen.findByRole('button', { name: 'View NEW-CODE — Head: Eli Sample' })).toBeVisible();
     expect(post).toHaveBeenLastCalledWith('/org/buh', { buhCode: 'NEW-CODE', buhName: null, headEmployeeId: 14, status: 'Active' },
         { headers: { 'X-CSRF-Token': 'synthetic-token' } });
 });
@@ -327,7 +328,7 @@ it('assigns from an unowned row and keeps the selected BUH on rejected or unconf
     const dialog = within(screen.getByRole('dialog', { name: 'Edit Division' }));
     const parentBuh = dialog.getByLabelText('Parent BUH');
     expect(parentBuh).toHaveValue('');
-    const option = within(parentBuh).getByRole('option', { name: 'Ari Sample — TEST-EAST' });
+    const option = within(parentBuh).getByRole('option', { name: 'TEST-EAST — Head: Ari Sample' });
     expect(option).toHaveValue('1');
     await user.selectOptions(parentBuh, option);
     expect(dialog.getByText('East Division')).toBeInTheDocument();
@@ -382,7 +383,7 @@ it('shows the employee API error until a retry loads records', async () => {
 
     responses['/employees'] = [people[0]];
     await user.click(screen.getByRole('button', { name: 'Retry loading records' }));
-    expect(await screen.findByRole('cell', { name: people[0].employeeCode, exact: true })).toBeVisible();
+    expect(await screen.findByText(people[0].employeeCode, { selector: '.employee-identity__code' })).toBeVisible();
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
 });
 
@@ -451,7 +452,7 @@ it('finds BUHs by BUH code, assigned head, or head employee code and drills into
     expect(await screen.findByRole('row', { name: /Ari Sample/ })).toBeInTheDocument();
     expect(screen.queryByRole('row', { name: /Casey Sample/ })).not.toBeInTheDocument();
 
-    const view = screen.getByRole('button', { name: 'View TEST-EAST' });
+    const view = screen.getByRole('button', { name: 'View TEST-EAST — Head: Ari Sample' });
     await user.click(view);
     const dialog = within(screen.getByRole('dialog', { name: 'BUH details' }));
     expect(await dialog.findByRole('alert')).toHaveTextContent('Details are temporarily unavailable.');
@@ -514,7 +515,7 @@ it('edits a BUH head and deactivates it through the API, then reloads the saved 
     const user = userEvent.setup();
     open('buh');
 
-    await user.click(await screen.findByRole('button', { name: 'Edit TEST-EAST' }));
+    await user.click(await screen.findByRole('button', { name: 'Edit TEST-EAST — Head: Ari Sample' }));
     const dialog = within(screen.getByRole('dialog', { name: 'Edit BUH' }));
     const code = dialog.getByRole('textbox', { name: 'Official BUH code' });
     const head = dialog.getByRole('combobox', { name: 'Head employee' });
@@ -629,7 +630,7 @@ it('saves a BUH name and shows it in details outside the directory listing', asy
     open('buh');
 
     const row = await screen.findByRole('row', { name: /00123.*Ari Sample/ });
-    await user.click(within(row).getByRole('button', { name: 'Edit TEST-EAST' }));
+    await user.click(within(row).getByRole('button', { name: 'Edit TEST-EAST — Head: Ari Sample' }));
     const dialog = within(screen.getByRole('dialog', { name: 'Edit BUH' }));
     await user.click(dialog.getByText('Additional Details'));
     await user.type(dialog.getByRole('textbox', { name: 'BUH name (optional)' }), '  Power Engineering ');

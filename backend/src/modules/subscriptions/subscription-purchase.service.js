@@ -4,10 +4,13 @@ const { getDatabase } = require('../../config/database.js');
 const { loadEnvironment } = require('../../config/env.js');
 const { AuthError } = require('../auth/auth.service.js');
 const { writeAuditEvent } = require('../audit/audit.service.js');
-const { readPolicy } = require('../approvals/approvals.repository.js');
+const { eligibleUser } = require('../approvals/approvals.repository.js');
 const { calculatePurchaseAmounts, periodInputs, readPurchaseDate, validateRenewalDate } = require('../finance/cost-calculation.service.js');
 const { revisionDate } = require('../licenses/license-capacity-revision.js');
+const { preferBuhNameSql } = require('../organization/buh-name.js');
+const { eligibleCostCenter } = require('../organization/organization-eligibility.js');
 const { draftRevision, isBillingCycle, isDemoLicenseReference, readDraftNotes, readSubscriptionId } = require('./subscription-draft.validation.js');
+const { appendFinancialPeriod } = require('./subscription-financial.repository.js');
 const { currentSubscriptionTerm, subscriptionRevisionFields } = require('./subscription.repository.js');
 const { requiresImportedPurchaseApproval, isSeatlessPurchase } = require('./subscription-opening-source.js');
 
@@ -121,15 +124,64 @@ function demoPurchaseForSavedTerm(purchase, term) {
   };
 }
 
+async function purchaseOrganization(trx, subscription) {
+  const invalid = () => conflict('Select an active organizational scope and verify its BUH, division, department and Cost Center before posting this purchase.');
+  const { departmentId, savedDivisionId, savedBuhId, costCenterId } = subscription;
+  const department = departmentId == null ? null : await trx('departments').where({ id: departmentId, status: 'active' })
+    .whereNull('archived_at').first('id', 'department_name', 'division_id').forShare();
+  if ((departmentId != null && (!department || department.division_id == null)) ||
+      (department && savedDivisionId != null && savedDivisionId !== department.division_id)) throw invalid();
+
+  const divisionId = department?.division_id ?? savedDivisionId ?? null;
+  const division = divisionId == null ? null : await trx('divisions').where({ id: divisionId, status: 'active' })
+    .whereNull('archived_at').first('id', 'division_name', 'buh_id').forShare();
+  if ((divisionId != null && (!division || division.buh_id == null)) ||
+      (division && savedBuhId != null && savedBuhId !== division.buh_id)) throw invalid();
+
+  const buhId = division?.buh_id ?? savedBuhId ?? null;
+  // Some saved BUH codes are employee login identifiers. Use a stable public label for those codes.
+  const buh = buhId == null ? null : await trx('buh_master as b').where({ 'b.id': buhId, 'b.status': 'Active' })
+    .whereNull('b.archived_at')
+    .leftJoin('employees as code_owner', 'code_owner.employee_code', 'b.buh_code')
+    .leftJoin('employees as head', 'head.id', 'b.head_employee_id')
+    .first('b.id', trx.raw(preferBuhNameSql('b.id', "CASE WHEN code_owner.id IS NULL THEN b.buh_code " +
+      "WHEN LOCATE(b.buh_code, head.full_name) = 0 THEN head.full_name ELSE CONCAT('BUH ', b.id) END") + ' AS buhName'))
+    .forShare();
+  if (buhId != null && !buh) throw invalid();
+  if (costCenterId != null && (!department || !await trx('cost_centers as c')
+    .where({ 'c.id': costCenterId, 'c.department_id': departmentId })
+    .modify(eligibleCostCenter, 'c').first('c.id').forShare())) throw invalid();
+
+  const { organizationWide } = readDraftNotes(subscription.internalNotes).metadata;
+  if (!buh && !organizationWide) throw invalid();
+  return {
+    departmentId: department?.id ?? null, departmentName: department?.department_name ?? null,
+    divisionId: division?.id ?? null, divisionName: division?.division_name ?? null,
+    buhId: buh?.id ?? null, buhName: buh?.buhName ?? null,
+    scopeType: department ? 'department' : division ? 'division' : buh ? 'buh' : 'organization',
+  };
+}
+
+async function purchaseContacts(db, { ownerId, responsibleManagerId }) {
+  if (ownerId == null) throw invalid('Select an active subscription owner before posting this purchase.');
+  if (responsibleManagerId == null) throw invalid('Select an active responsible IT Manager before posting this purchase.');
+  const owner = await db('employees').where({ id: ownerId, is_active: true })
+    .whereNull('exit_date').whereNull('archived_at').first('full_name').forShare();
+  if (!owner) throw invalid('Select an active subscription owner before posting this purchase.');
+  const manager = await eligibleUser(db, responsibleManagerId, 'it_manager', 'subscriptions.view', true);
+  if (!manager) throw invalid('Select an active responsible IT Manager with subscription access before posting this purchase.');
+  return { ownerId, ownerName: owner.full_name, responsibleManagerId, responsibleManagerName: manager.displayName };
+}
+
 async function prepareOpeningPurchase(db, id, purchase, { demo = false, originalDemo = false, forApproval = false,
   expectedStatus = 'draft' } = {}) {
   const subscription = await db('subscriptions as s').where('s.id', id)
     .first(...subscriptionRevisionFields, 's.subscription_reference_id as subscriptionReferenceId',
       's.cost_attribution_method as costAttributionMethod', ...(forApproval ? [
         's.external_vendor_account_id as externalVendorAccountId', 's.description', 's.pricing_model as pricingModel',
-        's.owner_employee_id as ownerId', 's.responsible_it_manager_user_id as responsibleManagerId', 's.created_by as createdBy',
-        's.vendor_portal_url as vendorPortalUrl',
-      ] : [])).forUpdate();
+      ] : []), ...(!demo ? [
+        's.owner_employee_id as ownerId', 's.responsible_it_manager_user_id as responsibleManagerId',
+      ] : []), ...(forApproval ? ['s.created_by as createdBy', 's.vendor_portal_url as vendorPortalUrl'] : [])).forUpdate();
   if (!subscription) throw new AuthError(404, 'SUBSCRIPTION_NOT_FOUND', 'The subscription could not be found.');
   if (originalDemo) {
     const [vendorId, productId] = originalDemoLinks.get(id);
@@ -170,6 +222,12 @@ async function prepareOpeningPurchase(db, id, purchase, { demo = false, original
   if (!demo && expectedStatus === 'draft' && purchase.revision !== draftRevision({ ...subscription, billingCycle: term?.billing_cycle ?? null })) {
     throw conflict('The Draft changed. Reload it and review the purchase details.');
   }
+  if (!demo && (!term?.startDate || !term.billingStartDate)) {
+    throw invalid('Save the subscription start date and billing start date before posting this purchase.');
+  }
+  if (!demo && term.endDate && (term.endDate <= term.startDate || term.billingStartDate > term.endDate)) {
+    throw invalid('Review the subscription start, end and billing start dates.');
+  }
   const today = await revisionDate(db);
   if (purchase.effectiveFrom > today) throw invalid('The purchase must already be effective to activate it.');
   if (purchase.renewalDate !== null && purchase.renewalDate < today) {
@@ -209,7 +267,9 @@ async function prepareOpeningPurchase(db, id, purchase, { demo = false, original
     throw conflict('The opening purchase must match the existing single active pool and its purchased quantity.');
   }
 
-  return { subscription, catalog, term, type, purchase, existingPool, isDomain, isSeatless };
+  const organization = demo ? null : await purchaseOrganization(db, subscription);
+  const contacts = demo ? null : await purchaseContacts(db, subscription);
+  return { subscription, catalog, term, type, purchase, existingPool, isDomain, isSeatless, organization, contacts };
 }
 
 async function postOpeningPurchase(db, id, opening, actorUserId, { originalDemo = false } = {}) {
@@ -233,7 +293,7 @@ async function postOpeningPurchase(db, id, opening, actorUserId, { originalDemo 
   } else {
     [termId] = await db('subscription_terms').insert({ ...termValues, subscription_id: id });
   }
-  const [financialPeriodId] = await db('subscription_financial_history').insert({
+  const [financialPeriodId] = await appendFinancialPeriod(db, id, {
     ...purchase.amounts, ...purchase.inputs, subscription_term_id: termId, currency: purchase.currency,
     quantity: purchase.purchasedQuantity, effective_from: purchase.effectiveFrom,
     change_reason: purchase.reason, changed_by: actorUserId,
@@ -267,9 +327,9 @@ async function activatePurchase(db, id, purchase, actorUserId, demo, originalDem
     if (requiresImportedPurchaseApproval(opening.subscription)) {
       throw new AuthError(409, 'PURCHASE_APPROVAL_REQUIRED', 'Submit this imported purchase for Finance approval before activating it.');
     }
-    const { requiresApproval } = require('../approvals/approvals.service.js');
-    const policy = await readPolicy(db, true);
-    if (policy && requiresApproval(policy, opening.purchase.amounts.total_amount, opening.purchase.currency)) {
+    const { requirePurchasePolicy, requiresApproval } = require('../approvals/approvals.service.js');
+    const policy = await requirePurchasePolicy(db, { requireEligibleApprover: true });
+    if (requiresApproval(policy, opening.purchase.amounts.total_amount, opening.purchase.currency)) {
       throw new AuthError(409, 'PURCHASE_APPROVAL_REQUIRED', 'Submit this purchase for approval before activating it.');
     }
   }

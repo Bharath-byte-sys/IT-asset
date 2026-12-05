@@ -66,7 +66,7 @@ export function fixtureAssetData() {
         employees: fixtureEmployees, organization: fixtureOrganization,
         costCenters: [{ id: 31, departmentId: 21, name: 'FX-CC-01 — Platform Costs' }, { id: 33, departmentId: 22, name: 'FX-CC-03 — Support Costs' }],
         vendors: [{ id: 41, name: 'Fixture Hardware Vendor', code: 'FXV' }],
-        permissions: { masters: true, register: true, assign: true },
+        permissions: { masters: true, register: true, assign: true, dispose: true },
         records: {
             ...empty.records,
             procurement: [{

@@ -1,8 +1,7 @@
 import { useCallback, useRef, useState } from 'react';
 import { contractApi } from '../../api/subscription-contract.api.js';
-import { formatSubscriptionMoney } from '../admin/records/subscriptionPresentation.js';
-import { statusLabel } from '../admin/records/subscriptionPresentation.js';
-import { ContractActionButtons, ContractResourceStatus, stringFields, useContractResource } from './ContractResource.jsx';
+import { formatSubscriptionMoney, statusLabel } from '../admin/records/subscriptionPresentation.js';
+import { ContractActionButtons, ContractResourceStatus, RecordedAt, stringFields, useContractResource } from './ContractResource.jsx';
 import { SubscriptionDocumentDisclosure } from './SubscriptionDocuments.jsx';
 
 const payableStatuses = new Set([null, 'unpaid']);
@@ -28,7 +27,7 @@ function PaymentFields({ invoice, saving }) {
     return <fieldset className="subscription-form-fields" disabled={saving}>
         <p>Record payment for invoice {invoice.invoiceNumber}.</p>
         <label>Paid on<input name="paidOn" type="date" min={invoice.invoiceDate} max={today()} required/></label>
-        <label>Payment reference<input name="paymentReference" maxLength={255} required/></label>
+        <label>Payment reference<input name="paymentReference" maxLength={255} defaultValue={invoice.paymentReference ?? ''} required/></label>
     </fieldset>;
 }
 
@@ -88,6 +87,7 @@ export function SubscriptionInvoices({ subscriptionId, handleSessionError, onBus
         <ContractResourceStatus resource={resource} label="invoices"/>
         {notice && <p role="status">{notice}</p>}
         {data && <>
+            {data.recordingBlocker && <p>{data.recordingBlocker}</p>}
             {data.actions.record === true && !editor && <button className="admin-records-button admin-records-primary" type="button"
                 onClick={() => edit({})}>Record invoice</button>}
             {editor && <form className="subscription-form" onSubmit={submit}>
@@ -101,13 +101,18 @@ export function SubscriptionInvoices({ subscriptionId, handleSessionError, onBus
                     aria-label={'Invoice ' + invoice.invoiceNumber}>
                     <h4>{invoice.invoiceNumber}</h4>
                     <dl className="admin-records-details">
-                        <div><dt>Invoice date</dt><dd>{invoice.invoiceDate}</dd></div>
-                        <div><dt>Invoice amount</dt><dd>{formatSubscriptionMoney(invoice.currency, invoice.amount) ?? '\u2014'}</dd></div>
-                        <div><dt>Payment status</dt><dd>{statusLabel(invoice.paymentStatus) || 'Unavailable'}</dd></div>
-                        {invoice.paymentMethod && <div><dt>Payment method</dt><dd>{invoice.paymentMethod}</dd></div>}
-                        {invoice.paymentDueDate && <div><dt>Payment due date</dt><dd>{invoice.paymentDueDate}</dd></div>}
-                        {invoice.paidAt && <div><dt>Paid on</dt><dd>{invoice.paidAt}</dd></div>}
-                        {invoice.paymentReference && <div><dt>Payment reference</dt><dd>{invoice.paymentReference}</dd></div>}
+                        <div><dt>Invoice date</dt><dd>{invoice.invoiceDate ?? 'Not recorded'}</dd></div>
+                        <div><dt>Currency</dt><dd>{invoice.currency ?? 'Not recorded'}</dd></div>
+                        <div><dt>Invoice amount</dt><dd>{formatSubscriptionMoney(invoice.currency, invoice.amount) ?? 'Not recorded'}</dd></div>
+                        <div><dt>Payment status</dt><dd>{invoice.paymentStatus ? statusLabel(invoice.paymentStatus) : 'Not recorded'}</dd></div>
+                        <div><dt>Payment method</dt><dd>{invoice.paymentMethod || 'Not recorded'}</dd></div>
+                        <div><dt>Payment due date</dt><dd>{invoice.paymentDueDate ?? 'Not recorded'}</dd></div>
+                        {(invoice.paidAt || invoice.paymentReference || invoice.paymentStatus === 'paid') && <>
+                            <div><dt>Paid on</dt><dd><RecordedAt value={invoice.paidAt} fallback="Not recorded"/></dd></div>
+                            <div><dt>Payment reference</dt><dd>{invoice.paymentReference || 'Not recorded'}</dd></div>
+                        </>}
+                        <div><dt>Recorded at</dt><dd><RecordedAt value={invoice.createdAt}/></dd></div>
+                        <div><dt>Last updated</dt><dd><RecordedAt value={invoice.updatedAt}/></dd></div>
                     </dl>
                     {!editor && data.actions.pay === true && payableStatuses.has(invoice.paymentStatus) &&
                         <button className="admin-records-button" type="button"
@@ -115,7 +120,7 @@ export function SubscriptionInvoices({ subscriptionId, handleSessionError, onBus
                     <SubscriptionDocumentDisclosure label="Invoice documents" subscriptionId={subscriptionId}
                         documentType="invoice" relatedRecordId={invoice.id} handleSessionError={handleSessionError} onBusy={onBusy}/>
                 </section>)}
-            </div> : <p>No invoices recorded.</p>}
+            </div> : <p>No invoices recorded.{data.actions.record && ' Use Record invoice to enter the supplier invoice before attaching its document.'}</p>}
         </>}
     </section>;
 }

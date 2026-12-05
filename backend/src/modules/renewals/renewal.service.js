@@ -9,7 +9,7 @@ const { calculatePurchaseAmounts, decimalText, periodInputs, readMoney, readPurc
 } = require('../finance/cost-calculation.service.js');
 const { dateColumn } = require('../finance/financial-read.service.js');
 const { isBillingCycle, readSubscriptionId } = require('../subscriptions/subscription-draft.validation.js');
-const { closeOpenFinancialPeriod } = require('../subscriptions/subscription-financial.repository.js');
+const { appendFinancialPeriod, closeOpenFinancialPeriod } = require('../subscriptions/subscription-financial.repository.js');
 const { readRenewalCalendar, readRenewalTerm, renewalDate, renewableSubscription } = require('./renewal.repository.js');
 const { buildRenewalApprovalSnapshot, findRenewalApproval, hideRenewalDecision, renewalApprovalReference, renewalApprovalView,
 } = require('./renewal-approval.integration.js');
@@ -270,7 +270,7 @@ async function postSuccessor(trx, row, pools, input, actor, today) {
     renewal_date: input.nextRenewal, auto_renewal: input.autoRenewal, renewal_notice_days: input.notice,
     maximum_allowed_users: input.maximumAllowedUsers, purchase_order_number: input.purchaseOrderNumber,
   });
-  const [financialPeriodId] = await trx('subscription_financial_history').insert({
+  const [financialPeriodId] = await appendFinancialPeriod(trx, row.subscriptionId, {
     ...input.amounts, ...input.metadata, subscription_term_id: successorTermId, currency: input.currency,
     quantity: input.purchasedQuantity, effective_from: input.effectiveFrom,
     change_reason: 'Renewal: ' + input.reason, changed_by: actor,

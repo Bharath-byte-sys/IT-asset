@@ -38,29 +38,34 @@ async function hasBusinessDashboardFilterScope(db, grants, { buhId, divisionId, 
   return Boolean(await division.first('v.id'));
 }
 
-async function loadBusinessActiveSubscriptions(db, grants, { buhId, divisionId, departmentId } = {}) {
-  // Department and division ownership are inherited from their currently saved hierarchy.
-  const scoped = subscriptionScope(db)
+// Department and division ownership are inherited from their currently saved hierarchy.
+function scopedSubscriptions(db, grants, { buhId, divisionId, departmentId }) {
+  const scoped = subscriptionScope(db, { includeDomains: true })
     .innerJoin('vendors as vnd', 'vnd.id', 's.vendor_id')
     .leftJoin('departments as d', 'd.id', 's.department_id')
     .leftJoin('divisions as v', 'v.id', db.raw(
       'CASE WHEN s.department_id IS NOT NULL THEN d.division_id ELSE s.division_id END',
     ))
-    .where('s.status', 'active')
     .whereRaw('NOT ??', [demoCondition(db)]);
   const ownerBuh = db.raw('CASE WHEN s.department_id IS NOT NULL OR s.division_id IS NOT NULL THEN v.buh_id ELSE s.buh_id END');
   restrictToOrganizationGrants(scoped, grants, { buh: ownerBuh, division: 'v.id', department: 'd.id' });
   if (buhId !== undefined) scoped.whereRaw('?? = ?', [ownerBuh, buhId]);
   if (divisionId !== undefined) scoped.where('v.id', divisionId);
   if (departmentId !== undefined) scoped.where('d.id', departmentId);
+  return scoped;
+}
 
-  const items = await scoped
+async function loadBusinessActiveSubscriptions(db, grants, filters = {}) {
+  const items = await scopedSubscriptions(db, grants, filters).where('s.status', 'active')
     .select('s.id', 's.subscription_name as subscriptionName', 's.status',
       'p.id as productId', 'p.product_name as productName', 'vnd.id as vendorId', 'vnd.vendor_name as vendorName',
       'pc.id as categoryId', 'pc.category_name as categoryName', 'd.id as departmentId', 'd.department_name as departmentName',
       'v.id as divisionId', 'v.division_name as divisionName')
     .orderBy('s.subscription_name').orderBy('s.id');
-  return { status: items.length ? 'ready' : 'empty', items };
+  // The dashboard exposes only a count for Drafts. Both counts use the same organization and category scope.
+  const drafts = await scopedSubscriptions(db, grants, filters)
+    .where('s.status', 'draft').count('s.id as n').first();
+  return { status: items.length ? 'ready' : 'empty', items, draftCount: Number(drafts?.n ?? 0) };
 }
 
 module.exports = { loadBusinessDashboardScope, hasBusinessDashboardFilterScope, loadBusinessActiveSubscriptions };

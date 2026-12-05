@@ -120,7 +120,11 @@ async function useSubscriptionResponses(page) {
             };
             return route.fulfill({ json: {
                 subscriptionId: 2, isDemo: false, asOf: '2026-11-27', current: period, history: [
-                    period, { ...period, id: 400, planName: 'Previous fixture plan', quantity: 24, totalAmount: '9600.00',
+                    { ...period, changedBy: 'Finance Reviewer', changedAt: '2026-11-16T09:30:00.123Z',
+                        reason: 'Verified price and quantity revision',
+                        previousValues: { currency: 'INR', unitPrice: '350.00', quantity: 24 },
+                        newValues: { currency: 'INR', unitPrice: '400.00', quantity: 30 } },
+                    { ...period, id: 400, planName: 'Previous fixture plan', quantity: 24, totalAmount: '9600.00',
                         effectiveFrom: '2026-11-01', effectiveTo: '2026-11-15', reason: 'Prior confirmed price' },
                 ],
                 invoiceTotals: [{ currency: 'INR', amount: '11500.00' }, { currency: 'USD', amount: '125.00' }],
@@ -232,7 +236,7 @@ test('register displays saved subscriptions and their available fields after rel
     await expect(organization.getByRole('cell', { name: '\u20b912,345.67 / month', exact: true })).toBeVisible();
     await expect(organization.getByRole('cell', { name: 'Not scoped', exact: true })).toHaveCount(3);
     const managed = table.getByRole('row').filter({ hasText: subscriptions[2].subscriptionName });
-    await expect(managed.getByRole('cell', { name: 'Test BUH Head \u2014 TEST-BUH-051', exact: true })).toBeVisible();
+    await expect(managed.getByRole('cell', { name: 'TEST-BUH-051 \u2014 Head: Test BUH Head', exact: true })).toBeVisible();
     await expect(managed.getByRole('cell', { name: 'Test Department', exact: true })).toBeVisible();
     await expect(managed.getByRole('cell', { name: '$180.00 / year ($15.00 / month equivalent)', exact: true })).toBeVisible();
     await expect(managed.getByRole('cell', { name: 'OPEX', exact: true })).toBeVisible();
@@ -261,6 +265,8 @@ test('register displays saved subscriptions and their available fields after rel
     await expect(details.getByText('Original Domain ID', { exact: true })).toBeVisible();
     await expect(details.getByText('Provisional website tracking', { exact: true })).toBeVisible();
     await expect(details.getByText('test-workspace.example', { exact: true })).toBeVisible();
+    await expect(details.getByRole('link', { name: 'Open Cost Allocation' }))
+        .toHaveAttribute('href', '/dashboard/admin/subscriptions/cost-allocation?subscriptionId=1');
     expect(state.detailReads).toBe(2);
     await page.keyboard.press('Escape');
     await expect(view).toBeFocused();
@@ -315,6 +321,16 @@ test('reads separate financial figures, posted history, and optional calendar-da
     await financial.getByText('2026-11-01 to 2026-11-15', { exact: true }).click();
     await expect(financial.getByText('Previous fixture plan', { exact: true })).toBeVisible();
     await expect(financial.getByText('Prior confirmed price', { exact: true })).toBeVisible();
+    await financial.getByText('2026-11-16 onward', { exact: true }).click();
+    await expect(financial.getByText('Finance Reviewer', { exact: true })).toBeVisible();
+    await expect(financial.locator('time[datetime="2026-11-27"]')).toBeVisible();
+    await expect(financial.locator('time[datetime="2026-11-16T09:30:00.123Z"]')).toBeVisible();
+    await expect(financial.getByText('Verified price and quantity revision', { exact: true })).toBeVisible();
+    const changes = financial.getByRole('region', { name: 'Previous and new financial values' });
+    await expect(changes.getByText('Previous \u20b9350.00', { exact: false })).toBeVisible();
+    await expect(changes.getByText('New \u20b9400.00', { exact: true })).toBeVisible();
+    await expect(changes.getByText('Previous 24', { exact: false })).toBeVisible();
+    await expect(changes.getByText('New 30', { exact: true })).toBeVisible();
     expect(state.financialReads).toBe(1);
     await financial.getByText('Calendar-day recognition preview', { exact: true }).click();
     await financial.getByLabel('Recognition month').fill('2026-11');
@@ -571,12 +587,12 @@ test('authorized Add and Edit save drafts, keep failed inputs, and reload update
     const department = add.getByRole('combobox', { name: 'Department', exact: true });
     await expect(division).toBeDisabled();
     await expect(department).toBeDisabled();
-    await buh.selectOption({ label: 'Test BUH Head' });
+    await buh.selectOption('51');
     await division.selectOption({ label: 'Test Managed Division' });
     await department.selectOption({ label: 'Test Department' });
     await expect(save).toBeEnabled();
     state.departmentReadFailure = '52';
-    await buh.selectOption({ label: 'Test Alternate Head' });
+    await buh.selectOption('52');
     await expect(division).toHaveValue('');
     await expect(department).toHaveValue('');
     await expect(save).toBeDisabled();

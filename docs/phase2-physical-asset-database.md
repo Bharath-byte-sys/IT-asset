@@ -172,6 +172,40 @@ PRD §6 asks the developer to evaluate normalization. These are the changes:
 - **Scope filtering** with `user_organization_scopes` on every business-head query (PRD §4.3: "enforced at the backend").
 - **Audit:** write `audit_logs` rows with `module = 'physical_assets'` for create, edit, assign, transfer, return, dispose and so on.
 
+## Transfer and disposal approval workflow (implemented 2026-12-05)
+
+The API in `backend/src/modules/physical-assets/physical-asset-approval.js` uses the existing tables. No table changed.
+The one approved addition is the `physical-assets.dispose` permission row (migration `20261207000001`), granted to Admin and
+IT Manager, so an IT Manager can request a disposal that a configured IT Admin approves.
+
+| Endpoint | Guard | Effect |
+| --- | --- | --- |
+| `GET /physical-assets/approval-overview` | `physical-assets.view` | Whether transfer and disposal approvers are configured, and whether the caller is one |
+| `GET`/`PUT /physical-assets/approval-settings` | Admin + `settings.manage` | Configure approvers in `app_settings` key `physical_asset_approvals`, using a revision check. Changes are audited (`settings` / `physical_asset_approvers_updated`) |
+| `GET`/`POST /physical-assets/transfers` | view / `physical-assets.assign` | List requests or submit one (`requested`) |
+| `POST /physical-assets/transfers/:id/approve`, `/reject` | view + configured approver | A due approved transfer is completed in the same transaction. A rejection needs a reason |
+| `POST /physical-assets/transfers/:id/complete`, `/cancel` | `physical-assets.assign` | Complete a future-dated approved transfer once it is due, or cancel (requester or Admin) |
+| `GET`/`POST /physical-assets/disposals` | view / `physical-assets.dispose` | List requests or submit one (`requested` → `pending_approval`) |
+| `POST /physical-assets/disposals/:id/approve`, `/reject` | view + configured approver | Writes `asset_disposal_approvals` level 1, then the status |
+| `POST /physical-assets/disposals/:id/complete`, `/cancel` | `physical-assets.dispose` | Completion needs the Finance-confirmed book value and, when required, sanitization. The asset then moves `retired` → `disposed` |
+
+Approval authority:
+
+- Neither PRD names the approver, so nobody can approve until an IT Admin configures approvers.
+- Only active IT Admin accounts can be configured. Business Users are never eligible (PRD §4.3).
+- The requester can never decide their own request.
+- A request is refused at submission when no configured approver other than the requester exists.
+
+Custody, location and ownership change only on completion:
+
+- On completion, the old assignment closes as `transferred` and a new one is created with `source_transfer_id`. Accessories are copied and the sample/test class is inherited.
+- Location and owning department/cost center are updated on the asset.
+
+Tests:
+
+- `backend/tests/physical-asset-approvals-mysql.test.js`: opt in with `PHYSICAL_ASSET_APPROVALS_MYSQL_TEST=1`.
+- `frontend/tests/physical-asset-approvals.test.jsx`.
+
 ## Financial values (PRD §7)
 
 | Value | Source |

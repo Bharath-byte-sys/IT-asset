@@ -6,11 +6,14 @@ const { authorize } = require('../../middleware/authorize.js');
 const { authOrigin, cookieSettings, requireCsrf } = require('../auth/auth.http.js');
 const { permissions } = require('./physical-asset.policy.js');
 const { createPhysicalAssetService } = require('./physical-asset.service.js');
+const { createPhysicalAssetApprovalService } = require('./physical-asset-approval.js');
+const { AuthError } = require('../auth/auth.service.js');
 
 const staff = ['admin', 'it_manager'];
 
 // Business users have dashboard-only access in PRD Document 2; their scoped dashboard API is a later milestone.
-function createPhysicalAssetRoutes(auth, loadPermissions, service = createPhysicalAssetService()) {
+function createPhysicalAssetRoutes(auth, loadPermissions, service = createPhysicalAssetService(),
+  approvals = createPhysicalAssetApprovalService()) {
   const router = Router();
   const readOrigin = authOrigin(auth.origin, 'GET, OPTIONS');
   const createOrigin = authOrigin(auth.origin, 'GET, POST, OPTIONS');
@@ -25,15 +28,22 @@ function createPhysicalAssetRoutes(auth, loadPermissions, service = createPhysic
   const manageMasters = writeWith(['admin'], permissions.masters);
   const register = writeWith(staff, permissions.register);
   const assign = writeWith(staff, permissions.assign);
-  const context = (request, response) => ({ actorUserId: Number(response.locals.auth.user.id), ipAddress: request.ip });
+  const dispose = writeWith(staff, permissions.dispose);
+  const context = (request, response) => ({ actorUserId: Number(response.locals.auth.user.id), role: response.locals.auth.user.role,
+    ipAddress: request.ip });
+  // Deciding a transfer or disposal needs only view access here; the service then requires a configured approver.
+  const decide = [authenticate(auth), allow(staff, permissions.view), csrf];
+  const configureApprovals = [authenticate(auth), allow(['admin'], 'settings.manage')];
 
   async function actions(response) {
     const { id, role } = response.locals.auth.user;
-    const granted = await loadPermissions(id, role, [permissions.masters, permissions.register, permissions.assign], false);
+    const granted = await loadPermissions(id, role,
+      [permissions.masters, permissions.register, permissions.assign, permissions.dispose], false);
     return {
       masters: role === 'admin' && granted.includes(permissions.masters),
       register: granted.includes(permissions.register),
       assign: granted.includes(permissions.assign),
+      dispose: granted.includes(permissions.dispose),
     };
   }
 
@@ -44,6 +54,59 @@ function createPhysicalAssetRoutes(auth, loadPermissions, service = createPhysic
   router.route('/physical-assets/records').options(readOrigin)
     .get(readOrigin, ...read, async (_request, response) => {
       response.set('Cache-Control', 'no-store').json(await service.records());
+    });
+  // Transfer and disposal approval workflow (PRD Document 2 §5.8, §5.15). Registered before /physical-assets/:id.
+  router.route('/physical-assets/approval-overview').options(readOrigin)
+    .get(readOrigin, ...read, async (_request, response) => {
+      const actor = response.locals.auth.user;
+      response.set('Cache-Control', 'no-store').json({ ...await approvals.overview(actor), actions: await actions(response) });
+    });
+  router.route('/physical-assets/approval-settings').options(updateOrigin)
+    .get(updateOrigin, ...configureApprovals, async (_request, response) => {
+      response.set('Cache-Control', 'no-store').json(await approvals.settings());
+    })
+    .put(updateOrigin, ...configureApprovals, csrf, async (request, response) => {
+      response.json(await approvals.saveSettings(request.body, context(request, response)));
+    });
+  router.route('/physical-assets/transfers').options(createOrigin)
+    .get(createOrigin, ...read, async (_request, response) => {
+      response.set('Cache-Control', 'no-store').json({ items: await approvals.listTransfers() });
+    })
+    .post(createOrigin, ...assign, async (request, response) => {
+      response.status(201).json({ item: await approvals.createTransfer(request.body, context(request, response)) });
+    });
+  for (const action of ['approve', 'reject', 'complete', 'cancel']) {
+    const guard = action === 'approve' || action === 'reject' ? decide : assign;
+    router.route('/physical-assets/transfers/:id/' + action).options(postOrigin)
+      .post(postOrigin, ...guard, async (request, response) => {
+        response.json({ item: await approvals.decideTransfer(request.params.id, action, request.body, context(request, response)) });
+      });
+  }
+  router.route('/physical-assets/disposals').options(createOrigin)
+    .get(createOrigin, ...read, async (_request, response) => {
+      response.set('Cache-Control', 'no-store').json({ items: await approvals.listDisposals() });
+    })
+    .post(createOrigin, ...dispose, async (request, response) => {
+      response.status(201).json({ item: await approvals.createDisposal(request.body, context(request, response)) });
+    });
+  for (const action of ['approve', 'reject', 'cancel']) {
+    const guard = action === 'cancel' ? dispose : decide;
+    router.route('/physical-assets/disposals/:id/' + action).options(postOrigin)
+      .post(postOrigin, ...guard, async (request, response) => {
+        response.json({ item: await approvals.decideDisposal(request.params.id, action, request.body, context(request, response)) });
+      });
+  }
+  router.route('/physical-assets/disposals/:id/complete').options(postOrigin)
+    .post(postOrigin, ...dispose, async (request, response) => {
+      response.json({ item: await approvals.completeDisposal(request.params.id, request.body, context(request, response)) });
+    });
+  // Procurement drafts are part of registration (PRD §5.5 Section C), so they need the register grant.
+  router.route('/physical-assets/procurements').options(createOrigin)
+    .get(createOrigin, ...read, async (_request, response) => {
+      response.set('Cache-Control', 'no-store').json({ items: await service.procurements() });
+    })
+    .post(createOrigin, ...register, async (request, response) => {
+      response.status(201).json({ item: await service.createProcurement(request.body, context(request, response)) });
     });
   router.route('/physical-assets/masters/:group').options(createOrigin)
     .post(createOrigin, ...manageMasters, async (request, response) => {
@@ -58,6 +121,11 @@ function createPhysicalAssetRoutes(auth, loadPermissions, service = createPhysic
       response.set('Cache-Control', 'no-store').json({ items: await service.listAssets() });
     })
     .post(createOrigin, ...register, async (request, response) => {
+      // Assigning during registration also needs the assign grant.
+      const assigning = request.body?.assignedEmployeeId != null && request.body.assignedEmployeeId !== '';
+      if (assigning && !(await actions(response)).assign) {
+        throw new AuthError(403, 'FORBIDDEN', 'This operation is not permitted.');
+      }
       response.status(201).json({ item: await service.createAsset(request.body, context(request, response)) });
     });
   router.route('/physical-assets/:id').options(updateOrigin)

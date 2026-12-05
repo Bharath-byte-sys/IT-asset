@@ -6,6 +6,7 @@ const { getDatabase } = require('../config/database.js');
 const {
   dashboardFinanceFixtureConfig, assertDashboardFinanceFixtureDatabase,
   fixtureDatabaseName, fixtureBackendPort, fixtureFrontendOrigin, fixtureApprovalReference, fixtureMonth, fixturePresets,
+  buhDemoApprovalReference,
 } = require('../config/dashboard-finance-fixture.js');
 const { loadEnvironment } = require('../config/env.js');
 const { existingLocalApi, closeStartupDatabase } = require('../config/local-api-startup.js');
@@ -44,8 +45,10 @@ async function checkFixtureDatabase() {
     .where({ period_month: fixtureMonth + '-01', approval_reference: fixtureApprovalReference })
     .whereIn('subscription_id', fixturePresets.map(preset => preset.id))
     .whereNotNull('posted_at').countDistinct('subscription_id as total').first();
-  if (Number(total) !== fixturePresets.length) {
-    throw new Error('The dashboard fixture is incomplete. Run npm.cmd run setup:dashboard-fixture first.');
+  const { demo } = await db('subscription_cost_allocation_months')
+    .where({ approval_reference: buhDemoApprovalReference }).whereNotNull('posted_at').count('id as demo').first();
+  if (Number(total) !== fixturePresets.length && !(Number(demo) > 0)) {
+    throw new Error('The dashboard fixture is incomplete. Run npm.cmd run setup:dashboard-fixture or setup:buh-demo first.');
   }
 }
 

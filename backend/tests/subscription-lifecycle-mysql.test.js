@@ -22,6 +22,7 @@ const { createSubscriptionRepository } = require('../src/modules/subscriptions/s
 const { createSubscriptionPurchaseService } = require('../src/modules/subscriptions/subscription-purchase.service.js');
 const { createSubscriptionRoutes } = require('../src/modules/subscriptions/subscription.routes.js');
 const { createSubscriptionService } = require('../src/modules/subscriptions/subscription.service.js');
+const { createCatalogRepository } = require('../src/modules/vendors/catalog.repository.js');
 const { noteMarker } = require('../src/modules/subscriptions/subscription-draft.validation.js');
 
 const origin = 'http://localhost:5173';
@@ -275,7 +276,11 @@ test('subscription lifecycle API and expiry scheduler preserve licenses, posted 
         assert.equal((await api(choice + 'owners', 'GET', 'business_user')).status, 403);
         assert.equal((await api(choice + 'products', 'GET', 'it_manager')).status, 400);
         assert.equal((await api(choice + 'owners&page=10001', 'GET', 'admin')).status, 400);
-        assert.equal((await api('/subscriptions/domains/catalog?kind=owners', 'GET', 'admin')).status, 400);
+        const domainOwners = '/subscriptions/domains/catalog?kind=owners&q=Choice%20Employee%2026';
+        assert.equal((await api(domainOwners, 'GET', 'business_user')).status, 403);
+        const domainOwner = await api(domainOwners, 'GET', 'admin');
+        assert.equal(domainOwner.status, 200);
+        assert.deepEqual(domainOwner.body.items.map(item => item.fullName), ['Choice Employee 26']);
         const first = await api(choice + 'owners&q=Choice%20Employee', 'GET', 'it_manager');
         assert.equal(first.status, 200);
         assert.equal(first.body.items.length, 25);
@@ -300,7 +305,7 @@ test('subscription lifecycle API and expiry scheduler preserve licenses, posted 
         subscriptionName: 'Isolated commercial example', vendorId, productId, billingCycle: 'monthly',
         description: 'Example commercial purpose', subscriptionReferenceId: 'LIFE-COMMERCIAL-1',
         externalVendorAccountId: 'vendor account fixture',
-        ownerEmployeeId: ids.admin.employee, responsibleManagerUserId: ids.it_manager.id,
+        ownerEmployeeId: ids.admin.employee, responsibleManagerUserId: ids.it_manager.id, scopeType: 'organization', scopeId: null,
         vendorPortalUrl: 'https://portal.example.invalid/contract', internalNotes: 'Example private note',
         planName: 'Commercial arrangement', billingStartDate: dates.today, startDate: dates.originalStartDate,
         endDate: dates.after, renewalDate: dates.after, autoRenewal: true, renewalNoticeDays: 10,
@@ -336,14 +341,38 @@ test('subscription lifecycle API and expiry scheduler preserve licenses, posted 
       assert.equal(term.maximum_allowed_users, 5);
       assert.equal(term.purchase_order_number, 'PO-123');
 
-      const purchase = await api(endpoint + '/activate-license-purchase', 'POST', 'admin', {
+      const opening = {
         revision: edited.revision, planName: input.planName, licenseTypeId, purchasedQuantity: 3, currency: 'USD',
         billingCycle: input.billingCycle, effectiveFrom: dates.today, renewalDate: dates.after,
         unitPrice: '12.00', taxPercentage: '5', verified: true, reason: 'Fixture contract evidence',
-      });
+      };
+      const blockedOpening = await api(endpoint + '/activate-license-purchase', 'POST', 'admin', opening);
+      assert.equal(blockedOpening.status, 409);
+      assert.equal(blockedOpening.body.error.code, 'APPROVAL_POLICY_UNCONFIGURED');
+      assert.equal(await status(item.id), 'draft');
+      assert.equal(await db('subscription_financial_history').where('subscription_term_id', term.id).first('id'), undefined);
+      // The blocked Draft adds nothing verified: the vendor keeps only its existing posted amount.
+      const vendorBefore = (await createCatalogRepository(() => db).listVendors({})).find(row => row.id === vendorId);
+      assert.deepEqual(vendorBefore.verifiedMonthlyCost, [{ currency: 'USD', amount: '30.00' }]);
+      assert.equal((await api(endpoint, 'GET', 'admin')).body.item.verifiedMonthlyCost, null);
+      await db('app_settings').insert({ setting_key: 'purchase_approval',
+        setting_value: JSON.stringify({ mode: 'disabled', basis: 'contract_total' }), revision: 1, updated_by: ids.admin.id,
+        updated_at: db.raw('UTC_TIMESTAMP(3)') });
+      const purchase = await api(endpoint + '/activate-license-purchase', 'POST', 'admin', opening);
       assert.equal(purchase.status, 200, JSON.stringify(purchase.body));
       const before = await db('subscription_financial_history').where('subscription_term_id', term.id).first();
       assert.equal(before.total_amount, '37.80');
+      // Posted history flows to the vendor automatically: 3 seats x USD 12.00 monthly, before tax, and no estimate remains.
+      assert.equal(before.monthly_equivalent, '36.00');
+      for (const refresh of [1, 2]) {
+        const vendorAfter = (await createCatalogRepository(() => db).listVendors({})).find(row => row.id === vendorId);
+        assert.deepEqual(vendorAfter.verifiedMonthlyCost, [{ currency: 'USD', amount: '66.00' }], 'refresh ' + refresh);
+        assert.equal(vendorAfter.sourceMonthlyEstimate, null);
+        assert.deepEqual(vendorAfter.verifiedCostReasons, []);
+      }
+      const activeItem = (await api(endpoint, 'GET', 'admin')).body.item;
+      assert.deepEqual([activeItem.costStatus, activeItem.verifiedMonthlyCost, activeItem.sourceMonthlyEstimate],
+        ['verified', { currency: 'USD', amount: '36.00' }, null]);
       const active = (await api(endpoint, 'GET', 'it_manager')).body;
       assert.equal(active.actions.edit, true);
       assert.equal(active.item.licenseTypeId, licenseTypeId);
@@ -373,6 +402,54 @@ test('subscription lifecycle API and expiry scheduler preserve licenses, posted 
         ({ id, purchasedSeats, allocatedSeats, availableSeats })), [{ id: item.id, purchasedSeats: 3, allocatedSeats: 0, availableSeats: 3 }]);
       assert.equal((await api(register + 'INR', 'GET', 'it_manager')).body.pagination.total, 0);
       assert.equal((await api('/subscriptions?q=LIFE-COMMERCIAL-1', 'GET', 'it_manager')).body.pagination.total, 1);
+    });
+
+    await t.test('saved purchase Draft survives reopening without posting financial history or entitlements', async () => {
+      await withHttp(db, service, ids, async (_request, api) => {
+        const input = {
+          subscriptionName: 'Resumable purchase fixture', vendorId, productId, planName: 'Staged plan',
+          scopeType: 'organization', billingCycle: 'other_multi_year', billingStartDate: dates.originalStartDate,
+          startDate: dates.originalStartDate, endDate: dates.after, renewalDate: dates.after, purchaseOrderNumber: 'TEST-PO',
+          ownerEmployeeId: ids.admin.employee, responsibleManagerUserId: ids.it_manager.id,
+          purchaseDraft: {
+            pricingModel: 'per_seat', licenseTypeId: String(licenseTypeId), purchasedQuantity: '12',
+            billingMonths: '18', currency: 'USD', unitPrice: '21.05', discountAmount: '5.00', taxPercentage: '5.25',
+            exchangeCurrency: 'INR', exchangeRate: '83.123456', effectiveFrom: dates.today,
+            verified: false, reason: 'Fixture purchase quote', sourceMode: 'manual',
+          },
+        };
+        const saved = await api('/subscriptions', 'POST', 'admin', input);
+        assert.equal(saved.status, 201, JSON.stringify(saved.body));
+        assert.deepEqual(saved.body.item.purchaseDraft, input.purchaseDraft);
+        const endpoint = '/subscriptions/' + saved.body.item.id;
+        const reopened = (await api(endpoint, 'GET', 'it_manager')).body.item;
+        assert.deepEqual(reopened.purchaseDraft, input.purchaseDraft);
+        assert.equal(reopened.planName, input.planName);
+        assert.equal(reopened.renewalDate, input.renewalDate);
+        assert.equal(reopened.purchaseOrderNumber, input.purchaseOrderNumber);
+        const list = (await api('/subscriptions?q=Resumable+purchase+fixture', 'GET', 'admin')).body.items;
+        assert.equal(list.length, 1);
+        assert.equal(list[0].purchaseDraft, undefined);
+
+        const rejected = await api(endpoint, 'PATCH', 'admin', { ...input, revision: reopened.revision,
+          purchaseDraft: { ...input.purchaseDraft, totalAmount: '123.00' } });
+        assert.equal(rejected.body.error.code, 'INVALID_SUBSCRIPTION_DRAFT');
+        const { purchaseDraft, ...olderEditorPayload } = input;
+        const edited = await api(endpoint, 'PATCH', 'admin', { ...olderEditorPayload, revision: reopened.revision,
+          description: 'Older editor keeps saved purchase fields' });
+        assert.equal(edited.status, 200, JSON.stringify(edited.body));
+        assert.deepEqual(edited.body.item.purchaseDraft, purchaseDraft);
+        const reset = await api(endpoint, 'PATCH', 'admin', { ...olderEditorPayload,
+          revision: edited.body.item.revision, purchaseDraft: {} });
+        assert.equal(reset.status, 200, JSON.stringify(reset.body));
+        const cleared = (await api(endpoint, 'GET', 'admin')).body.item;
+        assert.equal(cleared.purchaseDraft, undefined);
+        assert.equal(cleared.status, 'draft');
+        assert.equal(cleared.cost, null);
+        const term = await db('subscription_terms').where('subscription_id', cleared.id).first('id');
+        assert.equal(await db('subscription_financial_history').where('subscription_term_id', term.id).first('id'), undefined);
+        assert.equal(await db('subscription_license_pools').where('subscription_id', cleared.id).first('id'), undefined);
+      });
     });
   } finally {
     if (db) await db.destroy();

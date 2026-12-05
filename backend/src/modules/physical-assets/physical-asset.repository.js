@@ -2,8 +2,8 @@
 
 const { getDatabase } = require('../../config/database.js');
 const { writeAuditEvent } = require('../audit/audit.service.js');
-const { eligibleCostCenter, eligibleDepartment } = require('../organization/organization-eligibility.js');
-const { utcToday } = require('./physical-asset.validation.js');
+const { eligibleBuh, eligibleCostCenter, eligibleDepartment, eligibleDivision } = require('../organization/organization-eligibility.js');
+const { invalid, utcToday, validateModelSpecification } = require('./physical-asset.validation.js');
 
 const AUDIT_MODULE = 'physical_assets';
 // Fictional fixture assets carry this prefix in their notes (and a DEMO- serial). The UI labels them and keeps their values
@@ -74,10 +74,11 @@ const masterTables = {
 };
 
 async function readMasters(db) {
-  const [categories, manufacturers, models, locations, accessories] = await Promise.all([
+  const [categories, manufacturers, models, locations, accessories, attributes, specificationRows] = await Promise.all([
     db('asset_categories as c').leftJoin('asset_categories as p', 'p.id', 'c.parent_category_id')
       .select('c.*', 'p.category_name as parent_name',
-        db.raw('(SELECT COUNT(*) FROM physical_assets a WHERE a.category_id = c.id) AS asset_count'))
+        db.raw('(SELECT COUNT(*) FROM physical_assets a WHERE a.category_id = c.id) AS asset_count'),
+        db.raw("EXISTS (SELECT 1 FROM physical_assets a WHERE a.asset_code LIKE CONCAT(c.asset_code_prefix, '-%')) AS prefix_used"))
       .orderBy('c.category_name').orderBy('c.id'),
     db('manufacturers as m').select('m.*',
       db.raw('(SELECT COUNT(*) FROM asset_models x WHERE x.manufacturer_id = m.id) AS model_count'))
@@ -89,13 +90,23 @@ async function readMasters(db) {
     db('asset_locations as l').leftJoin('asset_locations as p', 'p.id', 'l.parent_location_id')
       .select('l.*', 'p.location_name as parent_name').orderBy('l.location_name').orderBy('l.id'),
     db('asset_accessories').select('*').orderBy('accessory_name').orderBy('id'),
+    db('asset_specification_attributes').whereIn('applies_to', ['model', 'both'])
+      .orderBy('category_id').orderBy('sort_order').orderBy('id'),
+    db('model_specifications').select('model_id', 'attribute_id', 'value_text').orderBy('attribute_id'),
   ]);
+  const specificationsByModel = Map.groupBy(specificationRows, row => row.model_id);
   return {
+    specificationAttributes: attributes.map(row => ({
+      id: row.id, categoryId: row.category_id, key: row.attribute_key, label: row.attribute_label,
+      dataType: row.data_type, unit: row.unit, appliesTo: row.applies_to, required: Boolean(row.is_required),
+      sortOrder: row.sort_order, status: row.status,
+    })),
     categories: categories.map(row => ({
       id: row.id, code: row.category_code, name: row.category_name, parentId: row.parent_category_id, parentName: row.parent_name ?? null,
       description: row.description, capitalizationApplicable: Boolean(row.capitalization_applicable),
       depreciationApplicable: Boolean(row.depreciation_applicable), defaultUsefulLifeMonths: row.default_useful_life_months,
-      trackingRequired: Boolean(row.asset_tracking_required), assetCodePrefix: row.asset_code_prefix, status: row.status,
+      trackingRequired: Boolean(row.asset_tracking_required), assetCodePrefix: row.asset_code_prefix,
+      assetCodePrefixLocked: Number(row.prefix_used) === 1, status: row.status,
       assetCount: Number(row.asset_count),
     })),
     manufacturers: manufacturers.map(row => ({
@@ -107,6 +118,9 @@ async function readMasters(db) {
       manufacturerName: row.manufacturer_name, categoryId: row.category_id, categoryName: row.category_name,
       description: row.product_description, defaultWarrantyMonths: row.default_warranty_months, status: row.lifecycle_status,
       assetCount: Number(row.asset_count),
+      specifications: (specificationsByModel.get(row.id) ?? []).map(specification => ({
+        attributeId: specification.attribute_id, value: specification.value_text,
+      })),
     })),
     locations: locations.map(row => ({
       id: row.id, code: row.location_code, name: row.location_name, locationType: row.location_type,
@@ -157,6 +171,62 @@ async function checkMasterReferences(trx, group, values, id) {
   return {};
 }
 
+function checkActiveModelReferences(references, values, previous) {
+  if ((previous?.manufacturer_id !== values.manufacturer_id && references.manufacturer.status !== 'active')
+    || (previous?.category_id !== values.category_id && references.category.status !== 'active')) {
+    fail('ASSET_MASTER_REFERENCE_INACTIVE');
+  }
+}
+
+async function saveModelSpecifications(trx, modelId, categoryId, edits, { creating = false, changingCategory = false } = {}) {
+  if (!creating && !changingCategory && !edits?.length) return null;
+  const saved = creating ? [] : await trx('model_specifications').where('model_id', modelId)
+    .orderBy('attribute_id').forUpdate().select('attribute_id', 'value_text');
+  if (changingCategory && saved.length) fail('ASSET_MODEL_SPECIFICATIONS_IN_USE');
+
+  const attributes = await trx('asset_specification_attributes').where({ category_id: categoryId, status: 'active' })
+    .whereIn('applies_to', ['model', 'both']).forShare();
+  const attributesById = new Map(attributes.map(attribute => [attribute.id, attribute]));
+  const before = new Map(saved.map(row => [row.attribute_id, row.value_text]));
+  const after = new Map(before);
+  const upserts = [];
+  const removals = [];
+  for (const { attributeId, value } of edits ?? []) {
+    const attribute = attributesById.get(attributeId);
+    if (!attribute) fail('ASSET_MODEL_SPECIFICATION_RELATION');
+    if (value === (before.get(attributeId) ?? null)) continue;
+    const checked = validateModelSpecification(attribute, value);
+    if (checked === null) {
+      after.delete(attributeId);
+      removals.push(attributeId);
+    } else {
+      after.set(attributeId, checked);
+      upserts.push({ model_id: modelId, attribute_id: attributeId, value_text: checked });
+    }
+  }
+
+  const missing = attributes.find(attribute => attribute.is_required && !after.get(attribute.id)?.trim());
+  if (missing) throw invalid('Enter a value for ' + missing.attribute_label + '.');
+  if (upserts.length) {
+    await trx('model_specifications').insert(upserts).onConflict(['model_id', 'attribute_id']).merge(['value_text']);
+  }
+  if (removals.length) {
+    await trx('model_specifications').where('model_id', modelId).whereIn('attribute_id', removals).del();
+  }
+  return upserts.length || removals.length ? { before: Object.fromEntries(before), after: Object.fromEntries(after) } : null;
+}
+
+function prefixUsedByAsset(trx, prefix) {
+  return trx('physical_assets').where('asset_code', 'like', prefix + '-%').first('id');
+}
+
+async function checkCategoryPrefix(trx, prefix, previous) {
+  if (prefix == null || prefix === previous?.asset_code_prefix) return;
+  if (previous && await prefixUsedByAsset(trx, previous.asset_code_prefix)) fail('ASSET_CATEGORY_PREFIX_IN_USE');
+  if (await trx('asset_categories').where('asset_code_prefix', prefix).first('id')) fail('ASSET_CATEGORY_PREFIX_DUPLICATE');
+  if (await prefixUsedByAsset(trx, prefix)) fail('ASSET_CATEGORY_PREFIX_IN_USE');
+}
+
 async function duplicateMaster(trx, group, values, id) {
   const { table, code, name } = masterTables[group];
   const query = trx(table).whereNot('id', id ?? 0).forUpdate();
@@ -186,13 +256,13 @@ async function readEmployees(db, where = query => query) {
     })
     .leftJoin('employees as bref', 'bref.employee_code', 'b.buh_code')
     .where('e.is_active', true).whereNull('e.exit_date').whereNull('e.archived_at'))
-    .select('e.id', 'e.employee_code', 'e.full_name', 'd.id as department_id', 'd.department_name',
+    .select('e.id', 'e.employee_code', 'e.full_name', 'e.work_email', 'd.id as department_id', 'd.department_name',
       'v.id as division_id', 'v.division_name', 'b.id as buh_id', buhLabel(db).wrap('', ' AS buh_label'))
     .orderBy('e.full_name').orderBy('e.id');
   return rows.map(row => {
     const placed = row.department_id != null && row.division_id != null && row.buh_id != null;
     return {
-      id: row.id, employeeCode: row.employee_code, fullName: row.full_name,
+      id: row.id, employeeCode: row.employee_code, fullName: row.full_name, email: row.work_email ?? null,
       departmentId: placed ? row.department_id : null, departmentName: placed ? row.department_name : null,
       divisionId: placed ? row.division_id : null, divisionName: placed ? row.division_name : null,
       buhId: placed ? row.buh_id : null, buhName: placed ? row.buh_label : null,
@@ -201,7 +271,7 @@ async function readEmployees(db, where = query => query) {
 }
 
 async function readLookups(db) {
-  const [masters, employees, organization, costCenters, vendors] = await Promise.all([
+  const [masters, employees, organization, costCenters, vendors, buhs, divisions] = await Promise.all([
     readMasters(db),
     readEmployees(db),
     eligibleDepartment(db('departments as d'), 'd')
@@ -212,6 +282,10 @@ async function readLookups(db) {
     eligibleCostCenter(db('cost_centers as c'), 'c')
       .select('c.id', 'c.department_id', 'c.cost_center_code', 'c.cost_center_name').orderBy('c.cost_center_code'),
     db('vendors').whereRaw('LOWER(status) = ?', ['active']).select('id', 'vendor_name', 'vendor_code').orderBy('vendor_name').orderBy('id'),
+    // Every active, non-archived BUH and Division, including any that has no eligible Department yet.
+    eligibleBuh(db('buh_master as b'), 'b').leftJoin('employees as bref', 'bref.employee_code', 'b.buh_code')
+      .select('b.id', buhLabel(db).wrap('', ' AS buh_label')).orderBy('buh_label').orderBy('b.id'),
+    eligibleDivision(db('divisions as v'), 'v').select('v.id', 'v.division_name', 'v.buh_id').orderBy('v.division_name').orderBy('v.id'),
   ]);
   return {
     masters, employees,
@@ -219,6 +293,10 @@ async function readLookups(db) {
       departmentId: row.department_id, departmentName: row.department_name, divisionId: row.division_id,
       divisionName: row.division_name, buhId: row.buh_id, buhName: row.buh_label,
     })),
+    organizationUnits: {
+      buhs: buhs.map(row => ({ id: row.id, name: row.buh_label })),
+      divisions: divisions.map(row => ({ id: row.id, name: row.division_name, buhId: row.buh_id })),
+    },
     costCenters: costCenters.map(row => ({ id: row.id, departmentId: row.department_id, code: row.cost_center_code, name: row.cost_center_name })),
     vendors: vendors.map(row => ({ id: row.id, name: row.vendor_name, code: row.vendor_code })),
   };
@@ -247,7 +325,10 @@ function assetQuery(db) {
       'open_assignment.employee_code_snapshot as assignment_employee_code', 'open_assignment.employee_name_snapshot as assignment_employee_name',
       'open_assignment.assigned_at as assignment_assigned_at', 'open_assignment.expected_return_date as assignment_expected_return',
       'open_assignment.assignment_type as assignment_type', 'open_assignment.data_class as assignment_data_class', 'open_assignment.department_name as assignment_department_name',
-      'open_assignment.division_name as assignment_division_name', 'open_assignment.buh_label as assignment_buh_label');
+      'open_assignment.division_name as assignment_division_name', 'open_assignment.buh_label as assignment_buh_label',
+      // Warranty dates live only in asset_warranties; the latest active cover is the asset's warranty expiry.
+      db('asset_warranties as w').max('w.end_date').where('w.asset_id', db.ref('a.id')).andWhere('w.status', 'active')
+        .as('warranty_end'));
 }
 
 function assetView(row) {
@@ -260,6 +341,7 @@ function assetView(row) {
     description: row.description, macAddress: row.mac_address, ipAddress: row.ip_address, configuration: row.configuration,
     vendorId: row.vendor_id, vendorName: row.vendor_name ?? null, purchaseOrderNumber: row.purchase_order_number,
     invoiceNumber: row.invoice_number, purchaseDate: isoDate(row.purchase_date), currency: row.currency,
+    warrantyEndDate: isoDate(row.warranty_end),
     purchaseCost: moneyText(row.purchase_cost), capitalizedCost: moneyText(row.capitalized_cost),
     buhId: row.buh_id, buhName: row.buh_label ?? null, divisionId: row.division_id, divisionName: row.division_name ?? null,
     departmentId: row.department_id, departmentName: row.department_name ?? null,
@@ -428,14 +510,152 @@ const assetSnapshot = row => Object.fromEntries(auditedAssetKeys.map(key => {
   return [key, value ?? null];
 }));
 
+// One assignment inside the caller's transaction: Assign Asset and Register Asset with an employee share these rules,
+// locks, status history and audit.
+async function assignWithin(trx, id, input, context) {
+  await statusContext(trx, null, context.actorUserId);
+  const asset = await trx('physical_assets').where('id', id).forUpdate()
+    .first('id', 'asset_code', 'status', 'location_id', 'data_class');
+  if (!asset) fail('PHYSICAL_ASSET_NOT_FOUND');
+  if (await trx('asset_assignments').where('open_asset_id', id).forUpdate().first('id')) fail('ASSET_ALREADY_ASSIGNED');
+  if (asset.status !== 'available') fail('ASSET_NOT_AVAILABLE', { status: asset.status });
+  const [employee] = await readEmployees(trx, query => query.where('e.id', input.employeeId).forShare());
+  if (!employee) fail('ASSET_EMPLOYEE_INELIGIBLE');
+  if (employee.departmentId == null) fail('ASSET_EMPLOYEE_ORGANIZATION_MISSING');
+  if (input.accessoryIds.length) {
+    const active = await trx('asset_accessories').whereIn('id', input.accessoryIds).where('status', 'active').forShare().pluck('id');
+    if (active.length !== input.accessoryIds.length) fail('ASSET_ACCESSORY_INELIGIBLE');
+  }
+  const now = trx.raw('UTC_TIMESTAMP(3)');
+  const assignedAt = input.assignedDate >= utcToday() ? now : input.assignedDate + ' 00:00:00.000';
+  let assignmentId;
+  try {
+    [assignmentId] = await trx('asset_assignments').insert({
+      asset_id: id, employee_id: employee.id, assignment_type: input.assignmentType, assigned_at: assignedAt,
+      expected_return_date: input.expectedReturnDate, status: 'active', condition_at_handover: input.condition,
+      handover_remarks: input.remarks, acknowledged_at: input.acknowledged ? now : null,
+      acknowledgement_method: input.acknowledged ? 'digital' : null, location_id: asset.location_id,
+      assigned_by_user_id: context.actorUserId,
+    });
+  } catch (error) {
+    if (error.code === 'ER_DUP_ENTRY') fail('ASSET_ALREADY_ASSIGNED');
+    throw error;
+  }
+  if (input.accessoryIds.length) {
+    await trx('asset_assignment_items').insert(input.accessoryIds.map(accessoryId => ({
+      assignment_id: assignmentId, item_type: 'accessory', accessory_id: accessoryId, quantity: 1,
+      condition_at_handover: input.condition,
+    })));
+  }
+  const testAssignment = isSampleAsset(asset);
+  await statusContext(trx, (testAssignment ? 'TEST assignment (sample hardware, not genuine custody) to ' : 'Assigned to ')
+    + (employee.employeeCode ?? 'employee ' + employee.id), context.actorUserId);
+  await trx('physical_assets').where('id', id).update({
+    // Ownership fields are deliberately untouched: the employee's organization is snapshotted on the assignment row.
+    status: 'assigned', asset_condition: input.condition, updated_by: context.actorUserId,
+  });
+  await statusContext(trx, null, null);
+  await audit(trx, context, { action: 'asset_assigned', recordId: id, newValues: {
+    assignment_id: Number(assignmentId), asset_code: asset.asset_code, employee_id: employee.id, employee_code: employee.employeeCode,
+    department_id: employee.departmentId, division_id: employee.divisionId, buh_id: employee.buhId,
+    assignment_type: input.assignmentType, accessory_ids: input.accessoryIds, data_class: asset.data_class,
+  } });
+  return { asset: await readAsset(trx, id), assignmentId: Number(assignmentId) };
+}
+
+
+// Procurement drafts and their purchase lines (asset_procurements, asset_purchase_lines).
+async function readProcurements(db, id) {
+  const scoped = query => id == null ? query : query.where('p.id', id);
+  const [procurements, lines] = await Promise.all([
+    scoped(db('asset_procurements as p').join('vendors as v', 'v.id', 'p.vendor_id')
+      .leftJoin('users as u', 'u.id', 'p.created_by').leftJoin('employees as creator', 'creator.id', 'u.employee_id'))
+      .select('p.*', 'v.vendor_name', 'creator.full_name as created_by_name')
+      .orderBy('p.purchase_date', 'desc').orderBy('p.id', 'desc'),
+    scoped(db('asset_purchase_lines as l').join('asset_procurements as p', 'p.id', 'l.procurement_id')
+      .join('asset_categories as c', 'c.id', 'l.category_id')
+      .leftJoin('asset_models as m', 'm.id', 'l.model_id').leftJoin('manufacturers as mf', 'mf.id', 'm.manufacturer_id'))
+      .select('l.*', 'c.category_name', 'm.model_name', 'm.model_number', 'mf.manufacturer_name')
+      .orderBy('l.procurement_id').orderBy('l.line_number'),
+  ]);
+  const linesByProcurement = Map.groupBy(lines, line => String(line.procurement_id));
+  return procurements.map(row => ({
+    id: Number(row.id), reference: row.procurement_reference, vendorId: row.vendor_id, vendorName: row.vendor_name,
+    purchaseOrderNumber: row.purchase_order_number, invoiceNumber: row.invoice_number, purchaseDate: isoDate(row.purchase_date),
+    currency: row.currency, subtotalAmount: moneyText(row.subtotal_amount), taxAmount: moneyText(row.tax_amount),
+    totalAmount: moneyText(row.total_amount), status: row.status, createdByName: row.created_by_name ?? null,
+    createdAt: isoInstant(row.created_at),
+    lines: (linesByProcurement.get(String(row.id)) ?? []).map(line => ({
+      id: Number(line.id), lineNumber: line.line_number, categoryId: line.category_id, categoryName: line.category_name,
+      modelId: line.model_id, modelName: line.model_name ?? null, modelNumber: line.model_number ?? null,
+      manufacturerName: line.manufacturer_name ?? null, description: line.description, quantity: line.quantity,
+      unitCost: moneyText(line.unit_cost), lineTotal: moneyText(line.line_total),
+    })),
+  }));
+}
+
+const procurementReference = id => 'PROC-' + String(id).padStart(6, '0');
+
 function createPhysicalAssetRepository(database = getDatabase) {
   const read = work => database().transaction(work, { readOnly: true });
   const write = work => database().transaction(work);
 
+  async function writeMaster(group, work) {
+    if (group !== 'categories') return write(work);
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        return await database().transaction(async trx => {
+          // The ordered range lock serializes prefix and ancestry checks, including inserts.
+          // Asset registration holds a shared lock on its category before reading the prefix.
+          await trx('asset_categories').select('id').orderBy('id').forUpdate();
+          return work(trx);
+        }, { isolationLevel: 'repeatable read' });
+      } catch (error) {
+        if (error.code === 'ER_LOCK_DEADLOCK' && attempt === 0) continue;
+        if (['ER_LOCK_DEADLOCK', 'ER_LOCK_WAIT_TIMEOUT'].includes(error.code)) fail('ASSET_CATEGORY_WRITE_CONFLICT');
+        throw error;
+      }
+    }
+  }
+
   return {
     lookups: () => read(readLookups),
     masters: () => read(readMasters),
-    records: () => read(trx => readRecords(trx)),
+    records: () => read(async trx => ({ ...await readRecords(trx), procurements: await readProcurements(trx) })),
+    procurements: () => read(trx => readProcurements(trx)),
+
+    // A draft is saved with its lines in one transaction. Invoice number, tax and notes stay empty until the
+    // later verified procurement workflow; the total is the sum of quantity × unit cost.
+    createProcurement({ procurement, lines }, context) {
+      return write(async trx => {
+        // The vendor row lock serializes drafts for one vendor, so a repeated Save cannot store the same PO twice.
+        const vendor = await trx('vendors').where('id', procurement.vendor_id).forUpdate().first('id', 'status');
+        if (!vendor) fail('ASSET_VENDOR_NOT_FOUND');
+        if (String(vendor.status).toLowerCase() !== 'active') fail('ASSET_VENDOR_INACTIVE');
+        const duplicate = await trx('asset_procurements').where('vendor_id', procurement.vendor_id)
+          .whereRaw('TRIM(purchase_order_number) = ?', [procurement.purchase_order_number]).whereNot('status', 'cancelled').first('id');
+        if (duplicate) fail('ASSET_PROCUREMENT_PO_DUPLICATE');
+        const modelIds = [...new Set(lines.map(line => line.model_id))];
+        const models = await trx('asset_models').whereIn('id', modelIds).forShare().select('id', 'category_id', 'lifecycle_status');
+        const byId = new Map(models.map(model => [model.id, model]));
+        for (const modelId of modelIds) {
+          const model = byId.get(modelId);
+          if (!model) fail('ASSET_MODEL_NOT_FOUND');
+          if (model.lifecycle_status !== 'active') fail('ASSET_MODEL_INACTIVE');
+        }
+        const [id] = await trx('asset_procurements').insert({ ...procurement, status: 'draft', created_by: context.actorUserId });
+        await trx('asset_procurements').where('id', id).update({ procurement_reference: procurementReference(id) });
+        await trx('asset_purchase_lines').insert(lines.map(line => ({ ...line, procurement_id: id, category_id: byId.get(line.model_id).category_id })));
+        const [saved] = await readProcurements(trx, id);
+        await audit(trx, context, { action: 'procurement_draft_created', recordId: id, newValues: {
+          procurement_reference: saved.reference, vendor_id: saved.vendorId, purchase_order_number: saved.purchaseOrderNumber,
+          purchase_date: saved.purchaseDate, currency: saved.currency, total_amount: saved.totalAmount,
+          lines: saved.lines.map(line => ({ model_id: line.modelId, category_id: line.categoryId, quantity: line.quantity,
+            unit_cost: line.unitCost, line_total: line.lineTotal })),
+        } });
+        return saved;
+      });
+    },
     listAssets: () => read(async trx => (await assetQuery(trx).orderBy('a.asset_code')).map(assetView)),
     async getAsset(id) {
       return read(async trx => {
@@ -444,48 +664,54 @@ function createPhysicalAssetRepository(database = getDatabase) {
       });
     },
 
-    createMaster(group, values, context) {
-      return write(async trx => {
-        await checkMasterReferences(trx, group, values, null);
-        if (group === 'models') {
-          const [manufacturer, category] = await Promise.all([
-            trx('manufacturers').where('id', values.manufacturer_id).first('status'),
-            trx('asset_categories').where('id', values.category_id).first('status'),
-          ]);
-          if (manufacturer.status !== 'active' || category.status !== 'active') fail('ASSET_MASTER_REFERENCE_INACTIVE');
-        }
+    createMaster(group, { specifications, ...values }, context) {
+      return writeMaster(group, async trx => {
+        const references = await checkMasterReferences(trx, group, values, null);
+        if (group === 'models') checkActiveModelReferences(references, values);
         await duplicateMaster(trx, group, values, null);
+        if (group === 'categories') await checkCategoryPrefix(trx, values.asset_code_prefix);
         const { table, action } = masterTables[group];
         const createdBy = ['categories', 'models'].includes(group) ? { created_by: context.actorUserId } : {};
         const [id] = await trx(table).insert({ ...values, ...createdBy });
-        await audit(trx, context, { action: action + '_created', recordId: id, newValues: values });
+        const saved = group === 'models'
+          ? await saveModelSpecifications(trx, id, values.category_id, specifications, { creating: true }) : null;
+        await audit(trx, context, { action: action + '_created', recordId: id,
+          newValues: saved ? { ...values, specifications: saved.after } : values });
         return readMasterItem(trx, group, id);
       });
     },
 
-    updateMaster(group, id, values, context) {
-      return write(async trx => {
+    updateMaster(group, id, { specifications, ...values }, context) {
+      return writeMaster(group, async trx => {
         const { table, action } = masterTables[group];
         const previous = await trx(table).where('id', id).forUpdate().first();
         if (!previous) fail('ASSET_MASTER_NOT_FOUND');
-        await checkMasterReferences(trx, group, values, id);
-        if (group === 'models' && (previous.manufacturer_id !== values.manufacturer_id || previous.category_id !== values.category_id)
-          && await trx('physical_assets').where('model_id', id).first('id')) fail('ASSET_MODEL_IN_USE');
+        const references = await checkMasterReferences(trx, group, values, id);
+        const changingCategory = group === 'models' && previous.category_id !== values.category_id;
+        if (group === 'models') {
+          if ((previous.manufacturer_id !== values.manufacturer_id || changingCategory)
+            && await trx('physical_assets').where('model_id', id).first('id')) fail('ASSET_MODEL_IN_USE');
+          checkActiveModelReferences(references, values, previous);
+        }
         await duplicateMaster(trx, group, values, id);
+        if (group === 'categories') await checkCategoryPrefix(trx, values.asset_code_prefix, previous);
+        const saved = group === 'models'
+          ? await saveModelSpecifications(trx, id, values.category_id, specifications, { changingCategory }) : null;
         const before = Object.fromEntries(Object.keys(values).map(key => [key, previous[key] instanceof Buffer ? null : previous[key]]));
         const normalizedBefore = Object.fromEntries(Object.entries(before).map(([key, value]) =>
           [key, typeof value === 'number' && typeof values[key] === 'boolean' ? Boolean(value) : value]));
         const diff = changes(normalizedBefore, values);
-        if (diff.changed.length) {
-          await trx(table).where('id', id).update(values);
+        if (diff.changed.length) await trx(table).where('id', id).update(values);
+        if (diff.changed.length || saved) {
           await audit(trx, context, { action: action + '_updated', recordId: id,
-            previousValues: diff.previousValues, newValues: diff.newValues });
+            previousValues: saved ? { ...diff.previousValues, specifications: saved.before } : diff.previousValues,
+            newValues: saved ? { ...diff.newValues, specifications: saved.after } : diff.newValues });
         }
         return readMasterItem(trx, group, id);
       });
     },
 
-    createAsset(values, context) {
+    createAsset(values, context, assignment = null) {
       return write(async trx => {
         await statusContext(trx, 'Registered', context.actorUserId);
         const { category } = await checkAssetReferences(trx, values, null);
@@ -496,6 +722,11 @@ function createPhysicalAssetRepository(database = getDatabase) {
         const saved = await trx('physical_assets').where('id', id).first();
         await audit(trx, context, { action: 'asset_registered', recordId: id, newValues: { asset_code: assetCode, ...assetSnapshot(saved) } });
         await statusContext(trx, null, null);
+        if (assignment) {
+          const { asset } = await assignWithin(trx, id, assignment, context);
+          await statusContext(trx, null, null);
+          return asset;
+        }
         return readAsset(trx, id);
       });
     },
@@ -531,56 +762,7 @@ function createPhysicalAssetRepository(database = getDatabase) {
     },
 
     assignAsset(id, input, context) {
-      return write(async trx => {
-        await statusContext(trx, null, context.actorUserId);
-        const asset = await trx('physical_assets').where('id', id).forUpdate()
-          .first('id', 'asset_code', 'status', 'location_id', 'data_class');
-        if (!asset) fail('PHYSICAL_ASSET_NOT_FOUND');
-        if (await trx('asset_assignments').where('open_asset_id', id).forUpdate().first('id')) fail('ASSET_ALREADY_ASSIGNED');
-        if (asset.status !== 'available') fail('ASSET_NOT_AVAILABLE', { status: asset.status });
-        const [employee] = await readEmployees(trx, query => query.where('e.id', input.employeeId).forShare());
-        if (!employee) fail('ASSET_EMPLOYEE_INELIGIBLE');
-        if (employee.departmentId == null) fail('ASSET_EMPLOYEE_ORGANIZATION_MISSING');
-        if (input.accessoryIds.length) {
-          const active = await trx('asset_accessories').whereIn('id', input.accessoryIds).where('status', 'active').forShare().pluck('id');
-          if (active.length !== input.accessoryIds.length) fail('ASSET_ACCESSORY_INELIGIBLE');
-        }
-        const now = trx.raw('UTC_TIMESTAMP(3)');
-        const assignedAt = input.assignedDate >= utcToday() ? now : input.assignedDate + ' 00:00:00.000';
-        let assignmentId;
-        try {
-          [assignmentId] = await trx('asset_assignments').insert({
-            asset_id: id, employee_id: employee.id, assignment_type: input.assignmentType, assigned_at: assignedAt,
-            expected_return_date: input.expectedReturnDate, status: 'active', condition_at_handover: input.condition,
-            handover_remarks: input.remarks, acknowledged_at: input.acknowledged ? now : null,
-            acknowledgement_method: input.acknowledged ? 'digital' : null, location_id: asset.location_id,
-            assigned_by_user_id: context.actorUserId,
-          });
-        } catch (error) {
-          if (error.code === 'ER_DUP_ENTRY') fail('ASSET_ALREADY_ASSIGNED');
-          throw error;
-        }
-        if (input.accessoryIds.length) {
-          await trx('asset_assignment_items').insert(input.accessoryIds.map(accessoryId => ({
-            assignment_id: assignmentId, item_type: 'accessory', accessory_id: accessoryId, quantity: 1,
-            condition_at_handover: input.condition,
-          })));
-        }
-        const testAssignment = isSampleAsset(asset);
-        await statusContext(trx, (testAssignment ? 'TEST assignment (sample hardware, not genuine custody) to ' : 'Assigned to ')
-          + (employee.employeeCode ?? 'employee ' + employee.id), context.actorUserId);
-        await trx('physical_assets').where('id', id).update({
-          // Ownership fields are deliberately untouched: the employee's organization is snapshotted on the assignment row.
-          status: 'assigned', asset_condition: input.condition, updated_by: context.actorUserId,
-        });
-        await statusContext(trx, null, null);
-        await audit(trx, context, { action: 'asset_assigned', recordId: id, newValues: {
-          assignment_id: Number(assignmentId), asset_code: asset.asset_code, employee_id: employee.id, employee_code: employee.employeeCode,
-          department_id: employee.departmentId, division_id: employee.divisionId, buh_id: employee.buhId,
-          assignment_type: input.assignmentType, accessory_ids: input.accessoryIds, data_class: asset.data_class,
-        } });
-        return { asset: await readAsset(trx, id), assignmentId: Number(assignmentId) };
-      });
+      return write(trx => assignWithin(trx, id, input, context));
     },
 
     returnAsset(id, input, context) {

@@ -20,7 +20,7 @@ it('ships no hardware: the app starts empty until the API answers', () => {
     expect(data.assets).toEqual([]);
     expect(data.employees).toEqual([]);
     expect(Object.values(data.records).every(rows => rows.length === 0)).toBe(true);
-    expect(data.permissions).toEqual({ masters: false, register: false, assign: false });
+    expect(data.permissions).toEqual({ masters: false, register: false, assign: false, dispose: false });
 });
 
 it('loads the register from the API and follows the server’s action permissions', async () => {

@@ -4,7 +4,8 @@ const { getDatabase } = require('../../config/database.js');
 const { filterDashboardSubscriptions } = require('../dashboard/it-dashboard-scope.js');
 const { subscriptionScope } = require('../finance/financial-read.service.js');
 const { operationalSubscriptions } = require('../subscriptions/subscription-demo.repository.js');
-const { allocate, revoke, reassign, readHistoryRelation } = require('./license-allocation-mutations.js');
+const { allocate, revoke, reassign, readHistoryRelation, currentLicenseDate } = require('./license-allocation-mutations.js');
+const { confirmedBulkRows, readBulkPreview, readBulkSources } = require('./license-bulk-allocation-source.js');
 const { readOperationalLicenseMetrics } = require('./license-operational-metrics.js');
 const { eligibleRecipientIds, writeNotifications } = require('../notifications/notification.repository.js');
 const { writeAuditEvent } = require('../audit/audit.service.js');
@@ -139,7 +140,8 @@ async function writeAllocationAudit(tx, kind, input, item, locked, audit = {}) {
   if (item.subscriptionId == null) return;
   if (kind === 'allocate') {
     await writeAuditEvent(tx, { actorUserId: input.actorUserId, module: 'licenses', action: 'license_allocated',
-      recordId: item.id, previousValues: null, newValues: allocationAuditValues(item), remarks: input.reason,
+      recordId: item.id, previousValues: null, newValues: allocationAuditValues(item,
+        audit.workbookSourceKey ? { workbookSourceKey: audit.workbookSourceKey } : {}), remarks: input.reason,
       ipAddress: audit.ipAddress });
     return;
   }
@@ -157,22 +159,22 @@ async function writeAllocationAudit(tx, kind, input, item, locked, audit = {}) {
     ipAddress: audit.ipAddress });
 }
 
-function writeAllocationChange(db, operation, input, kind, audit = {}) {
-  return db.transaction(async tx => {
-    let locked;
-    const id = await operation(tx, input, context => { locked = context; });
-    const item = await readAllocationDetail(tx, id);
-    if (!item) throw new Error('Saved allocation could not be read.');
-    if (kind === 'reassign') {
-      await writeAllocationNotification(tx, 'revoke', input, { ...item, id: input.id });
-      await writeAllocationNotification(tx, 'allocate', input, item);
-    } else {
-      await writeAllocationNotification(tx, kind, input, item);
-    }
-    await writeAllocationAudit(tx, kind, input, item, locked, audit);
-    return item;
-  }, { isolationLevel: 'read committed' });
+async function writeAllocationChange(tx, operation, input, kind, audit = {}) {
+  let locked;
+  const id = await operation(tx, input, context => { locked = context; });
+  const item = await readAllocationDetail(tx, id);
+  if (!item) throw new Error('Saved allocation could not be read.');
+  if (kind === 'reassign') {
+    await writeAllocationNotification(tx, 'revoke', input, { ...item, id: input.id });
+    await writeAllocationNotification(tx, 'allocate', input, item);
+  } else {
+    await writeAllocationNotification(tx, kind, input, item);
+  }
+  await writeAllocationAudit(tx, kind, input, item, locked, audit);
+  return item;
 }
+
+const writeOptions = { isolationLevel: 'read committed' };
 
 function createLicenseAllocationRepository(database = getDatabase) {
   return {
@@ -209,15 +211,39 @@ function createLicenseAllocationRepository(database = getDatabase) {
     },
 
     allocate(input, audit) {
-      return writeAllocationChange(database(), allocate, input, 'allocate', audit);
+      return database().transaction(tx => writeAllocationChange(tx, allocate, input, 'allocate', audit), writeOptions);
     },
 
     revoke(input, audit) {
-      return writeAllocationChange(database(), revoke, input, 'revoke', audit);
+      return database().transaction(tx => writeAllocationChange(tx, revoke, input, 'revoke', audit), writeOptions);
     },
 
     reassign(input, audit) {
-      return writeAllocationChange(database(), reassign, input, 'reassign', audit);
+      return database().transaction(tx => writeAllocationChange(tx, reassign, input, 'reassign', audit), writeOptions);
+    },
+
+    bulkSources() {
+      return database().transaction(readBulkSources, readSnapshot);
+    },
+
+    bulkPreview(input, options) {
+      return database().transaction(tx => readBulkPreview(tx, input, options), readSnapshot);
+    },
+
+    bulkConfirm(input, audit) {
+      return database().transaction(async tx => {
+        const preview = await readBulkPreview(tx, input, { lock: true, hideEmployeeCodes: audit.hideEmployeeCodes });
+        const chosen = confirmedBulkRows(preview, input);
+        const effectiveDate = await currentLicenseDate(tx);
+        const items = [];
+        for (const { employeeId, sourceKey } of chosen) {
+          items.push(await writeAllocationChange(tx, allocate, {
+            poolId: input.poolId, employeeId: Number(employeeId), actorUserId: input.actorUserId,
+            reason: input.reason, effectiveDate, expiryDate: null, notes: null,
+          }, 'allocate', { ...audit, workbookSourceKey: sourceKey }));
+        }
+        return items;
+      }, writeOptions);
     },
   };
 }

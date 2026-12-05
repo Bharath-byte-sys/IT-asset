@@ -39,7 +39,10 @@ test('cost allocation permissions and CSRF separate reading, configuration, and 
     overview: policyService.overview,
     async addRule(id, body, actor, audit) { calls.push(['add', id, actor, typeof audit.ipAddress === 'string']); return body; },
     async preview(id, query) { calls.push(['preview', id, query.month]); return { postingStatus: 'approval_required' }; },
-    async ledger(id, query) { calls.push(['ledger', id, query.month]); return { status: 'unposted', items: [] }; },
+    async ledger(id, query, options) {
+      calls.push(['ledger', id, query.month, options]);
+      return { status: 'unposted', items: [] };
+    },
     post: policyService.post,
     close: policyService.close,
   };
@@ -90,6 +93,7 @@ test('cost allocation permissions and CSRF separate reading, configuration, and 
   assert.equal((await request(rule, 0, { body })).status, 201);
   assert.equal((await request('/subscriptions/11/preview?month=2026-12&recognitionMethod=calendar_days', 2)).status, 200);
   assert.deepEqual(await (await request(monthly + '?month=2026-12', 2)).json(), { status: 'unposted', items: [] });
+  assert.equal((await request(monthly + '?month=2026-12', 4)).status, 403);
   for (const action of ['post', 'close']) {
     const pending = await request(monthly + '/' + action, 0, { body: { month: '2026-12' } });
     assert.equal(pending.status, 409);
@@ -97,7 +101,10 @@ test('cost allocation permissions and CSRF separate reading, configuration, and 
     const injected = await request(monthly + '/' + action, 0, { body: { month: '2026-12', approvalReference: 'client' } });
     assert.equal(injected.status, 400);
   }
-  assert.deepEqual(calls, [['rules', '11'], ['add', '11', '1', true], ['preview', '11', '2026-12'], ['ledger', '11', '2026-12']]);
+  assert.deepEqual(calls, [
+    ['rules', '11'], ['add', '11', '1', true], ['preview', '11', '2026-12'],
+    ['ledger', '11', '2026-12', { includeActions: true, canManage: false }],
+  ]);
 
   assert.equal((await request('/demo/catalog', 0)).status, 404);
   assert.equal((await request('/subscriptions/48/demo-preview', 0, { body: {} })).status, 404);

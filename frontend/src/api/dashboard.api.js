@@ -61,5 +61,45 @@ export async function getBusinessUserReport(filters, signal) {
     const { data } = await apiClient.get(query.size ? path + '?' + query : path, { signal });
     if (!data?.expenditure || !data?.activeSubscriptions)
         throw new Error('The API returned an invalid report.');
+    // Demonstration figures come only from the dedicated fixture environment and must stay separate and labelled.
+    if (data.demoExpenditure != null && (data.demoExpenditure.source !== 'demo' || !data.demoExpenditure.label
+        || !validExpenditure(data.demoExpenditure)))
+        throw new Error('The API returned invalid demonstration data.');
+    return data;
+}
+
+const isCount = value => Number.isSafeInteger(value) && value >= 0;
+const validMoneyRows = rows => Array.isArray(rows) && rows.every(row => isCurrency(row?.currency) && isMoney(row.amount));
+const assetCountKeys = ['totalAssets', 'assignedAssets', 'availableAssets', 'underRepairAssets'];
+
+function validAssetReport(data) {
+    const kpis = data?.official?.kpis;
+    const charts = data?.official?.charts;
+    const reports = data?.official?.reports;
+    return ['ready', 'empty'].includes(data?.status) && typeof data.asOf === 'string' && isCount(data.warrantyWarningDays)
+        && kpis && assetCountKeys.every(key => isCount(kpis[key]))
+        && isCount(kpis.warrantyExpiringSoon) && isCount(kpis.warrantyNotRecorded)
+        && validMoneyRows(kpis.procurementCost)
+        && ['available', 'not_available'].includes(kpis.netBookValue?.status) && validMoneyRows(kpis.netBookValue.amounts)
+        && charts && ['categories', 'departments', 'divisions', 'acquisitionTrend', 'warrantyExpiryTrend']
+            .every(key => Array.isArray(charts[key]) && charts[key].every(row => isCount(row?.count)))
+        && validMoneyRows(charts.monthlyProcurement) && validMoneyRows(charts.maintenanceExpenditure)
+        && reports && ['employeeAllocation', 'departmentInventory', 'divisionInventory', 'buhInventory', 'procurement', 'assets']
+            .every(key => Array.isArray(reports[key]))
+        // Sample/test hardware must arrive separately and must never be mixed into official rows.
+        && reports.assets.every(asset => asset?.isSample === false)
+        && data.sample && assetCountKeys.every(key => isCount(data.sample.counts?.[key]))
+        && Array.isArray(data.sample.assets) && data.sample.assets.every(asset => asset?.isSample === true);
+}
+
+export async function getBusinessUserPhysicalAssets(filters, signal) {
+    const query = new URLSearchParams();
+    for (const [key, value] of Object.entries(filters)) {
+        if (value) query.set(key, value);
+    }
+    const path = businessUserPath + '/physical-assets';
+    const { data } = await apiClient.get(query.size ? path + '?' + query : path, { signal });
+    if (!validAssetReport(data))
+        throw new Error('The API returned an invalid physical asset report.');
     return data;
 }

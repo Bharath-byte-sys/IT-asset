@@ -42,7 +42,8 @@ function createCostAllocationRoutes(auth, loadPermissions, service = createCostA
     response.json(await service.preview(request.params.id, request.query));
   });
   router.route('/subscriptions/:id/ledger').options(readOrigin).get(readOrigin, ...read, async (request, response) => {
-    response.json(await service.ledger(request.params.id, request.query));
+    response.json(await service.ledger(request.params.id, request.query,
+      { includeActions: true, canManage: await configurationAllowed(user(response)) }));
   });
   router.route('/subscriptions/:id/ledger/post').options(writeOrigin).post(writeOrigin, ...write, async (request, response) => {
     response.status(201).json(await service.post(request.params.id, request.body, user(response).id, { ipAddress: request.ip }));

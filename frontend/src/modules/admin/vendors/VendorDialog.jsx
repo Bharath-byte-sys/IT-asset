@@ -10,13 +10,29 @@ function DetailFields({ entries }) {
     </dl>;
 }
 
-function SubscriptionCost({ cost }) {
-    if (!cost) return 'Not provided';
-    return <>
-        {amountText(cost.currency, cost.totalAmount)}
-        {cost.monthlyEquivalent != null && Number(cost.monthlyEquivalent) !== Number(cost.totalAmount)
-            && ' (' + amountText(cost.currency, cost.monthlyEquivalent) + ' monthly equivalent)'}
-    </>;
+function subscriptionEstimateText(sourceEstimate) {
+    if (sourceEstimate) {
+        const equivalent = sourceEstimate.equivalentCurrency && sourceEstimate.equivalentAmount != null
+            ? ' (' + amountText(sourceEstimate.equivalentCurrency, sourceEstimate.equivalentAmount) + ' equivalent)' : '';
+        return amountText(sourceEstimate.currency, sourceEstimate.amount) + equivalent + ' · Estimated (Draft price, not yet verified)';
+    }
+    return null;
+}
+
+function subscriptionCostFields({ cost, sourceEstimate, billingCycle, status, isSample }) {
+    const estimate = subscriptionEstimateText(sourceEstimate);
+    if (estimate) return [['Source Monthly Estimate', estimate]];
+    const oneTime = billingCycle === 'one_time';
+    const monthly = cost?.monthlyEquivalent != null ? amountText(cost.currency, cost.monthlyEquivalent) : null;
+    const total = cost?.totalAmount != null ? amountText(cost.currency, cost.totalAmount) : null;
+    if (isSample && total) return [['Recorded contract total', total + ' · Sample data, excluded from official reporting']];
+    return [
+        ...(total && (oneTime || Number(cost.totalAmount) !== Number(cost.monthlyEquivalent))
+            ? [[oneTime ? 'One-time charge' : 'Recorded contract total', total]] : []),
+        ['Subscription Monthly Cost', monthly ?? (oneTime ? 'One-time billing has no monthly amount.'
+            : status === 'draft' ? 'Verify the saved purchase in Subscriptions.'
+                : status === 'pending_approval' ? 'Awaiting purchase approval.' : 'Review the recorded price and dates in Subscriptions.')],
+    ];
 }
 
 function VendorDetails({ vendor }) {
@@ -24,7 +40,7 @@ function VendorDetails({ vendor }) {
         <DetailFields entries={[
             ['Vendor ID', vendor.id], ['Vendor Name', vendor.vendorName], ['Vendor Code', vendor.vendorCode],
             ['Vendor Category', vendor.vendorCategory], ['Website', vendor.website], ['Status', statusLabel(vendor.status)],
-            ['Number of Subscriptions', vendor.subscriptionCount], ['Total Monthly Cost', <MonthlyCost key="cost" vendor={vendor} showNote/>],
+            ['Number of Subscriptions', vendor.subscriptionCount], ['Monthly Cost', <MonthlyCost key="cost" vendor={vendor} showNote/>],
             ['Address', vendor.address], ['GST Number', vendor.gstNumber], ['Notes', vendor.notes],
         ]}/>
         <section>
@@ -53,11 +69,12 @@ function VendorDetails({ vendor }) {
                 {vendor.subscriptions.map(subscription => <li key={subscription.id}>
                     <strong>{subscription.subscriptionName}</strong>
                     <DetailFields entries={[
-                        ['Product', subscription.productName], ['Billing Cycle', statusLabel(subscription.billingCycle)],
-                        ['Status', statusLabel(subscription.status)], ['Verified Cost', <SubscriptionCost cost={subscription.cost}/>],
+                        ['Subscription ID', subscription.id], ['Product', subscription.productName],
+                        ['Billing Cycle', statusLabel(subscription.billingCycle)], ['Status', statusLabel(subscription.status)],
+                        ...subscriptionCostFields(subscription),
                     ]}/>
                 </li>)}
-            </ul> : <p>No subscriptions found.</p>}
+            </ul> : <p>No subscriptions are linked. Use Subscriptions or Domains to review the vendor's contracts.</p>}
         </section>
     </div>;
 }

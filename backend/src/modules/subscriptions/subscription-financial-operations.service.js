@@ -9,6 +9,8 @@ const { dateColumn, demoCondition } = require('../finance/financial-read.service
 const { readSubscriptionId } = require('./subscription-draft.validation.js');
 
 const invoiceStatuses = new Set(['active', 'suspended', 'expired', 'cancelled']);
+const adjustmentModels = ['per_seat', 'fixed'];
+const correctionPostingBlocker = 'Official correction approval and posting are unavailable. Finance must approve the correction policy and posting authority, and the correction approval workflow must be enabled.';
 
 function invalid(message) {
   return new AuthError(400, 'INVALID_SUBSCRIPTION_FINANCE', message);
@@ -103,6 +105,23 @@ function eligible(row) {
   return !Number(row.isDemo) && invoiceStatuses.has(row.status);
 }
 
+function recordingBlocker(row, allowed, permissionMessage) {
+  if (!allowed) return permissionMessage;
+  if (Number(row.isDemo)) return 'Demo subscriptions are ineligible for financial recording.';
+  if (row.status === 'draft') return 'Complete the opening purchase and any required approval before recording financial transactions.';
+  if (row.status === 'pending_approval') return 'The pending purchase needs an approval decision before financial transactions can be recorded.';
+  if (row.status === 'archived') return 'Archived subscriptions retain read access to their financial records.';
+  return eligible(row) ? null : 'The current subscription status prevents financial recording.';
+}
+
+async function adjustmentRecordingBlocker(db, id, row, allowed) {
+  const blocker = recordingBlocker(row, allowed, 'An authorized administrator can record a pending financial adjustment.');
+  if (blocker) return blocker;
+  const period = await db('subscription_financial_history as f').join('subscription_terms as t', 't.id', 'f.subscription_term_id')
+    .where('t.subscription_id', id).whereIn('f.pricing_model', adjustmentModels).first('f.id');
+  return period ? null : 'Record a verified purchase or revision before proposing a correction to its financial period.';
+}
+
 function assertCommercialWrite(row) {
   if (!eligible(row)) throw new AuthError(409, 'SUBSCRIPTION_FINANCE_NOT_WRITABLE',
     'This subscription is not eligible for recording invoice transactions.');
@@ -116,7 +135,7 @@ function invoiceFields(db) {
   return ['i.id', 'i.invoice_number as invoiceNumber', dateColumn(db, 'i.invoice_date', 'invoiceDate'),
     'i.currency', 'i.invoice_amount as amount', 'i.payment_method as paymentMethod',
     dateColumn(db, 'i.payment_due_date', 'paymentDueDate'), 'i.payment_status as paymentStatus',
-    'i.payment_reference as paymentReference', 'i.paid_at as paidAt'];
+    'i.payment_reference as paymentReference', 'i.paid_at as paidAt', 'i.created_at as createdAt', 'i.updated_at as updatedAt'];
 }
 
 async function invoice(db, subscriptionId, id) {
@@ -135,16 +154,25 @@ function paymentAudit(row) {
   return { ...details, hasPaymentReference: Boolean(paymentReference) };
 }
 
+// Display names for the linked records come from left joins so a missing employee link never hides an adjustment.
 function adjustmentRows(db, subscriptionId) {
-  return db('subscription_financial_adjustments').where('subscription_id', subscriptionId)
-    .select('id', 'original_period_id as originalPeriodId', 'document_id as documentId',
-      dateColumn(db, 'effective_date', 'effectiveDate'), 'reason', 'original_values as originalValues',
-      'corrected_values as correctedValues', 'status', 'created_by as createdBy', 'created_at as createdAt');
+  return db('subscription_financial_adjustments as a').where('a.subscription_id', subscriptionId)
+    .leftJoin('users as u', 'u.id', 'a.created_by')
+    .leftJoin('employees as e', 'e.id', 'u.employee_id')
+    .leftJoin('subscription_documents as d', 'd.id', 'a.document_id')
+    .leftJoin('subscription_financial_history as f', 'f.id', 'a.original_period_id')
+    .select('a.id', 'a.original_period_id as originalPeriodId', 'a.document_id as documentId',
+      dateColumn(db, 'a.effective_date', 'effectiveDate'), 'a.reason', 'a.original_values as originalValues',
+      'a.corrected_values as correctedValues', 'a.status', 'a.created_by as createdBy', 'a.created_at as createdAt',
+      'e.full_name as createdByName', 'd.original_filename as documentFilename',
+      dateColumn(db, 'f.effective_from', 'originalPeriodFrom'));
 }
 
 function adjustmentView(row) {
   const readJson = value => typeof value === 'string' ? JSON.parse(value) : value;
   return { ...row, id: String(row.id), documentId: String(row.documentId),
+    createdByName: row.createdByName ?? null, documentFilename: row.documentFilename ?? null,
+    originalPeriodFrom: row.originalPeriodFrom ?? null,
     originalValues: readJson(row.originalValues), correctedValues: readJson(row.correctedValues) };
 }
 
@@ -158,7 +186,7 @@ async function originalPeriod(db, subscriptionId, id) {
       'f.exchange_rate as exchangeRate', dateColumn(db, 'f.effective_from', 'effectiveFrom'),
       dateColumn(db, 'f.effective_to', 'effectiveTo'));
   if (!row) throw new AuthError(404, 'FINANCIAL_PERIOD_NOT_FOUND', 'The financial period could not be found.');
-  if (!['per_seat', 'fixed'].includes(row.pricingModel)) {
+  if (!adjustmentModels.includes(row.pricingModel)) {
     throw new AuthError(409, 'FINANCIAL_PERIOD_PRICING_UNKNOWN', 'A supported recorded price model is required for an adjustment.');
   }
   return row;
@@ -181,10 +209,11 @@ function createSubscriptionFinancialOperations(getDb = getDatabase) {
       const id = readSubscriptionId(rawId);
       return getDb().transaction(async db => {
         const row = await subscription(db, id);
-        const write = canWrite && eligible(row);
+        const blocker = recordingBlocker(row, canWrite, 'A staff member authorized to update this subscription can record invoices and payments.');
         return {
           items: await invoiceRows(db, id).select(...invoiceFields(db)).orderBy('i.invoice_date', 'desc').orderBy('i.id', 'desc'),
-          actions: { record: write, pay: write },
+          actions: { record: !blocker, pay: !blocker },
+          recordingBlocker: blocker,
         };
       }, { readOnly: true });
     },
@@ -237,9 +266,12 @@ function createSubscriptionFinancialOperations(getDb = getDatabase) {
       const id = readSubscriptionId(rawId);
       return getDb().transaction(async db => {
         const row = await subscription(db, id);
+        const blocker = await adjustmentRecordingBlocker(db, id, row, canRecord);
         return {
-          items: (await adjustmentRows(db, id).orderBy('effective_date', 'desc').orderBy('id', 'desc')).map(adjustmentView),
-          actions: { record: canRecord && eligible(row), post: false },
+          items: (await adjustmentRows(db, id).orderBy('a.effective_date', 'desc').orderBy('a.id', 'desc')).map(adjustmentView),
+          actions: { record: !blocker, post: false },
+          recordingBlocker: blocker,
+          postingBlocker: correctionPostingBlocker,
         };
       }, { readOnly: true });
     },
@@ -268,7 +300,7 @@ function createSubscriptionFinancialOperations(getDb = getDatabase) {
         const fingerprint = createHash('sha256').update(JSON.stringify([
           input.originalPeriodId, input.documentId, input.effectiveDate, input.reason, corrected,
         ])).digest('hex');
-        const repeated = await adjustmentRows(db, id).where('request_fingerprint', fingerprint).first();
+        const repeated = await adjustmentRows(db, id).where('a.request_fingerprint', fingerprint).first();
         if (repeated) return adjustmentView(repeated);
         const [adjustmentId] = await db('subscription_financial_adjustments').insert({
           subscription_id: id, original_period_id: input.originalPeriodId, document_id: input.documentId,
@@ -276,9 +308,11 @@ function createSubscriptionFinancialOperations(getDb = getDatabase) {
           corrected_values: JSON.stringify(corrected), request_fingerprint: fingerprint,
           created_by: actor.id,
         });
-        const item = adjustmentView(await adjustmentRows(db, id).where('id', adjustmentId).first());
+        const item = adjustmentView(await adjustmentRows(db, id).where('a.id', adjustmentId).first());
+        // The audit record keeps its original shape; display names are not audited facts.
+        const { createdByName: _name, documentFilename: _file, originalPeriodFrom: _from, ...audited } = item;
         await writeAuditEvent(db, { actorUserId: actor.id, module: 'subscriptions', action: 'financial_adjustment_created',
-          recordId: adjustmentId, previousValues: original, newValues: { subscriptionId: id, ...item },
+          recordId: adjustmentId, previousValues: original, newValues: { subscriptionId: id, ...audited },
           remarks: input.reason, ipAddress });
         return item;
       });

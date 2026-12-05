@@ -1,5 +1,7 @@
 'use strict';
 
+const { codesAreProtected } = require('../organization/buh-display-label.js');
+
 const { Router } = require('express');
 const { authenticate } = require('../../middleware/authenticate.js');
 const { authorize } = require('../../middleware/authorize.js');
@@ -49,21 +51,34 @@ function createSubscriptionRoutes(auth, loadPermissions, service = createSubscri
   const options = response => ({ hideEmployeeBuhCodes: response.locals.auth.employeeCodesHidden });
   const nonDomainOptions = response => ({ ...options(response), nonDomainOnly: true });
   const domainOptions = response => ({ ...options(response), domainOnly: true });
+  async function purchaseActions(userId, { direct = false, submit = false, confirm = false, imported = false }) {
+    if (!direct && !submit) return {};
+    const { policy, hasApprovers, canReview } = await service.purchaseApprovalOptions(userId);
+    if (!policy || (policy.mode !== 'disabled' && !hasApprovers)) return {};
+
+    const { mode, currency, thresholdAmount } = policy;
+    const review = mode !== 'disabled' && canReview;
+    const noReview = !imported && mode !== 'always_required';
+    return {
+      approvalPolicy: { mode, currency, thresholdAmount },
+      canReviewPurchase: review,
+      ...(direct && noReview && { activate: true }),
+      ...(submit && (review || (confirm && noReview)) && { submit: true }),
+    };
+  }
+
   async function actions(response, status = 'draft', showActivation = false, showActiveEdit = false,
-    { importedDetail = false, hasImportedDrafts = false } = {}) {
+    { importedDetail = false } = {}) {
     const { user, developmentEmployeeCodeLogin } = response.locals.auth;
     if (user.role === 'admin') {
       const canWrite = await hasPermission(user.id, user.role, adminWrite, false);
       const canPrepare = showActivation && status === 'draft' && canWrite && !developmentEmployeeCodeLogin;
       const canPurchase = canPrepare && await canActivate(user.id, developmentEmployeeCodeLogin);
-      const approvalMode = canPurchase ? await service.purchaseApprovalMode() : null;
-      const activate = canPurchase && !importedDetail && [null, 'disabled', 'threshold'].includes(approvalMode);
-      const submit = canPurchase && ['always_required', 'threshold'].includes(approvalMode)
-        && await hasPermission(user.id, user.role, 'requests.monitor', false);
+      const canSubmit = canPurchase && await hasPermission(user.id, user.role, 'requests.monitor', false);
       return { create: canWrite, edit: canWrite && (status === 'draft' || (status === 'active' && showActiveEdit)),
         ...(canWrite && showActiveEdit && status === 'draft' && { editActive: true }),
-        ...(canPrepare && (importedDetail || hasImportedDrafts) && { preparePurchase: true }),
-        ...(activate && { activate: true }), ...(submit && { submit: true }) };
+        ...(canPrepare && { preparePurchase: true }),
+        ...await purchaseActions(user.id, { direct: canPurchase, submit: canSubmit, imported: importedDetail }) };
     }
     const grants = await loadPermissions(user.id, user.role,
       [managerPermissions.create, managerPermissions.edit, 'requests.submit'], false);
@@ -71,14 +86,12 @@ function createSubscriptionRoutes(auth, loadPermissions, service = createSubscri
     const canEditDraft = status === 'draft' && canEdit;
     const canPrepare = showActivation && canEditDraft;
     const canSubmit = canPrepare && grants.includes('requests.submit');
-    const submit = canSubmit && (!importedDetail || ['always_required', 'threshold'].includes(await service.purchaseApprovalMode()));
     return { create: grants.includes(managerPermissions.create), edit: canEditDraft || (status === 'active' && showActiveEdit && canEdit),
       ...(canEdit && showActiveEdit && status === 'draft' && { editActive: true }),
-      ...(canPrepare && (importedDetail || hasImportedDrafts) && { preparePurchase: true }),
-      ...(submit && { submit: true }) };
+      ...(canPrepare && { preparePurchase: true }),
+      ...await purchaseActions(user.id, { submit: canSubmit, confirm: true, imported: importedDetail }) };
   }
 
-  const importedDrafts = items => ({ hasImportedDrafts: items.some(item => item.importedPurchase && !item.isDemoLicense) });
   async function update(request, response, queryOptions) {
     const options = { ...queryOptions, userId: response.locals.auth.user.id, ipAddress: request.ip };
     const input = request.body;
@@ -91,14 +104,16 @@ function createSubscriptionRoutes(auth, loadPermissions, service = createSubscri
 
   router.route('/subscriptions/lookups/:kind').options(catalogOrigin)
     .get(catalogOrigin, authenticate(auth), lookupGate, async (request, response) => {
-      const items = await service.lookups(request.params.kind, request.query);
+      const items = await service.lookups(request.params.kind, request.query,
+        { hideEmployeeCodes: codesAreProtected(response.locals.auth) });
       response.set('Cache-Control', 'no-store').json({ items });
     });
 
   router.route('/subscriptions/catalog').options(catalogOrigin)
     .get(catalogOrigin, ...read, async (request, response) => {
       const { create: canCreate, edit: canEdit } = await actions(response);
-      const options = { ...nonDomainOptions(response), includeContactChoices: canCreate || canEdit };
+      const options = { ...nonDomainOptions(response), includeContactChoices: canCreate || canEdit,
+        hideEmployeeCodes: codesAreProtected(response.locals.auth) };
       if (Object.hasOwn(request.query, 'kind')) {
         response.set('Cache-Control', 'no-store').json(await service.catalogChoices(request.query, options));
       } else response.json(await service.catalog(options));
@@ -110,7 +125,7 @@ function createSubscriptionRoutes(auth, loadPermissions, service = createSubscri
       const listOptions = { ...options(response), ...(filters.status === 'archived' && { archivedOnly: true }),
         ...(Object.keys(filters).length && { filters }) };
       const result = page ? await service.listPage(page, listOptions) : { items: await service.list(listOptions) };
-      response.json({ ...result, actions: await actions(response, 'draft', true, true, importedDrafts(result.items)) });
+      response.json({ ...result, actions: await actions(response, 'draft', true, true) });
     })
     .post(listOrigin, ...create, async (request, response) => {
       const item = await service.createDraft(request.body, { ...nonDomainOptions(response),
@@ -119,14 +134,17 @@ function createSubscriptionRoutes(auth, loadPermissions, service = createSubscri
     });
   router.route('/subscriptions/domains/catalog').options(catalogOrigin)
     .get(catalogOrigin, ...read, async (request, response) => {
+      const { create: canCreate, edit: canEdit } = await actions(response);
+      const options = { ...domainOptions(response), includeContactChoices: canCreate || canEdit,
+        hideEmployeeCodes: codesAreProtected(response.locals.auth) };
       if (Object.hasOwn(request.query, 'kind')) {
-        response.set('Cache-Control', 'no-store').json(await service.catalogChoices(request.query, domainOptions(response)));
-      } else response.json(await service.domainCatalog());
+        response.set('Cache-Control', 'no-store').json(await service.catalogChoices(request.query, options));
+      } else response.json(await service.domainCatalog(options));
     });
   router.route('/subscriptions/domains').options(listOrigin)
     .get(listOrigin, ...read, async (request, response) => {
       const page = await service.listDomains(request.query, domainOptions(response));
-      response.json({ ...page, actions: await actions(response, 'draft', true, true, importedDrafts(page.items)) });
+      response.json({ ...page, actions: await actions(response, 'draft', true, true) });
     })
     .post(listOrigin, ...create, async (request, response) => {
       const item = await service.createDraft(request.body, { ...domainOptions(response),

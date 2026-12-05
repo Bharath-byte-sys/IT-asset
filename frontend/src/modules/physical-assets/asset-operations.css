@@ -60,3 +60,15 @@
   margin: 0;
   font-size: 1.05rem;
 }
+
+.asset-ops-dialog .asset-ops-hint {
+  margin: 0;
+  color: var(--ui-muted);
+  font-size: .875rem;
+}
+
+.asset-ops-dialog .asset-new-vendor {
+  display: grid;
+  gap: 12px;
+  border-color: var(--ui-accent, var(--ui-border));
+}

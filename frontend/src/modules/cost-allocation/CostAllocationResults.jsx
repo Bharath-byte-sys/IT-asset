@@ -1,11 +1,12 @@
 import {
-    BadgeCheck, CalendarClock, ClipboardCheck, CreditCard, Package, TriangleAlert, Users,
+    BadgeCheck, CalendarClock, ClipboardCheck, CreditCard, Package, Users,
 } from 'lucide-react';
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { costAllocationApi } from '../../api/cost-allocation.api.js';
 import { AdminDataTable } from '../admin/records/AdminDataTable.jsx';
 import { formatSubscriptionMoney, subscriptionBillingLabel } from '../admin/records/subscriptionPresentation.js';
 import { formatFinanceMoney } from '../finance/finance-presentation.js';
+import { RecordedAt } from '../subscription-contract/ContractResource.jsx';
 import { allocationMethods, subscriptionLabel } from './allocation-presentation.js';
 
 const buckets = {
@@ -76,9 +77,10 @@ export function AllocationRequestError({ error, retry, subject }) {
     </div>;
 }
 
-function AllocationLines({ rows, headingId, caption, paginationKey }) {
+function AllocationLines({ rows, headingId, caption, paginationKey, ledger = false }) {
     const withCostCenters = rows.some(line => line.costCenterId != null || line.costCenterCode || line.costCenterName);
-    return <AdminDataTable headingId={headingId} columns={withCostCenters ? columnsWithCostCenters : columns}
+    const headings = withCostCenters ? columnsWithCostCenters : columns;
+    return <AdminDataTable headingId={ledger ? undefined : headingId} regionLabel={caption} columns={ledger ? [...headings, 'Ledger record'] : headings}
         className="allocation-line-table" caption={caption} paginationKey={paginationKey}>
         {rows.map((line, index) => {
             const department = optionalName(line.departmentName, line.departmentId, 'Department');
@@ -90,9 +92,20 @@ function AllocationLines({ rows, headingId, caption, paginationKey }) {
             return <tr key={line.id ?? index}>
                 <td>{department}</td><td>{division}</td><td>{buh}</td>
                 {withCostCenters && <td>{center}</td>}
-                <td>{allocationMethods[line.method] ?? unavailable}</td>
+                <td className="allocation-record-meta">
+                    <span>{allocationMethods[line.method] ?? line.method ?? unavailable}</span>
+                    {!ledger && line.financialPeriodId != null && <small>Financial period #{line.financialPeriodId}</small>}
+                </td>
                 <td>{buckets[line.bucket] ?? 'Unavailable'}</td>
-                <td>{money(line.currency, line.amount)}</td>
+                <td>{ledger && !line.currency && line.amount != null
+                    ? <>{line.amount} <small>(currency not recorded)</small></> : money(line.currency, line.amount)}</td>
+                {ledger && <td className="allocation-record-meta">
+                    <span>Entry #{line.id}</span>
+                    {line.financialPeriodId != null && <small>Financial period #{line.financialPeriodId}</small>}
+                    {line.isLocked != null && <small>{line.isLocked ? 'Locked' : 'Open'}</small>}
+                    {line.calculatedAt && <small>Calculated <RecordedAt value={line.calculatedAt}/></small>}
+                    {line.financeClassification && <small>Finance classification {line.financeClassification}</small>}
+                </td>}
             </tr>;
         })}
     </AdminDataTable>;
@@ -305,7 +318,7 @@ export function ImportedCostEstimate({ estimate }) {
         </div>
         <p className="allocation-card-body">
             These workbook amounts are for planning before adjustments. The monthly equivalent is independent of the selected
-            month. Official costs come from verified financial history.
+            month. The official ledger records amounts only after a month is approved and posted.
         </p>
         <dl className="admin-records-details allocation-card-body allocation-totals">
             <div><dt>Imported purchase amount</dt><dd>{formatSubscriptionMoney(estimate.currency, estimate.amount, estimate.billingCycle)}</dd></div>
@@ -319,62 +332,115 @@ export function ImportedCostEstimate({ estimate }) {
     </section>;
 }
 
-function ApprovalNotice({ month }) {
-    return <div className="allocation-approval" role="note">
-        <TriangleAlert size={19} aria-hidden="true"/>
-        <div>
-            <strong>Accounting approval pending</strong>
-            <p>{month ? 'No ledger entries have been posted for ' + month + '.' : 'Posting and month closing are unavailable.'}</p>
-        </div>
-    </div>;
-}
+const monthActions = {
+    post: {
+        label: 'Post Month', confirm: 'Confirm posting', write: costAllocationApi.postMonth,
+        description: 'Calculate and save official ledger entries using the approved policy and saved allocation rules.',
+        success: 'Month posted.',
+    },
+    close: {
+        label: 'Close Month', confirm: 'Confirm closing', write: costAllocationApi.closeMonth,
+        description: 'Lock the posted entries for this month.',
+        success: 'Month closed and locked.',
+    },
+};
 
-export function AllocationLedger({ query, handleSessionError }) {
+export function LedgerDetails({ query, revision, canManage, handleSessionError, onUpdated }) {
     const ledgerHeading = useId();
+    const mutationLock = useRef(false);
     const [attempt, setAttempt] = useState(0);
     const [result, setResult] = useState(null);
+    const [operation, setOperation] = useState(null);
 
     useEffect(() => {
         if (!query) return;
         const controller = new AbortController();
         void costAllocationApi.ledger(query.id, query.month, controller.signal).then(data => {
-            if (!controller.signal.aborted) setResult({ query, attempt, data });
+            if (!controller.signal.aborted) setResult({ query, attempt, revision, data });
         }).catch(error => {
-            if (!controller.signal.aborted && !handleSessionError(error)) setResult({ query, attempt, error });
+            if (!controller.signal.aborted && !handleSessionError(error)) setResult({ query, attempt, revision, error });
         });
         return () => controller.abort();
-    }, [handleSessionError, attempt, query]);
+    }, [handleSessionError, attempt, query, revision]);
 
-    const ledger = result?.query === query && result.attempt === attempt ? result : null;
+    const ledger = result?.query === query && result.attempt === attempt && result.revision === revision ? result : null;
+    const actions = ledger?.data?.actions;
+    const availableAction = canManage && (actions?.post === true ? monthActions.post : actions?.close === true ? monthActions.close : null);
+    const current = operation?.query === query ? operation : null;
+    const confirming = current?.action === availableAction && !current.error;
+    const canExplain = ledger?.data && !availableAction && ledger.data.status !== 'closed' && !ledger.data.legacy;
+    let prerequisite;
+    if (canExplain) {
+        prerequisite = actions?.reason || (canManage
+            ? 'Posting requires a completed month, verified costs, reconciled allocations and a Finance-approved policy.'
+            : 'An IT Admin with settings access can post or close an eligible month.');
+    }
 
-    return <section className="admin-records-card allocation-panel" aria-labelledby={ledgerHeading}
-        aria-busy={Boolean(query && !ledger) || undefined}>
+    async function updateMonth() {
+        if (!confirming || !availableAction || mutationLock.current) return;
+        mutationLock.current = true;
+        setOperation({ query, action: availableAction, pending: true });
+        try {
+            await availableAction.write(query.id, query.month);
+            setOperation({ query, message: availableAction.success });
+            onUpdated();
+        } catch (error) {
+            if (!handleSessionError(error)) {
+                setOperation({ query, error: error.message || 'The month change could not be confirmed. Check the ledger before retrying.' });
+                setAttempt(value => value + 1);
+            }
+        } finally {
+            mutationLock.current = false;
+        }
+    }
+
+    if (!query) return <p className="allocation-card-body">Choose a subscription and allocation month to review saved ledger entries and posting readiness.</p>;
+    return <section className="allocation-ledger-details" aria-labelledby={ledgerHeading}
+        aria-busy={Boolean(!ledger || current?.pending) || undefined}>
         <div className="admin-records-header">
-            <h2 id={ledgerHeading}>Official Ledger</h2>
+            <h3 id={ledgerHeading}>Selected subscription</h3>
             {ledger?.data && <span className="admin-records-status-badge">{ledgerStatuses[ledger.data.status]}</span>}
         </div>
-        {!query && <ApprovalNotice/>}
-        {query && !ledger && <p className="allocation-status" role="status">Loading official ledger&hellip;</p>}
+        {!ledger && <p className="allocation-status" role="status">Loading official ledger&hellip;</p>}
         {ledger?.error && <AllocationRequestError error={ledger.error} subject="the monthly ledger"
             retry={() => setAttempt(value => value + 1)}/>}
-        {ledger?.data && (ledger.data.items.length
+        {ledger?.data && (ledger.data.items.length || ledger.data.postingId != null
             ? <>
                 <dl className="admin-records-details allocation-card-body allocation-ledger-metadata">
                     <div><dt>Allocation month</dt><dd>{query.month}</dd></div>
-                    {ledger.data.approvalReference && <div><dt>Approval reference</dt><dd>{ledger.data.approvalReference}</dd></div>}
-                    {ledger.data.postedAt && <div><dt>Posted date</dt><dd>
-                        <time dateTime={ledger.data.postedAt}>{ledger.data.postedAt.slice(0, 10)}</time>
-                    </dd></div>}
-                    {ledger.data.closedAt && <div><dt>Closed date</dt><dd>
-                        <time dateTime={ledger.data.closedAt}>{ledger.data.closedAt.slice(0, 10)}</time>
-                    </dd></div>}
+                    {ledger.data.postingId != null && <div><dt>Posting ID</dt><dd>#{ledger.data.postingId}</dd></div>}
+                    <div><dt>Approval reference</dt><dd>{ledger.data.approvalReference ?? 'Not recorded'}</dd></div>
+                    {ledger.data.postedBy != null && <div><dt>Posted by</dt><dd>User #{ledger.data.postedBy}</dd></div>}
+                    <div><dt>Posted at</dt><dd>{ledger.data.postedAt ? <RecordedAt value={ledger.data.postedAt}/> : 'Not recorded'}</dd></div>
+                    {ledger.data.closedBy != null && <div><dt>Closed by</dt><dd>User #{ledger.data.closedBy}</dd></div>}
+                    {ledger.data.closedAt && <div><dt>Closed at</dt><dd><RecordedAt value={ledger.data.closedAt}/></dd></div>}
                 </dl>
-                <AllocationLines rows={ledger.data.items} headingId={ledgerHeading} caption={'Ledger entries for ' + query.month}
-                    paginationKey={ledger.data}/>
+                {ledger.data.legacy && <p className="allocation-card-body">These legacy entries have no recorded posting approval.
+                    Ask Finance to review the original evidence.</p>}
+                {ledger.data.isOfficial === false && !ledger.data.legacy && <p className="allocation-card-body">
+                    {ledger.data.isDemo ? 'Sample ledger entries are excluded from official totals.'
+                        : 'This month has no verified official posting. Review its approval reference and saved ledger lines.'}
+                </p>}
+                {ledger.data.items.length > 0 && <AllocationLines ledger rows={ledger.data.items} headingId={ledgerHeading}
+                    caption={'Ledger entries for ' + query.month} paginationKey={ledger.data}/>}
+                {!ledger.data.items.length && <p className="allocation-card-body">This month record has no saved allocation lines.</p>}
                 <OrganizationRollups rollups={ledger.data.rollups} period={ledger.data}/>
-            </> : ledger.data.status === 'unposted'
-                ? <ApprovalNotice month={query.month}/>
-                : <p className="allocation-card-body">No expenditure entries for {query.month}.</p>)}
+            </> : !prerequisite && <p className="allocation-card-body">No ledger entries have been posted for {query.month}.</p>)}
+        {prerequisite && <p className="allocation-card-body allocation-prerequisite" role="note">{prerequisite}</p>}
+        {current?.message && <p className="allocation-status" role="status">{current.message}</p>}
+        {current?.error && <p className="allocation-status" role="alert">{current.error}</p>}
+        {availableAction && <div className="allocation-card-body">
+            {confirming ? <>
+                <p>{availableAction.description} Month: {query.month}.</p>
+                <div className="allocation-row-actions">
+                    <button type="button" className="admin-records-button admin-records-primary" disabled={current.pending}
+                        onClick={updateMonth}>{availableAction.confirm}</button>
+                    <button type="button" className="admin-records-button" disabled={current.pending}
+                        onClick={() => setOperation(null)}>Cancel</button>
+                </div>
+            </> : <button type="button" className="admin-records-button admin-records-primary" disabled={current?.pending}
+                onClick={() => setOperation({ query, action: availableAction })}>{availableAction.label}</button>}
+        </div>}
     </section>;
 }
 

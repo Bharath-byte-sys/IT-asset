@@ -5,10 +5,12 @@ const { writeAuditEvent } = require('../audit/audit.service.js');
 const { lockEmployeeAccount, invalidateAccountAccess, suspendEmployeeAccount } = require('../user-access/access-write-guard.js');
 const { readEmployeeLicenseAllocations } = require('../licenses/license-allocation.repository.js');
 const { organizationHistoryRepository } = require('./employee-organization-history.repository.js');
+const { buhDisplayLabelSql } = require('./buh-display-label.js');
 
 function selectBuhFields(query, db, hideEmployeeBuhCodes) {
   query.leftJoin('employees as buh_reference', 'buh_reference.employee_code', 'b.buh_code')
-    .select('b.id as buh_id', 'b.status as buh_status', db.raw("NULLIF(TRIM(b.buh_name), '') AS buh_name"));
+    .select('b.id as buh_id', 'b.status as buh_status', db.raw("NULLIF(TRIM(b.buh_name), '') AS buh_name"),
+      db.raw(buhDisplayLabelSql(db, { hideEmployeeCodes: hideEmployeeBuhCodes }) + ' AS buh_display_label'));
   if (!hideEmployeeBuhCodes) {
     query.select('b.buh_code', db.raw("NULLIF(TRIM(buh_reference.full_name), '') AS buh_reference_name"));
     return;
@@ -28,10 +30,9 @@ function parentBuh(row) {
   if (row.buh_id == null) return null;
   // `name` is the configured BUH Name; `buhName` remains the code owner's name for existing callers.
   const name = row.buh_name ?? null;
-  const fallback = row.buh_code === null && row.buh_reference_name ? row.buh_reference_name : null;
   return {
     id: row.buh_id, name, buhCode: row.buh_code, buhName: row.buh_reference_name, status: row.buh_status,
-    ...(name ?? fallback ? { displayLabel: name ?? fallback } : {}),
+    displayLabel: row.buh_display_label ?? 'BUH ' + row.buh_id,
   };
 }
 
@@ -69,7 +70,7 @@ function costCenterView(row) {
   return {
     id: row.id, costCenterCode: row.cost_center_code, costCenterName: row.cost_center_name, status: row.status,
     department: parentDepartment(row), division: parentDivision(row),
-    buh: buh && { ...buh, displayLabel: buh.name ?? buh.buhName ?? buh.buhCode ?? 'BUH ' + buh.id },
+    buh,
   };
 }
 
@@ -295,7 +296,7 @@ function createOrganizationRepository(database = getDatabase) {
       const sortFields = {
         employeeCode: hideEmployeeCode ? 'e.full_name' : 'e.employee_code', fullName: 'e.full_name', workEmail: 'e.work_email',
         designation: 'e.designation', reportingManager: 'manager.full_name', department: 'd.department_name',
-        division: 'v.division_name', buh: db.raw('COALESCE(??, ??)', ['buh_reference_name', 'buh_code']),
+        division: 'v.division_name', buh: 'buh_display_label',
         employmentStatus: 'employmentStatus',
       };
       return query.orderBy(sortFields[sort], direction).orderBy('e.id');

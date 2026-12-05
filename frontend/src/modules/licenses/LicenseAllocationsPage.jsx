@@ -1,4 +1,4 @@
-import { Ban, Eye, FolderOpen, LoaderCircle, Plus, Repeat, X } from 'lucide-react';
+import { Ban, Eye, FolderOpen, ListPlus, LoaderCircle, Plus, Repeat, X } from 'lucide-react';
 import { ActionIconButton } from '../../components/common/ActionIconButton.jsx';
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
@@ -9,6 +9,7 @@ import { AdminDataTable } from '../admin/records/AdminDataTable.jsx';
 import { SearchBar, useRecordSessionError } from '../admin/records/AdminRecordsPage.jsx';
 import { displayedValue, statusLabel } from '../admin/records/subscriptionPresentation.js';
 import { AllocationActionDialog } from './AllocationActionDialog.jsx';
+import { BulkAllocateLicensesDialog } from './BulkAllocateLicensesDialog.jsx';
 import { LicensePortfolioSummary } from './LicensePortfolioSummary.jsx';
 import './license-allocations.css';
 
@@ -172,6 +173,7 @@ function LicenseAllocationSelection({ scope, status, setParams }) {
     const data = result?.data;
     const items = loading ? [] : data?.items ?? [];
     const canAllocate = !loading && data?.actions?.allocate === true;
+    const canBulkAllocate = !loading && data?.actions?.bulkAllocate === true;
     const canRevoke = !loading && data?.actions?.revoke === true;
     const canReassign = canAllocate && canRevoke && data?.actions?.reassign === true;
     const { statuses, licenseTypes } = data?.filterOptions ?? emptyOptions;
@@ -233,16 +235,28 @@ function LicenseAllocationSelection({ scope, status, setParams }) {
         refresh();
     }
 
+    function onBulkSaved(items) {
+        setNotice({ message: items.length === 1 ? '1 license allocated.' : items.length + ' licenses allocated.' });
+        closeSelection();
+        refresh();
+    }
+
     return <div className="license-allocations">
         <LicensePortfolioSummary summary={data?.summary}/>
         <section className="admin-records-card" aria-labelledby={headingId}>
             {scope.portfolio && <p className="license-setup-notice">Showing current assignments and reservations in the selected portfolio.</p>}
             <div className="admin-records-header">
                 <h2 id={headingId}>License allocation register</h2>
-                {canAllocate && <button type="button" className="admin-records-button admin-records-primary"
-                    aria-haspopup="dialog" onClick={event => openAction('allocate', event.currentTarget)}>
-                    <Plus size={18} aria-hidden="true"/> Allocate License
-                </button>}
+                {(canAllocate || canBulkAllocate) && <div className="admin-records-actions license-allocation-header-actions">
+                    {canAllocate && <button type="button" className="admin-records-button admin-records-primary"
+                        aria-haspopup="dialog" onClick={event => openAction('allocate', event.currentTarget)}>
+                        <Plus size={18} aria-hidden="true"/> Allocate License
+                    </button>}
+                    {canBulkAllocate && <button type="button" className="admin-records-button"
+                        aria-haspopup="dialog" onClick={event => openAction('bulk', event.currentTarget)}>
+                        <ListPlus size={18} aria-hidden="true"/> Bulk Allocate Licenses
+                    </button>}
+                </div>}
             </div>
             <div className="admin-records-toolbar license-allocation-toolbar">
                 <SearchBar subject="license allocations" input={input} inputRef={searchRef}
@@ -264,10 +278,10 @@ function LicenseAllocationSelection({ scope, status, setParams }) {
                 <p className="license-action-notice">Revoking requires license revoke permission.</p>}
             {notice && <div className="license-action-notice">
                 <p className="admin-records-save-status" role="status">{notice.message}</p>
-                <button type="button" className="admin-records-button" aria-haspopup="dialog"
+                {notice.id != null && <button type="button" className="admin-records-button" aria-haspopup="dialog"
                     onClick={event => setSelection({ mode: 'view', id: notice.id, trigger: event.currentTarget })}>
                     View updated allocation
-                </button>
+                </button>}
             </div>}
             <AdminDataTable headingId={headingId} columns={columns} className="license-allocations-table"
                 loading={loading} serverPagination={pagination} descriptionId={!items.length ? stateId : undefined}>
@@ -311,7 +325,9 @@ function LicenseAllocationSelection({ scope, status, setParams }) {
             </div>}
             {selection?.mode === 'view' && <AllocationDetailDialog key={selection.id} id={selection.id}
                 onClose={closeSelection} handleSessionError={handleSessionError}/>}
-            {selection && selection.mode !== 'view' && <AllocationActionDialog
+            {selection?.mode === 'bulk' && <BulkAllocateLicensesDialog
+                onClose={closeSelection} onSaved={onBulkSaved} handleSessionError={handleSessionError}/>}
+            {selection && !['view', 'bulk'].includes(selection.mode) && <AllocationActionDialog
                 mode={selection.mode} item={selection.item} onClose={closeSelection} onSaved={onSaved}
                 handleSessionError={handleSessionError}/>}
         </section>

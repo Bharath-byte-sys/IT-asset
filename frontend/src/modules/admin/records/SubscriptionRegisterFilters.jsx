@@ -75,7 +75,7 @@ export function SubscriptionRegisterFilters({ applied, onApply, handleSessionErr
         <div className="subscription-form-row">
             {choice('Vendor', 'vendorId', (catalog?.vendors ?? []).map(vendor => [vendor.id, vendor.vendorName]))}
             {choice('Product', 'productId', products.map(product => [product.id, product.productName]))}
-            {choice('BUH', 'buhId', buhs.map(buh => [buh.id, buh.buhName || buh.fullName || 'BUH ' + buh.id]))}
+            {choice('BUH', 'buhId', buhs.map(buh => [buh.id, buh.buhName || 'BUH ' + buh.id]))}
             {choice('Division', 'divisionId', availableDivisions.map(division => [division.id, division.divisionName]))}
             {choice('Department', 'departmentId', availableDepartments.map(department => [department.id, department.departmentName]))}
             {choice('Billing cycle', 'billingCycle', subscriptionBillingOptions, false)}

@@ -9,11 +9,6 @@ import { DevelopmentPreviewNotice } from "../auth/DevelopmentPreviewNotice.jsx";
 import { InternalThemeToggle } from "../theme/InternalThemeToggle.jsx";
 import '../../styles/dashboard.css';
 
-import { PhysicalAssetProvider } from '../physical-assets/PhysicalAssetStore.jsx';
-import { physicalAssetsPath } from '../physical-assets/physicalAssetNavigation.js';
-
-const PhysicalAssetWorkspace = lazy(() => import('../physical-assets/PhysicalAssetWorkspace.jsx')
-    .then(module => ({ default: module.PhysicalAssetWorkspace })));
 
 const BusinessUserDashboard = lazy(() => import('./BusinessUserDashboard.jsx')
     .then(({ BusinessUserDashboard }) => ({ default: BusinessUserDashboard })));
@@ -40,9 +35,10 @@ const capabilityLabels = new Map([
     ['licenses.revoke', 'Revoke authorized license allocations'],
     ['reports.view', 'View operational reports'],
 ]);
-export function DashboardPage({ role, renderDashboard, physicalAssetDashboard = false }) {
+export function DashboardPage({ role, renderDashboard }) {
     const { session, logout, clearSession, checkSession } = useAuth();
     const homeMatch = useMatch('/dashboard/' + dashboardSlugs[role]);
+    const business = role === 'business_user';
     const staffHome = role !== 'business_user' && Boolean(homeMatch);
     const [state, setState] = useState({ status: 'loading' });
     const [attempt, setAttempt] = useState(0);
@@ -106,8 +102,6 @@ export function DashboardPage({ role, renderDashboard, physicalAssetDashboard = 
                   <LayoutDashboard size={17} aria-hidden="true"/>
                   Dashboard
                 </NavLink>
-                {role === 'business_user' && state.dashboard.organizationScopeConfigured === true &&
-                  <NavLink to={'/dashboard/' + dashboardSlugs[role] + physicalAssetsPath}>Physical Assets</NavLink>}
               </nav>)}
             <InternalThemeToggle />
             <button type="button" className="dashboard-secondary" onClick={signOut} disabled={signingOut} aria-busy={signingOut}>
@@ -124,14 +118,8 @@ export function DashboardPage({ role, renderDashboard, physicalAssetDashboard = 
                     setState({ status: 'loading' });
                     setAttempt(current => current + 1);
                 } }}/>)}
-        {state.status === 'ready' && physicalAssetDashboard && (state.dashboard.organizationScopeConfigured === true
-            ? <Suspense fallback={<PageStatus inline kind="loading" title="Loading Asset Dashboard"/>}>
-                <PhysicalAssetProvider enabled={false}><PhysicalAssetWorkspace page="dashboard" role="business_user"/></PhysicalAssetProvider>
-              </Suspense>
-            : <PageStatus inline kind="denied" title="Asset Dashboard unavailable"
-                description="Your organization access needs to be configured."/>)}
-        {state.status === 'ready' && !physicalAssetDashboard && (<>
-            <section className="dashboard-intro" aria-labelledby="dashboard-title">
+        {state.status === 'ready' && (<>
+            <section className={'dashboard-intro' + (business ? ' buh-intro' : '')} aria-labelledby="dashboard-title">
               <h1 id="dashboard-title">{titles[role]}</h1>
               <div className="dashboard-account">
                 <strong>{state.dashboard.user.displayName}</strong>
@@ -143,7 +131,8 @@ export function DashboardPage({ role, renderDashboard, physicalAssetDashboard = 
                 <BusinessUserDashboard key={state.dashboard.user.id}/>
               </Suspense>
             }
-            <section className="dashboard-card" aria-labelledby="access-heading">
+            {/* A configured BUH lands straight on the dashboard (PRD Phase 1 §5.11); the access list is only for unconfigured accounts. */}
+            {!(business && state.dashboard.organizationScopeConfigured === true) && <section className="dashboard-card" aria-labelledby="access-heading">
               <h2 id="access-heading">Your access</h2>
               {role === 'business_user' && state.dashboard.organizationScopeConfigured !== true && (
                   <p>Organization access is not configured. Contact your IT administrator.</p>
@@ -151,7 +140,7 @@ export function DashboardPage({ role, renderDashboard, physicalAssetDashboard = 
               {accessLabels.length ? (<ul className="dashboard-capabilities">
                   {accessLabels.map(({ code, label }) => (<li key={code}><Check size={17} aria-hidden="true"/>{label}</li>))}
                 </ul>) : <p>No dashboard permissions are available for this account.</p>}
-            </section>
+            </section>}
           </>)}
       </main>
     </div>);

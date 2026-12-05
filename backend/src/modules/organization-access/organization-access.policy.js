@@ -2,6 +2,7 @@
 
 const { AuthError } = require('../auth/auth.service.js');
 const { createOrganizationAccessRepository } = require('./organization-access.repository.js');
+const { codesAreProtected } = require('../organization/buh-display-label.js');
 
 const permissions = Object.freeze({
   viewFinance: 'organization.finance.view',
@@ -85,7 +86,7 @@ function createOrganizationAccessPolicy(repository = createOrganizationAccessRep
         const userId = principalId(session, 'business_user');
         return repository.transaction(async (stable, transaction) => {
           await eligible(stable, userId, 'business_user', permissions.viewFinance);
-          const rows = await stable.findBusinessDashboardGrants(userId);
+          const rows = await stable.findBusinessDashboardGrants(userId, { hideEmployeeCodes: codesAreProtected(session) });
           const grants = [];
           for (const row of rows) {
             for (const level of ['buh', 'division', 'department']) {

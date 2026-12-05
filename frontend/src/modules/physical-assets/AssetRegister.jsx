@@ -27,23 +27,52 @@ function AssetFilter({ field, value, options, onChange }) {
         <label htmlFor={id}>{filterLabels[field]}</label>
         <select id={id} value={value ?? ''} onChange={event => onChange(field, event.target.value)}>
             <option value="">All</option>
-            {options.map(option => <option key={option} value={option}>{option}</option>)}
+            {options.map(option => typeof option === 'object'
+                ? <option key={option.value} value={option.value}>{option.label}</option>
+                : <option key={option} value={option}>{option}</option>)}
         </select>
     </div>;
 }
 
-function registerOptions(assets, filters) {
+// Organization filters match the asset's saved owning BUH, Division and Department IDs, never the assignee's organization.
+const organizationFields = { buh: 'buhId', division: 'divisionId', department: 'departmentId' };
+const byLabel = (left, right) => left.label.localeCompare(right.label) || left.value.localeCompare(right.value);
+
+// BUH → Division → Department choices from every active Phase 1 master, whether or not it owns an asset yet.
+export function organizationOptions({ organization = [], organizationUnits = {} }, filters) {
+    const units = new Map();
+    const add = (field, id, label, parents = {}) => {
+        if (id == null || !label) return;
+        const key = field + ':' + id;
+        if (!units.has(key)) units.set(key, { field, value: String(id), label, ...parents });
+    };
+    for (const buh of organizationUnits.buhs ?? []) add('buh', buh.id, buh.name);
+    for (const division of organizationUnits.divisions ?? []) add('division', division.id, division.name, { buh: String(division.buhId) });
+    for (const row of organization) {
+        add('buh', row.buhId, row.buh);
+        add('division', row.divisionId, row.division, { buh: String(row.buhId) });
+        add('department', row.departmentId, row.department, { buh: String(row.buhId), division: String(row.divisionId) });
+    }
+    const of = field => [...units.values()].filter(unit => unit.field === field);
+    return {
+        buh: of('buh').sort(byLabel),
+        division: of('division').filter(unit => !filters.buh || unit.buh === filters.buh).sort(byLabel),
+        department: of('department').filter(unit => (!filters.buh || unit.buh === filters.buh)
+            && (!filters.division || unit.division === filters.division)).sort(byLabel),
+    };
+}
+
+const matchesFilter = (asset, field, value) => !value
+    || (organizationFields[field] ? String(asset[organizationFields[field]] ?? '') === value : asset[field] === value);
+
+function registerOptions(assets, filters, data) {
     const models = assets.filter(asset => (!filters.category || asset.category === filters.category)
         && (!filters.manufacturer || asset.manufacturer === filters.manufacturer));
-    const divisions = assets.filter(asset => !filters.buh || asset.buh === filters.buh);
-    const departments = divisions.filter(asset => !filters.division || asset.division === filters.division);
     return {
         category: sortedChoices(assets.map(asset => asset.category)),
         manufacturer: sortedChoices(assets.map(asset => asset.manufacturer)),
         model: sortedChoices(models.map(asset => asset.model)),
-        buh: sortedChoices(assets.map(asset => asset.buh)),
-        division: sortedChoices(divisions.map(asset => asset.division)),
-        department: sortedChoices(departments.map(asset => asset.department)),
+        ...organizationOptions(data, filters),
         location: sortedChoices(assets.map(asset => asset.location)),
         status: assetStatuses,
     };
@@ -85,10 +114,10 @@ export function AssetRegister({ data, actions, canRegister, canAssign }) {
     const [sort, setSort] = useState({ field: 'id', ascending: true });
     const [page, setPage] = useState(1);
     const [dialog, setDialog] = useState(null);
-    const options = useMemo(() => registerOptions(assets, filters), [assets, filters]);
+    const options = useMemo(() => registerOptions(assets, filters, data), [assets, filters, data]);
     const rows = useMemo(() => {
         const term = query.trim().toLocaleLowerCase();
-        return assets.filter(asset => Object.entries(filters).every(([field, value]) => !value || asset[field] === value)
+        return assets.filter(asset => Object.entries(filters).every(([field, value]) => matchesFilter(asset, field, value))
             && (!term || [asset.id, asset.name, asset.serialNumber, asset.employee].some(value =>
                 String(value ?? '').toLocaleLowerCase().includes(term))))
             .sort((left, right) => {
@@ -185,7 +214,7 @@ export function AssetRegister({ data, actions, canRegister, canAssign }) {
                             </div></td>
                         </tr>)}
                         {!rows.length && <tr><td colSpan={12} className="asset-empty">{assets.length
-                            ? 'No assets match the current search or filters.' : 'No assets are registered yet.'}</td></tr>}
+                            ? 'No assets found.' : 'No assets are registered yet.'}</td></tr>}
                     </tbody>
                 </table>
             </div>

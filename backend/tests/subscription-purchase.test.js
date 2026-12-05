@@ -17,12 +17,16 @@ const fixtureSubscription = {
   id: 4, updatedAt: '2026-11-23T08:00:00.000Z', subscriptionName: 'Approved purchase fixture',
   internalNotes: packDraftNotes({ scopeType: 'organization', sourceCost: null }), vendorId: 2, productId: 3,
   savedBuhId: null, savedDivisionId: null, departmentId: null, subscriptionReferenceId: null,
+  ownerId: 5, responsibleManagerId: 6,
 };
 
 function fixture(t, options = {}) {
   const builder = knex({ client: 'mysql2' });
   t.after(() => builder.destroy());
-  const term = options.term;
+  const usesDemoTerm = options.demo || options.subscription?.subscriptionReferenceId?.startsWith('DEMO-LICENSE-ORIGINAL-');
+  const term = usesDemoTerm || options.term === null ? options.term
+    : { id: 10, billing_cycle: 'quarterly', startDate: today, billingStartDate: today, ...options.term };
+  const policy = Object.hasOwn(options, 'policy') ? options.policy : { mode: 'disabled' };
   const subscription = {
     ...fixtureSubscription, subscriptionReferenceId: options.demo ? 'DEMO-LICENSE-FIXTURE' : null,
     ...options.subscription,
@@ -67,7 +71,14 @@ function fixture(t, options = {}) {
       if (options.preview) assert.doesNotMatch(sql, /for update/u);
       else assert.match(sql, /for update$/u);
       assert.deepEqual(bindings, ['purchase_approval', 1]);
-      return options.policy && { setting_value: { basis: 'contract_total', ...options.policy }, revision: 1 };
+      return policy && { setting_value: { basis: 'contract_total', ...policy }, revision: 1 };
+    }
+    if (sql.includes('approval_decision_makers')) return options.approvers ?? [{ id: 8 }];
+    if (sql.includes('from `users`')) {
+      return options.ineligibleManager ? undefined : { id: 6, displayName: 'Fixture Manager' };
+    }
+    if (sql.includes('from `employees`')) {
+      return options.ineligibleOwner ? undefined : { full_name: 'Fixture Owner' };
     }
     if (sql.includes('from `subscription_financial_history`')) return options.postedFinance;
     if (sql.includes('from `subscription_cost_allocation_rules`')) return options.costRules;
@@ -167,7 +178,7 @@ test('opening purchase posts derived financial amounts and a matching pool befor
   const result = await service.activate('4', body, '7', { ipAddress: '127.0.0.1' });
   assert.deepEqual(result, { subscriptionId: 4, status: 'active', termId: 10, financialPeriodId: 20, poolId: 30, purchasedQuantity: 3 });
   assert.deepEqual(state.writes, [
-    ['createTerm', ['quarterly', today, 'Confirmed plan', '2027-02-26', today, 4]],
+    ['updateTerm', ['Confirmed plan', 'quarterly', today, today, '2027-02-26', 10]],
     ['postFinancialPeriod', [null, 'Verified contract', 7, 'INR', '0.01', today, null, null, '10.01', 'per_seat', 3, 10, '5.40', '18.0000', '35.42', '10.01']],
     ['createPool', [8, 3, 4]],
     ['updateStatus', ['pending_approval', 4, 'draft']],
@@ -197,6 +208,27 @@ test('a configured approval rule blocks Admin opening purchase before any record
   assert.equal((await service.activate(4, body, 7)).status, 'active');
 });
 
+test('opening purchase fails closed on missing configuration, contacts, scope and saved dates', async t => {
+  const cases = [
+    [{ policy: null }, { code: 'APPROVAL_POLICY_UNCONFIGURED' }],
+    [{ policy: { mode: 'threshold', currency: 'INR', thresholdAmount: '100.00' }, approvers: [] },
+      { code: 'APPROVAL_AUTHORITY_UNCONFIGURED' }],
+    [{ term: null }, /Save the subscription start date and billing start date/u],
+    [{ term: { billingStartDate: null } }, /Save the subscription start date and billing start date/u],
+    [{ subscription: { internalNotes: null } }, /Select an active organizational scope/u],
+    [{ subscription: { ownerId: null } }, /Select an active subscription owner/u],
+    [{ ineligibleOwner: true }, /Select an active subscription owner/u],
+    [{ subscription: { responsibleManagerId: null } }, /Select an active responsible IT Manager/u],
+    [{ ineligibleManager: true }, /responsible IT Manager with subscription access/u],
+  ];
+  for (const [options, expected] of cases) {
+    const { body, service, state, auditEntries } = fixture(t, options);
+    await assert.rejects(service.activate(4, body, 7), expected);
+    assert.deepEqual(state, { status: 'draft', writes: [] });
+    assert.deepEqual(auditEntries, []);
+  }
+});
+
 test('only Domain Registration can post a fixed-price opening without a license pool', async t => {
   const domain = fixture(t, { category: 'Domain Registration' });
   const fixed = { ...domain.body, purchasedQuantity: 0, licenseTypeId: null, pricingModel: 'fixed',
@@ -208,7 +240,7 @@ test('only Domain Registration can post a fixed-price opening without a license 
   assert.equal(result.poolId, null);
   assert.equal(result.purchasedQuantity, 0);
   assert.deepEqual(domain.state.writes.map(([action]) => action),
-    ['createTerm', 'postFinancialPeriod', 'updateStatus', 'updateStatus']);
+    ['updateTerm', 'postFinancialPeriod', 'updateStatus', 'updateStatus']);
   assert.ok(domain.state.writes[1][1].includes('40.00'));
 
   const regular = fixture(t);

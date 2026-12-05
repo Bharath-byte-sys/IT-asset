@@ -96,7 +96,7 @@ export function EmployeeTransferDialog({ employee, codeLabel, data, onClose, onS
                 <dl className="organization-buh-facts organization-history-facts">
                     <div><dt>Employee name</dt><dd>{employee.fullName}</dd></div>
                     <div><dt>Employee ID</dt><dd>{codeLabel}</dd></div>
-                    <div><dt>Current BUH</dt><dd>{employee.buh?.buhName ?? buhLabel(employee.buh)}</dd></div>
+                    <div><dt>Current BUH</dt><dd>{buhLabel(employee.buh)}</dd></div>
                     <div><dt>Current division</dt><dd>{employee.division?.divisionName ?? '—'}</dd></div>
                     <div><dt>Current department</dt><dd>{employee.department?.departmentName ?? '—'}</dd></div>
                 </dl>
@@ -108,7 +108,7 @@ export function EmployeeTransferDialog({ employee, codeLabel, data, onClose, onS
                 {history.data && (reviewing ? <>
                     <h3 ref={stepHeading} tabIndex={-1}>Confirm destination and effective date</h3>
                     <dl className="organization-buh-facts organization-history-facts">
-                        <div><dt>Destination BUH</dt><dd>{selectedBuh.buhName ?? buhLabel(selectedBuh)}</dd></div>
+                        <div><dt>Destination BUH</dt><dd>{buhLabel(selectedBuh)}</dd></div>
                         <div><dt>Destination division</dt><dd>{selectedDivision.divisionName}</dd></div>
                         <div><dt>Destination department</dt><dd>{selectedDepartment.departmentName}</dd></div>
                         <div><dt>Effective date</dt><dd>{effectiveDate}</dd></div>
@@ -128,7 +128,7 @@ export function EmployeeTransferDialog({ employee, codeLabel, data, onClose, onS
                     {departments.length === 0 && <p>No other eligible departments are available.</p>}
                     <dl className="organization-buh-facts organization-history-facts">
                         <div><dt>New division</dt><dd>{selectedDivision?.divisionName ?? '—'}</dd></div>
-                        <div><dt>New BUH</dt><dd>{selectedBuh ? (selectedBuh.buhName ?? buhLabel(selectedBuh)) : '—'}</dd></div>
+                        <div><dt>New BUH</dt><dd>{selectedBuh ? buhLabel(selectedBuh) : '—'}</dd></div>
                     </dl>
                     <label className="organization-field">Effective date
                         <input type="date" value={effectiveDate} min={minimumDate} max={maximumDate} required

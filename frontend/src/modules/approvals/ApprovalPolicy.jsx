@@ -120,6 +120,12 @@ export function ApprovalPolicy({ onChange, handleSessionError }) {
         {current?.settings && <>
             <p>{policy ? modes[policy.mode] + (policy.mode === 'threshold'
                 ? ' of ' + approvalMoney(policy.thresholdAmount, policy.currency) + '.' : '.') : 'No approval policy is configured.'}</p>
+            {!policy && <p>Purchases cannot be submitted or activated until an IT Admin saves a rule. The conservative
+                implementation default is: an IT Manager submits, an authorized IT Admin decides, and a requester never
+                decides their own request.</p>}
+            <p className="approval-authorization-note">Production authorization: this setting records the application rule only.
+                It does not by itself evidence a management- or Finance-approved purchase approval policy, approver list or
+                threshold; confirm that authorization separately before relying on it for production purchases.</p>
             {current.settings.canConfigure && <PolicyForm key={attempt} settings={current.settings}
                 onSaved={saved} handleSessionError={handleSessionError}/>}
         </>}

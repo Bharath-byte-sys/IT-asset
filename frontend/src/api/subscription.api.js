@@ -56,6 +56,7 @@ async function activateLicensePurchase(id, purchase) {
         throw new ApiError('The API did not confirm activation. Reload the subscription before retrying.',
             undefined, 'SUBSCRIPTION_ACTIVATION_UNCONFIRMED');
     }
+    return item;
 }
 
 async function submitForApproval(id, purchase) {

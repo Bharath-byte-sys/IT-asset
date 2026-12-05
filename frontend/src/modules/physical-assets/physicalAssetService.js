@@ -1,6 +1,7 @@
 import { physicalAssetApi } from '../../api/physicalAsset.api.js';
+import { vendorApi } from '../../api/vendor.api.js';
 import { emptyAssetData, previewKinds } from './physicalAssetData.js';
-import { assetPayload, mapAsset, mapLookups, mapRecords, masterPayload } from './physicalAssetMapping.js';
+import { assetPayload, mapAsset, mapLookups, mapRecords, masterPayload, procurementPayload } from './physicalAssetMapping.js';
 
 const nextPreviewId = (items, kind) => {
     let sequence = items.length + 1;
@@ -8,9 +9,9 @@ const nextPreviewId = (items, kind) => {
     return kind + '-' + sequence;
 };
 
-// Masters, assets, assignments and returns are read from and written to /api/v1/physical-assets (MySQL). After each
+// Masters, assets, assignments, returns and procurement drafts are read from and written to /api/v1/physical-assets (MySQL). After each
 // write the store reloads from the API, so the page always shows what the database holds.
-export function createPhysicalAssetStore({ api = physicalAssetApi, initialData } = {}) {
+export function createPhysicalAssetStore({ api = physicalAssetApi, vendors = vendorApi, initialData } = {}) {
     let data = initialData ?? emptyAssetData();
     const listeners = new Set();
     function publish(next) {
@@ -50,6 +51,9 @@ export function createPhysicalAssetStore({ api = physicalAssetApi, initialData }
         },
         assignAsset: async (recordId, payload) => afterWrite(await api.assignAsset(recordId, payload)),
         returnAsset: async (recordId, payload) => afterWrite(await api.returnAsset(recordId, payload)),
+        saveProcurement: async values => afterWrite(await api.createProcurement(procurementPayload(values))),
+        // New vendors go through the existing Vendor API; the reload brings them into the active vendor list.
+        addVendor: async payload => afterWrite(await vendors.addVendor(payload)),
         assetHistory: async (recordId, signal) => (await api.getAsset(recordId, signal)).history,
         // Preview pages only: kept in this browser session and never applied to a persisted asset.
         saveRecord(kind, input) {

@@ -159,7 +159,14 @@ async function useCatalogResponses(page, productFailure, canEdit = true) {
 test('catalog pages display API records with related names, vendor pagination, search, and status filter', async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     const { calls, products: fixtureProducts, items: fixtureVendors } = await useCatalogResponses(page);
-    Object.assign(fixtureVendors[1], { subscriptionCount: 2, draftSubscriptionCount: 2, monthlyCost: null });
+    Object.assign(fixtureVendors[1], { subscriptionCount: 3, draftSubscriptionCount: 3, monthlyCost: null,
+        sourceMonthlyEstimate: [{ currency: 'INR', amount: '1489.67' }, { currency: 'USD', amount: '21.32' }],
+        sourceEstimateSubscriptionCount: 2, costUnavailableSubscriptionIds: [48],
+        verifiedCostReasons: [
+            { code: 'purchase_not_submitted', subscriptionIds: [1, 2], message: '2 Drafts (#1, #2) have no submitted opening purchase, so no financial history is posted.' },
+            { code: 'approval_policy_unconfigured', subscriptionIds: [], message: 'Purchase approval is not configured; an IT Admin must configure it before any purchase can be submitted or activated.' },
+        ] });
+    const reasonText = fixtureVendors[1].verifiedCostReasons.map(reason => reason.message);
     Object.assign(fixtureVendors[2], { id: 9001, subscriptionCount: 1, draftSubscriptionCount: 0, monthlyCost: [{ currency: 'INR', amount: '123456.5' }] });
     fixtureProducts[0].defaultBillingType = 'monthly';
     fixtureProducts[1].billingCycles = ['monthly', 'yearly'];
@@ -175,21 +182,27 @@ test('catalog pages display API records with related names, vendor pagination, s
     const first = vendorTable.locator('tbody tr').first();
     await expect(first.getByRole('cell')).toHaveText([
         vendors[0].vendorName, 'Software', vendors[0].contacts[0].contactName,
-        vendors[0].contacts[0].contactEmail, '1', 'USD 14.50', 'Active', /View\s*Edit\s*Deactivate/,
+        vendors[0].contacts[0].contactEmail, '1', 'USD 14.50', 'Active',
+        '', // Actions are icon buttons named by aria-label; they are checked by name below.
     ]);
     await expect(vendorTable.getByRole('columnheader', { name: 'Subscriptions', exact: true })).toHaveCSS('text-align', 'center');
     await expect(vendorTable.getByRole('columnheader', { name: 'Monthly Cost', exact: true })).toHaveCSS('text-align', 'end');
     await expect(first.getByRole('cell', { name: 'USD 14.50', exact: true })).toHaveCSS('text-align', 'end');
+    // Draft prices fill Monthly Cost per currency, tagged Estimated, and name subscriptions with no price.
     const draftOnly = vendorTable.locator('tbody tr').nth(1);
-    const pendingCost = draftOnly.locator('.vendor-cost-pending');
-    await expect(pendingCost).toHaveAttribute('title', 'Subscription not activated');
-    await expect(pendingCost.locator('[aria-hidden="true"]')).toHaveText('—');
-    await expect(draftOnly.getByRole('cell').nth(5)).toHaveText('—Subscription not activated');
+    const cost = draftOnly.getByRole('cell').nth(5);
+    const estimateNote = 'From the unverified price saved on 2 Draft subscriptions; it becomes the confirmed cost once the purchase '
+        + 'is approved and activated. No price saved for subscription #48';
+    await expect(cost.locator('.vendor-cost-badge')).toHaveText('Estimated');
+    await expect(cost.locator('.vendor-cost-pending')).toHaveAttribute('title', estimateNote);
+    await expect(cost).toContainText('₹1,489.67 / USD 21.32');
     await expect(vendorTable.locator('tbody tr').nth(2).getByRole('cell').nth(5)).toHaveText('₹1,23,456.50');
-    await expect(vendorTable.locator('tbody tr').nth(3).getByRole('cell').nth(5)).toHaveText('Not provided');
+    await expect(vendorTable.locator('tbody tr').nth(3).getByRole('cell').nth(5)).toHaveText('Not availableNo subscriptions');
     await draftOnly.getByRole('button', { name: 'View ' + vendors[1].vendorName, exact: true }).click();
-    await expect(page.getByRole('dialog', { name: vendors[1].vendorName, exact: true })
-        .locator('.vendor-cost-note')).toHaveText('Subscription not activated');
+    const draftDetails = page.getByRole('dialog', { name: vendors[1].vendorName, exact: true });
+    await expect(draftDetails.getByText('Monthly Cost', { exact: true })).toBeVisible();
+    await expect(draftDetails.getByText(estimateNote, { exact: true })).toBeVisible();
+    await expect(draftDetails.getByRole('list', { name: 'Why this is still an estimate' }).getByRole('listitem')).toHaveText(reasonText);
     await page.keyboard.press('Escape');
     const view = first.getByRole('button', { name: 'View ' + vendors[0].vendorName, exact: true });
     const edit = first.getByRole('button', { name: 'Edit ' + vendors[0].vendorName, exact: true });

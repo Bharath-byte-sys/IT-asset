@@ -37,7 +37,12 @@ async function setup(page, firstUser = manager, { extraGrants = [], domainPurcha
     const domainActions = { ...actions, ...(domainPurchase && { submit: true, activate: false }) };
     const orgActions = { view: true, edit: extraGrants.includes('org.manage') };
     state.items.at(-1).status = 'active';
-    if (domainPurchase) state.domains[0].revision = 'a'.repeat(64);
+    if (domainPurchase) {
+        // Submission requires saved contacts, scope and start dates (SubscriptionOpeningPurchase openingDraftRequirement).
+        const today = new Date().toISOString().slice(0, 10);
+        Object.assign(state.domains[0], { revision: 'a'.repeat(64), ownerEmployeeId: 1, responsibleManagerUserId: 2,
+            scopeType: 'organization', startDate: today, billingStartDate: today });
+    }
     await page.route('**/api/v1/**', async route => {
         const request = route.request();
         const url = new URL(request.url());

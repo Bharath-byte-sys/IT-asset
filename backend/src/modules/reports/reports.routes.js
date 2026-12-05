@@ -1,5 +1,7 @@
 'use strict';
 
+const { codesAreProtected } = require('../organization/buh-display-label.js');
+
 const { Router } = require('express');
 const { authenticate } = require('../../middleware/authenticate.js');
 const { authorize } = require('../../middleware/authorize.js');
@@ -34,7 +36,8 @@ function createReportsRoutes(auth, loadPermissions, service = createReportsServi
   }
 
   router.route('/catalog').options(origin).get(origin, authenticateRead, staff, async (_request, response) => {
-    response.json(await service.catalog(await available(response.locals.auth.user)));
+    response.json(await service.catalog(await available(response.locals.auth.user),
+      { hideEmployeeCodes: codesAreProtected(response.locals.auth) }));
   });
   router.route('/:type/export').options(origin).get(origin, authenticateRead, staff, async (request, response) => {
     const definition = await requireReport(request.params.type, response);

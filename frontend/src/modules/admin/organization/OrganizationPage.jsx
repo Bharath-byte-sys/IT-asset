@@ -14,7 +14,7 @@ import { DepartmentStatusDialog } from './DepartmentStatusDialog.jsx';
 import { EmployeeDirectory } from './EmployeeDirectory.jsx';
 import { DirectorySearch, FilterSelect, matches } from './OrganizationFilters.jsx';
 import {
-    buhHeadEmployeeCodeLabel, buhLabel,
+    buhDirectoryLabel, buhHeadEmployeeCodeLabel, buhLabel,
     headEmployeeLabel, organizationCodeLabel, organizationPages,
 } from './organizationPages.js';
 import './organization.css';
@@ -86,7 +86,7 @@ function selectRows(page, data, filters, employeeCodesHidden) {
 }
 
 function OrganizationRow({ page, item, edit, view, updateStatus, home, disabled, developmentPreview, employeeCodesHidden }) {
-    const name = page === 'buh' ? (item.name ?? item.buhCode ?? 'BUH ' + item.id)
+    const name = page === 'buh' ? buhDirectoryLabel(item)
         : item.divisionName ?? item.departmentName;
     const viewButton = view && <ActionIconButton icon={Eye} label="View" aria-haspopup="dialog"
         aria-label={'View ' + name} onClick={event => view(item.id, event.currentTarget)} disabled={disabled}/>;

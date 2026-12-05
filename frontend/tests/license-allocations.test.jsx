@@ -12,6 +12,7 @@ vi.mock('../src/services/auth.service', async importOriginal => {
 });
 
 const path = '/licenses/allocations';
+const bulkPath = path + '/bulk';
 const slugs = { admin: 'admin', it_manager: 'it-manager', business_user: 'business-user' };
 const summary = { activePools: 2, totalPurchased: 20, totalAllocated: 15, totalAvailable: 5,
     utilizationPercentage: 75, unallocatedPercentage: 25 };
@@ -173,7 +174,7 @@ const actionEmployees = [
         employeeCode: 'FIX-075', buhName: 'Recipient BUH', divisionName: 'Recipient Division', departmentName: 'Recipient Department' },
 ];
 
-function openActionRegister({ actions = allActions, beforeWrite } = {}) {
+function openActionRegister({ actions = allActions, beforeWrite, bulkPreview } = {}) {
     const user = { id: '8', email: 'manager@example.test', displayName: 'Fixture Manager', role: 'it_manager' };
     const items = [rows[0], { ...rows[1], status: 'pending' }, rows.at(-1)];
     const histories = new Map();
@@ -192,6 +193,8 @@ function openActionRegister({ actions = allActions, beforeWrite } = {}) {
                 actions, filterOptions,
             } };
         }
+        if (request === bulkPath + '/sources' && bulkPreview) return { data: { items: [bulkPreview.subscription] } };
+        if (request === bulkPath + '/preview' && bulkPreview) return { data: bulkPreview };
         if (request === path + '/lookups') {
             const source = params.kind === 'pools' ? pools : actionEmployees;
             return { data: { items: source.filter(item => item.name.toLowerCase().includes(params.q.toLowerCase())) } };
@@ -203,6 +206,15 @@ function openActionRegister({ actions = allActions, beforeWrite } = {}) {
 
     const post = vi.spyOn(apiClient, 'post').mockImplementation(async (request, payload) => {
         if (beforeWrite) await beforeWrite();
+        if (request === bulkPath + '/confirm' && bulkPreview) {
+            const allocated = payload.sourceKeys.map((key, index) => {
+                const employee = bulkPreview.rows.find(row => row.sourceKey === key);
+                return { ...rows[0], id: 80 + index, employeeId: employee.employeeId, employeeName: employee.employeeName,
+                    emailAddress: employee.email, subscriptionName: bulkPreview.subscription.subscriptionName };
+            });
+            items.unshift(...allocated);
+            return { data: { items: allocated } };
+        }
         const setHistory = (id, type, extra) => histories.set(id, [{
             id: 700 + id, eventType: type, actorName: 'Fixture Manager', occurredAt: '2026-11-05T10:00:00Z',
             remarks: payload.reason, ...extra,
@@ -357,5 +369,93 @@ it('preserves form selections on a concurrent capacity conflict without refreshi
     expect(get.mock.calls.filter(([request]) => request === path)).toHaveLength(1);
     expect(form.getByLabelText('Reason')).toHaveValue('Fixture reason.');
     expect(screen.queryByText(/License allocated\. Effective/)).not.toBeInTheDocument();
+    expect(post).toHaveBeenCalledTimes(1);
+});
+
+const workbookSubscription = { id: 39, subscriptionName: 'Claude Code', vendorName: 'Anthropic', status: 'active' };
+const verifiedPool = { id: 51, licenseTypeName: 'Named User', eligible: true, availableQuantity: 2, purchasedQuantity: 8 };
+const workbookRows = ['matched', 'matched', 'matched', 'unmatched', 'duplicate', 'inactive', 'already_allocated'].map((matchStatus, index) => ({
+    sourceKey: index === 6 ? 'row-5' : 'row-' + (index + 1), employeeId: matchStatus === 'unmatched' ? null : 100 + index,
+    employeeName: matchStatus === 'unmatched' ? null : 'Workbook Employee ' + (index + 1),
+    email: 'workbook' + (index + 1) + '@example.test', departmentName: 'Engineering',
+    divisionName: 'Technology', buhName: 'Fixture BUH', licenseTypeName: 'Named User',
+    matchStatus, selectable: matchStatus === 'matched',
+    flags: index === 6 ? ['already_allocated', 'duplicate'] : matchStatus === 'matched' ? [] : [matchStatus],
+}));
+
+async function openBulkDialog(browser) {
+    await browser.click(await screen.findByRole('button', { name: 'Bulk Allocate Licenses', exact: true }));
+    const dialog = within(await screen.findByRole('dialog', { name: 'Bulk Allocate Licenses' }));
+    await dialog.findByRole('option', { name: /Claude Code.*Anthropic/ });
+    await browser.selectOptions(dialog.getByLabelText('Source subscription'), '39');
+    return dialog;
+}
+
+it('previews workbook matches for a Draft while keeping all allocation controls disabled', async () => {
+    const browser = userEvent.setup();
+    const { post } = openActionRegister({ actions: { ...allActions, bulkAllocate: true }, bulkPreview: {
+        subscription: { ...workbookSubscription, status: 'draft' }, pools: [], pool: null, revision: 'draft-preview',
+        rows: workbookRows.map(row => ({ ...row, licenseTypeName: null, selectable: false })),
+        blocker: 'Workbook entries are grouped for review. Bulk allocation requires an Active subscription with an approved shared contract and verified seats.',
+    } });
+    const dialog = await openBulkDialog(browser);
+    expect(await dialog.findByText('Workbook entries are grouped for review. Bulk allocation requires an Active subscription with an approved shared contract and verified seats.')).toBeVisible();
+    const table = dialog.getByRole('table', { name: 'Source employee matches' });
+    expect(within(table).getAllByRole('columnheader').map(cell => cell.textContent)).toEqual([
+        'Select', 'Employee', 'Email', 'Department', 'Division', 'BUH', 'License Type', 'Match Status',
+    ]);
+    expect(within(table).getByText('Unmatched', { exact: true })).toBeVisible();
+    expect(within(table).getByText('Workbook entry row-4', { exact: true })).toBeVisible();
+    expect(within(table).getAllByRole('checkbox').every(box => box.disabled)).toBe(true);
+    expect(dialog.getByRole('button', { name: 'Confirm allocations' })).toBeDisabled();
+    expect(post).not.toHaveBeenCalled();
+});
+
+it('confirms only selected matched source rows within verified capacity and reloads the register', async () => {
+    const browser = userEvent.setup();
+    const { get, post } = openActionRegister({ actions: { ...allActions, bulkAllocate: true }, bulkPreview: {
+        subscription: workbookSubscription, pools: [verifiedPool], pool: verifiedPool, revision: 'active-preview',
+        rows: workbookRows, blocker: null,
+    } });
+    const dialog = await openBulkDialog(browser);
+    expect(await dialog.findByText('2 of 8 purchased seats available.')).toBeVisible();
+    for (const issue of ['Duplicate source match', 'Inactive employee', 'Already allocated']) {
+        for (const flag of dialog.getAllByText(issue, { exact: true })) {
+            expect(within(flag.closest('tr')).getByRole('checkbox')).toBeDisabled();
+        }
+    }
+    const alreadyAllocated = dialog.getByText('Already allocated', { exact: true }).closest('tr');
+    expect(within(alreadyAllocated).getByText('Duplicate source match', { exact: true })).toBeVisible();
+    await browser.click(dialog.getByRole('checkbox', { name: 'Select Workbook Employee 1', exact: true }));
+    await browser.click(dialog.getByRole('checkbox', { name: 'Select Workbook Employee 2', exact: true }));
+    expect(dialog.getByRole('checkbox', { name: 'Select Workbook Employee 3', exact: true })).toBeDisabled();
+    expect(dialog.getByRole('button', { name: 'Confirm allocations' })).toBeDisabled();
+    fireEvent.change(dialog.getByLabelText('Reason'), { target: { value: '  Workbook allocation verified.  ' } });
+    await browser.click(dialog.getByRole('button', { name: 'Confirm allocations' }));
+    expect(await screen.findByText('2 licenses allocated.')).toBeVisible();
+    expect(post).toHaveBeenCalledExactlyOnceWith(bulkPath + '/confirm', { subscriptionId: 39, poolId: 51,
+        revision: 'active-preview', sourceKeys: ['row-1', 'row-2'], reason: 'Workbook allocation verified.' },
+        { headers: { 'X-CSRF-Token': 'allocation-csrf' } });
+    expect(await screen.findByText('Workbook Employee 1', { exact: true })).toBeVisible();
+    expect(get.mock.calls.filter(([request]) => request === path)).toHaveLength(2);
+});
+
+it('requires a refreshed preview before retrying a bulk confirmation conflict', async () => {
+    const browser = userEvent.setup();
+    const { get, post } = openActionRegister({ actions: { ...allActions, bulkAllocate: true },
+        beforeWrite: () => { throw new ApiError('The preview changed.', 409, 'BULK_ALLOCATION_CONFLICT'); },
+        bulkPreview: { subscription: workbookSubscription, pools: [verifiedPool], pool: verifiedPool, revision: 'active-preview',
+            rows: workbookRows, blocker: null },
+    });
+    const dialog = await openBulkDialog(browser);
+    await browser.click(await dialog.findByRole('checkbox', { name: 'Select Workbook Employee 1', exact: true }));
+    fireEvent.change(dialog.getByLabelText('Reason'), { target: { value: 'Workbook allocation verified.' } });
+    await browser.click(dialog.getByRole('button', { name: 'Confirm allocations' }));
+    expect(await dialog.findByRole('alert')).toHaveTextContent('The preview changed.');
+    expect(dialog.getByRole('button', { name: 'Confirm allocations' })).toBeDisabled();
+    await browser.click(dialog.getByRole('button', { name: 'Refresh preview' }));
+    expect(await dialog.findByRole('checkbox', { name: 'Select Workbook Employee 1', exact: true })).not.toBeChecked();
+    expect(dialog.getByLabelText('Reason')).toHaveValue('Workbook allocation verified.');
+    expect(get.mock.calls.filter(([request]) => request === bulkPath + '/preview')).toHaveLength(2);
     expect(post).toHaveBeenCalledTimes(1);
 });

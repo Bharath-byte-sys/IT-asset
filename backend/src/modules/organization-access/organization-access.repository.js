@@ -1,5 +1,7 @@
 'use strict';
 
+const { buhDisplayLabelSql } = require('../organization/buh-display-label.js');
+
 const { getDatabase } = require('../../config/database.js');
 
 const scopeColumn = new Map([
@@ -33,20 +35,18 @@ function createOrganizationAccessRepository(database = getDatabase) {
           .first('u.employee_id as employeeId'));
       },
 
-      findBusinessDashboardGrants(userId) {
+      findBusinessDashboardGrants(userId, { hideEmployeeCodes = false } = {}) {
         return db('user_organization_scopes as s')
           .leftJoin('departments as d', 'd.id', 's.department_id')
           .leftJoin('divisions as v', 'v.id', db.raw('COALESCE(s.division_id, d.division_id)'))
           .leftJoin('buh_master as b', 'b.id', db.raw('COALESCE(s.buh_id, v.buh_id)'))
-          .leftJoin('employees as code_owner', 'code_owner.employee_code', 'b.buh_code')
           .where('s.user_id', userId)
           .where(builder => builder.whereNull('b.id').orWhere('b.status', 'Active'))
           .select('s.buh_id as buhId', 's.division_id as divisionId', 's.department_id as departmentId',
             db.raw(`CASE
               WHEN s.department_id IS NOT NULL THEN d.department_name
               WHEN s.division_id IS NOT NULL THEN v.division_name
-              ELSE COALESCE(NULLIF(TRIM(b.buh_name), ''), CASE WHEN code_owner.id IS NULL THEN NULLIF(TRIM(b.buh_code), '') END,
-                CONCAT('BUH ', b.id))
+              ELSE ${buhDisplayLabelSql(db, { hideEmployeeCodes })}
             END AS name`))
           .orderBy('s.id');
       },

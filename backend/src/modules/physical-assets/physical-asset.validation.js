@@ -139,25 +139,61 @@ function readMasterGroup(value) {
   return value;
 }
 
-function readMaster(group, input) {
-  if (group === 'categories') {
-    const fields = body(input, ['code', 'name', 'parentId', 'description', 'capitalizationApplicable', 'depreciationApplicable',
-      'defaultUsefulLifeMonths', 'trackingRequired', 'assetCodePrefix', 'status']);
-    const prefix = text(fields.assetCodePrefix, 'Asset ID prefix', { max: 10, pattern: /^[A-Za-z0-9]{1,10}$/u,
-      message: 'Use up to 10 letters or numbers for the Asset ID prefix.' });
-    return {
-      category_code: text(fields.code, 'a category code', { max: 30, required: true, pattern: codePattern, message: codeMessage }),
-      category_name: text(fields.name, 'a category name', { max: 150, required: true }),
-      parent_category_id: id(fields.parentId, 'parent category'),
-      description: longText(fields.description, 'Description', 2000),
-      capitalization_applicable: flag(fields.capitalizationApplicable, 'Capitalization applicable', true),
-      depreciation_applicable: flag(fields.depreciationApplicable, 'Depreciation applicable', true),
-      default_useful_life_months: integer(fields.defaultUsefulLifeMonths, 'a default useful life in months', 1, 600),
-      asset_tracking_required: flag(fields.trackingRequired, 'Individual asset tracking', true),
-      asset_code_prefix: prefix ? prefix.toUpperCase() : 'AST',
-      status: choice(fields.status, 'a status', masterStatuses, { fallback: 'active' }),
-    };
+function readModelSpecifications(input) {
+  if (!Array.isArray(input)) throw invalid('Send model specifications as a list.');
+  const values = input.map(entry => {
+    const { attributeId, value } = body(entry, ['attributeId', 'value']);
+    if (!Object.hasOwn(entry, 'value')) throw invalid('Enter a value for each supplied model specification.');
+    const attribute = id(attributeId, 'model specification', { required: true });
+    const parsed = typeof value === 'boolean' || (typeof value === 'number' && Number.isFinite(value)) ? String(value) : value;
+    return { attributeId: attribute, value: longText(parsed, 'Model specification value', 500) };
+  });
+  if (new Set(values.map(value => value.attributeId)).size !== values.length) {
+    throw invalid('Supply each model specification once.');
   }
+  return values;
+}
+
+function validateModelSpecification(attribute, value) {
+  const label = attribute.attribute_label;
+  if (value === null) return null;
+  if (attribute.data_type === 'date') return date(value, 'a date for ' + label);
+  if (attribute.data_type === 'boolean' && !['true', 'false'].includes(value)) {
+    throw invalid('Select Yes or No for ' + label + '.');
+  }
+  if (attribute.data_type === 'number'
+    && (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/iu.test(value) || !Number.isFinite(Number(value)))) {
+    throw invalid('Enter a number for ' + label + '.');
+  }
+  return value;
+}
+
+function readCategory(input, creating) {
+  const fields = body(input, ['code', 'name', 'parentId', 'description', 'capitalizationApplicable', 'depreciationApplicable',
+    'defaultUsefulLifeMonths', 'trackingRequired', 'assetCodePrefix', 'status']);
+  const code = text(fields.code, 'a category code', { max: 30, required: true, pattern: codePattern, message: codeMessage });
+  const prefix = text(fields.assetCodePrefix, 'Asset ID prefix', { max: 10, pattern: /^[A-Za-z0-9]{1,10}$/u,
+    message: 'Use up to 10 letters or numbers for the Asset ID prefix.' });
+  const values = { category_code: code, category_name: text(fields.name, 'a category name', { max: 150, required: true }) };
+  if (creating || prefix) values.asset_code_prefix = (prefix ?? code.replace(/[^A-Za-z0-9]/gu, '').slice(0, 10)).toUpperCase();
+  if (creating || Object.hasOwn(fields, 'parentId')) values.parent_category_id = id(fields.parentId, 'parent category');
+  if (creating || Object.hasOwn(fields, 'description')) values.description = longText(fields.description, 'Description', 2000);
+  if (creating || fields.capitalizationApplicable != null) {
+    values.capitalization_applicable = flag(fields.capitalizationApplicable, 'Capitalization applicable', false);
+  }
+  if (creating || fields.depreciationApplicable != null) {
+    values.depreciation_applicable = flag(fields.depreciationApplicable, 'Depreciation applicable', false);
+  }
+  if (creating || Object.hasOwn(fields, 'defaultUsefulLifeMonths')) {
+    values.default_useful_life_months = integer(fields.defaultUsefulLifeMonths, 'a default useful life in months', 1, 600);
+  }
+  if (creating || fields.trackingRequired != null) values.asset_tracking_required = flag(fields.trackingRequired, 'Individual asset tracking', true);
+  if (creating || Object.hasOwn(fields, 'status')) values.status = choice(fields.status, 'a status', masterStatuses, { fallback: 'active' });
+  return values;
+}
+
+function readMaster(group, input, { creating = true } = {}) {
+  if (group === 'categories') return readCategory(input, creating);
   if (group === 'manufacturers') {
     const fields = body(input, ['code', 'name', 'website', 'contactEmail', 'contactPhone', 'supportInformation', 'status']);
     return {
@@ -171,7 +207,7 @@ function readMaster(group, input) {
     };
   }
   if (group === 'models') {
-    const fields = body(input, ['name', 'modelNumber', 'manufacturerId', 'categoryId', 'description', 'defaultWarrantyMonths', 'status']);
+    const fields = body(input, ['name', 'modelNumber', 'manufacturerId', 'categoryId', 'description', 'defaultWarrantyMonths', 'status', 'specifications']);
     return {
       model_name: text(fields.name, 'a model name', { max: 150, required: true }),
       model_number: text(fields.modelNumber, 'model number', { max: 100 }),
@@ -180,6 +216,7 @@ function readMaster(group, input) {
       product_description: longText(fields.description, 'Description', 2000),
       default_warranty_months: integer(fields.defaultWarrantyMonths, 'a default warranty in months', 0, 240),
       lifecycle_status: choice(fields.status, 'a lifecycle status', modelLifecycles, { fallback: 'active' }),
+      ...(Object.hasOwn(fields, 'specifications') && { specifications: readModelSpecifications(fields.specifications) }),
     };
   }
   if (group === 'locations') {
@@ -270,6 +307,13 @@ function readAssignment(input) {
   };
 }
 
+// Register Asset > Current assigned employee: optional; when chosen, the new asset is handed over today in its registered condition.
+function readRegistrationAssignment(employeeId, asset) {
+  if (employeeId == null || employeeId === '') return null;
+  if (asset.status !== 'available') throw invalid('Register the asset as Available to assign it to an employee.');
+  return readAssignment({ employeeId, assignedDate: utcToday(), condition: asset.asset_condition });
+}
+
 function readReturn(input) {
   const fields = body(input, ['returnDate', 'condition', 'outcome', 'damageDetails', 'inspectionRemarks', 'returnedItemIds']);
   const condition = choice(fields.condition, 'a physical condition', conditions);
@@ -286,6 +330,49 @@ function readReturn(input) {
   };
 }
 
+// Procurement Draft (PRD §5.5 Section C). Invoice, tax and notes columns stay for the later verified
+// procurement workflow; a draft records only what is known before the invoice arrives.
+const procurementFields = ['vendorId', 'purchaseOrderNumber', 'purchaseDate', 'currency', 'lines'];
+const procurementLineFields = ['modelId', 'quantity', 'unitCost'];
+const MAX_PROCUREMENT_LINES = 50;
+const MAX_PROCUREMENT_QUANTITY = 100000;
+const MAX_TOTAL_CENTS = 10n ** 18n - 1n; // DECIMAL(18,2)
+
+const cents = amount => { const [whole, fraction = ''] = amount.split('.'); return BigInt(whole + fraction.padEnd(2, '0')); };
+const centsText = value => { const digits = String(value).padStart(3, '0'); return digits.slice(0, -2) + '.' + digits.slice(-2); };
+
+function readProcurement(input) {
+  const fields = body(input, procurementFields);
+  if (!Array.isArray(fields.lines) || !fields.lines.length) throw invalid('Add at least one asset model with a quantity and unit cost.');
+  if (fields.lines.length > MAX_PROCUREMENT_LINES) throw invalid('Use ' + MAX_PROCUREMENT_LINES + ' purchase lines or fewer.');
+  let subtotal = 0n;
+  const lines = fields.lines.map((line, index) => {
+    const values = body(line, procurementLineFields);
+    const quantity = integer(values.quantity, 'a quantity', 1, MAX_PROCUREMENT_QUANTITY);
+    if (quantity == null) throw invalid('Enter a quantity.');
+    const unitCost = money(values.unitCost, 'the unit cost');
+    if (unitCost == null) throw invalid('Enter the unit cost.');
+    const lineCents = BigInt(quantity) * cents(unitCost);
+    subtotal += lineCents;
+    if (lineCents > MAX_TOTAL_CENTS || subtotal > MAX_TOTAL_CENTS) throw invalid('The purchase total is too large.');
+    return { line_number: index + 1, model_id: id(values.modelId, 'an asset model', { required: true }), quantity,
+      unit_cost: centsText(cents(unitCost)), tax_amount: '0.00', line_total: centsText(lineCents) };
+  });
+  return {
+    procurement: {
+      vendor_id: id(fields.vendorId, 'a vendor', { required: true }),
+      purchase_order_number: text(fields.purchaseOrderNumber, 'a purchase order number', { max: 60, required: true }),
+      purchase_date: date(fields.purchaseDate, 'the purchase date', { required: true, notFuture: true }),
+      currency: text(fields.currency, 'a currency', { max: 3, required: true, pattern: /^[A-Za-z]{3}$/u,
+        message: 'Use a three-letter currency code.' }).toUpperCase(),
+      subtotal_amount: centsText(subtotal), tax_amount: '0.00', total_amount: centsText(subtotal),
+    },
+    lines,
+  };
+}
+
 module.exports = {
-  invalid, pathId, readMasterGroup, readMaster, readAsset, readAssignment, readReturn, utcToday, masterGroups,
+  invalid, pathId, readMasterGroup, readMaster, validateModelSpecification, readAsset, readAssignment, readRegistrationAssignment, readReturn, readProcurement, utcToday, masterGroups,
+  // Shared field readers for the transfer and disposal approval workflow.
+  fields: { body, text, longText, id, idList, choice, flag, money, date, conditions },
 };

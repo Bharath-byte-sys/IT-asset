@@ -11,6 +11,14 @@ const fixtureClock = Date.parse(fixtureAsOf + 'T00:00:00Z') / 1000;
 const fixtureFinancialReason = 'DASHBOARD FIXTURE / NOT ACTUAL COMPANY EXPENDITURE';
 const fixtureApprovalReference = 'DASHBOARD-FIXTURE-NOT-ACTUAL-' + fixtureMonth;
 const fixtureNotice = 'Development demonstration data \u2014 not actual company expenditure.';
+// BUH dashboard demonstration ledger: a separate, clearly labelled DEMO / PROJECTED dataset that only exists in the
+// dedicated fixture database. Its reason starts with fixtureFinancialReason, so every official reader already treats it
+// as demo data, and its approval reference starts with the excluded DASHBOARD-FIXTURE-NOT-ACTUAL- prefix.
+const buhDemoApprovalReference = 'DASHBOARD-FIXTURE-NOT-ACTUAL-BUH-DEMO';
+const buhDemoReferencePrefix = 'DEMO-BUH-';
+const buhDemoReason = fixtureFinancialReason + ' / BUH DEMO PROJECTED';
+const buhDemoLabel = 'DEMO / PROJECTED';
+const buhDemoNotice = 'Demonstration and projected figures — not approved, invoiced or actual company expenditure.';
 const localHosts = new Set(['localhost', '127.0.0.1', '::1']);
 
 const fixturePresets = Object.freeze([
@@ -69,7 +77,8 @@ function initializeDashboardFixtureConnection(connection, done, useFixtureSetupC
 
 module.exports = {
   fixtureDatabaseName, fixtureBackendPort, fixtureFrontendOrigin, fixtureMonth, fixtureClock, fixtureFinancialReason,
-  fixtureApprovalReference, fixtureNotice, fixturePresets, dashboardFinanceFixtureConfig,
+  fixtureApprovalReference, fixtureNotice, fixturePresets,
+  buhDemoApprovalReference, buhDemoReferencePrefix, buhDemoReason, buhDemoLabel, buhDemoNotice, dashboardFinanceFixtureConfig,
   assertDashboardFinanceFixtureDatabase, dashboardFinanceFixtureEnabled, initializeDashboardFixtureConnection,
   readDatabaseUtcDate, readDashboardFinanceContext,
 };

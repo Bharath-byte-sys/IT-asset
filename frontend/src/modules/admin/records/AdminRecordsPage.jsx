@@ -457,6 +457,7 @@ function RecordsPanel({ definition, loading, records, actions, error, retry, han
       </dialog>
       {subscriptionView && <SubscriptionDetailDialog record={subscriptionView.item} columns={columns}
           onClose={closeSubscriptionView} onLifecycleChanged={retry}
+          onEditDraft={item => { showEditor(subscriptionView.trigger, item); setSubscriptionView(null); }}
           handleSessionError={handleSessionError} workspace={workspace}/>}
       {editor && productEditor && <ProductEditor record={editor.record} onClose={closeEditor}
           handleSessionError={handleSessionError} onSaved={() => {
@@ -469,7 +470,7 @@ function RecordsPanel({ definition, loading, records, actions, error, retry, han
           onSaved={(item, intent) => {
               if (intent === 'activate') {
                   retry();
-                  setSavedStatus('Subscription activated and license pool created.');
+                  setSavedStatus(item?.poolId == null ? 'Subscription activated.' : 'Subscription activated and license pool created.');
               } else if (intent === 'submit') {
                   retry();
                   setSavedStatus(item.subscriptionStatus === 'active' ? 'Subscription activated under the configured policy.'

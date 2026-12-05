@@ -39,6 +39,7 @@ const { sortReportRows } = require('../src/modules/reports/report-sort.js');
 const { createReportsService } = require('../src/modules/reports/reports.service.js');
 const { createSubscriptionRepository } = require('../src/modules/subscriptions/subscription.repository.js');
 const { createSubscriptionService } = require('../src/modules/subscriptions/subscription.service.js');
+const { packDraftNotes } = require('../src/modules/subscriptions/subscription-draft.validation.js');
 const { createCatalogRepository } = require('../src/modules/vendors/catalog.repository.js');
 const { createCatalogService } = require('../src/modules/vendors/catalog.service.js');
 
@@ -324,10 +325,8 @@ async function verifyWorkflow(db, fixture) {
   async function approvePurchase(name, purchasedQuantity, unitPrice, departmentId = null, currency = 'USD') {
     const options = { userId: manager.id, nonDomainOnly: true };
     const draft = await subscriptions.createDraft({ subscriptionName: name, vendorId: vendor.id, productId: product.id,
-      billingCycle: 'monthly', scopeType: departmentId ? 'department' : 'organization', scopeId: departmentId }, options);
-    // The draft editor doesn't set these contacts. Seed them for the notification and renewal checks.
-    await db('subscriptions').where('id', draft.id).update({ owner_employee_id: manager.employeeId,
-      responsible_it_manager_user_id: manager.id });
+      billingCycle: 'monthly', scopeType: departmentId ? 'department' : 'organization', scopeId: departmentId,
+      ownerEmployeeId: manager.employeeId, responsibleManagerUserId: manager.id, startDate: start, billingStartDate: start }, options);
     const saved = await subscriptions.get(draft.id, options);
     const planName = `${name} plan`;
     const pending = await approvals.submitSubscription(manager, draft.id, { revision: saved.revision, planName,
@@ -677,6 +676,149 @@ async function verifyLastSeat(db, { admin, North }) {
   }
 }
 
+async function verifyBulkAllocation(db, { admin, manager, North }) {
+  const [vendorId] = await db('vendors').insert({ vendor_name: 'Fixture Bulk Vendor' });
+  const [categoryId] = await db('product_categories').insert({ category_name: 'Fixture Bulk Category' });
+  const [productId] = await db('products').insert({ vendor_id: vendorId, category_id: categoryId, product_name: 'Fixture Bulk Product' });
+  const [typeId] = await db('license_types').insert({ code: 'PHASE1-BULK', name: 'Fixture Bulk Named Seat', is_exclusive: true });
+  const names = ['Bulk-Alpha', 'Bulk-Beta', 'Bulk-Duplicate', 'Bulk-Inactive', 'Bulk-Assigned', 'Bulk-Last-A', 'Bulk-Last-B', 'Bulk-Account'];
+  const workers = await newEmployees(db, names, North.departmentId);
+  await db('employees').where('id', workers['Bulk-Inactive']).update({ is_active: false });
+  const email = name => 'phase1-' + name.toLowerCase() + '@example.invalid';
+  const rows = [
+    { 'Domain ID': ' ' + email('Bulk-Alpha').toUpperCase() + ' ' },
+    { 'Employee ID': 'PHASE1-Bulk-Beta' },
+    { 'Domain ID': email('Bulk-Duplicate') },
+    { 'Domain ID': email('Bulk-Duplicate') },
+    { 'Domain ID': email('Bulk-Inactive') },
+    { 'Domain ID': 'external-account@example.invalid', 'Dep-Heads': email('Bulk-Alpha') },
+    { 'Domain ID': email('Bulk-Assigned') },
+    { 'Domain ID': email('Bulk-Last-A') },
+    { 'Domain ID': email('Bulk-Last-B') },
+    { 'Domain ID': 'PHASE1-Bulk-Account' },
+  ];
+  const key = index => 'ROW-' + String(index + 1).padStart(3, '0');
+  const internalNotes = packDraftNotes({ scopeType: 'organization' }, null, {
+    recordType: 'service_review', sourceKey: 'BULK-TEST-CONTRACT',
+    workbookSources: rows.map((values, index) => ({ sourceKey: key(index), rowNumber: index + 1, values })),
+  });
+  const [[dates]] = await db.raw("SELECT DATE_FORMAT(UTC_DATE(), '%Y-%m-%d') AS today, " +
+    "DATE_FORMAT(DATE_ADD(UTC_DATE(), INTERVAL 30 DAY), '%Y-%m-%d') AS renewal");
+  const subscriptionFields = { vendor_id: vendorId, product_id: productId, owner_employee_id: manager.employeeId,
+    responsible_it_manager_user_id: manager.id, internal_notes: internalNotes };
+  const termFields = { billing_cycle: 'monthly', start_date: dates.today, billing_start_date: dates.today, renewal_date: dates.renewal };
+  const [id] = await db('subscriptions').insert({ ...subscriptionFields, subscription_name: 'Fixture Bulk Draft', status: 'draft' });
+  await db('subscription_terms').insert({ ...termFields, subscription_id: id });
+  const [unverifiedId] = await db('subscriptions').insert({ ...subscriptionFields,
+    subscription_name: 'Fixture Bulk Without Boundary Approval', status: 'active' });
+  const [unverifiedTermId] = await db('subscription_terms').insert({ ...termFields, subscription_id: unverifiedId });
+  await db('subscription_financial_history').insert({ subscription_term_id: unverifiedTermId, currency: 'USD',
+    unit_price: '25.00', quantity: 4, total_amount: '100.00', monthly_equivalent: '100.00', effective_from: dates.today });
+  const [unverifiedPoolId] = await db('subscription_license_pools').insert({ subscription_id: unverifiedId, license_type_id: typeId,
+    purchased_quantity: 4 });
+  const database = () => db;
+  const allocations = createLicenseAllocationService(createLicenseAllocationRepository(database));
+  const approvals = createApprovalsService({ database });
+  const subscriptions = createSubscriptionService(createSubscriptionRepository(database));
+  const auth = createAuthService(createAuthRepository(database), {});
+  const adminSession = await auth.login('phase1-admin@example.invalid', fixturePassword);
+  const managerSession = await auth.login('phase1-it_manager@example.invalid', fixturePassword);
+  const loadPermissions = (userId, role, requested) => db('users as u').join('roles as r', 'r.id', 'u.role_id')
+    .join('role_permissions as rp', 'rp.role_id', 'r.id').join('permissions as p', 'p.id', 'rp.permission_id')
+    .where({ 'u.id': userId, 'u.status': 'active', 'r.code': role }).whereIn('p.code', requested).pluck('p.code');
+  const app = express();
+  app.use(express.json());
+  app.use('/api/v1', createLicenseAllocationRoutes({ enabled: true, origin, secureCookies: false, service: auth }, loadPermissions, allocations));
+  app.use(errorHandler);
+  const server = app.listen(0, '127.0.0.1');
+  try {
+    await once(server, 'listening');
+    const csrf = randomBytes(32).toString('base64url');
+    const base = 'http://127.0.0.1:' + server.address().port + '/api/v1/licenses/allocations/bulk';
+    async function request(path, body, { session = adminSession, withCsrf = true } = {}) {
+      const response = await fetch(base + path, { method: body ? 'POST' : 'GET', headers: { Origin: origin,
+        'Content-Type': 'application/json', Cookie: 'iam_session=' + session.token + '; iam_csrf=' + csrf,
+        ...(withCsrf && { 'X-CSRF-Token': csrf }) }, body: body && JSON.stringify(body) });
+      return { status: response.status, body: await response.json() };
+    }
+    const draftQuery = '/preview?subscriptionId=' + id;
+    const confirm = (preview, poolId, sourceKeys, extra) => request('/confirm', { subscriptionId: id, poolId,
+      sourceKeys, revision: preview.revision, reason: 'Verified bulk fixture assignment' }, extra);
+    const count = async () => Number((await db('license_allocations').where('subscription_id', id).count('* as count').first()).count);
+
+    const sources = await request('/sources');
+    assert.equal(sources.status, 200, JSON.stringify(sources.body));
+    assert.ok(sources.body.items.some(row => Number(row.id) === id && row.status === 'draft'));
+    assert.equal((await request('/sources', undefined, { session: managerSession })).status, 403);
+    const draft = await request(draftQuery);
+    assert.equal(draft.status, 200, JSON.stringify(draft.body));
+    assert.equal(draft.body.rows.length, 10);
+    assert.ok(draft.body.blocker);
+    assert.ok(draft.body.rows.every(row => !row.selectable));
+    assert.equal(await count(), 0);
+    const unverified = await request('/preview?subscriptionId=' + unverifiedId + '&poolId=' + unverifiedPoolId);
+    assert.equal(unverified.status, 200, JSON.stringify(unverified.body));
+    assert.ok(unverified.body.blocker);
+    assert.ok(unverified.body.rows.every(row => !row.selectable));
+
+    const saved = await subscriptions.get(id, { nonDomainOnly: true });
+    const submitted = await approvals.submitSubscription(manager, id, { revision: saved.revision, planName: 'Verified fixture plan',
+      licenseTypeId: typeId, purchasedQuantity: 4, currency: 'USD', billingCycle: 'monthly', effectiveFrom: dates.today,
+      renewalDate: dates.renewal, unitPrice: '25.00', verified: true, reason: 'Fixture verified shared contract evidence' });
+    await approvals.decide(admin, submitted.item.id, 'approve', { remarks: null });
+    const { id: poolId } = await db('subscription_license_pools').where('subscription_id', id).first('id');
+    await allocations.allocate({ poolId, employeeId: workers['Bulk-Assigned'], effectiveDate: dates.today,
+      reason: 'Existing fixture assignment' }, admin.id);
+
+    const query = draftQuery + '&poolId=' + poolId;
+    const preview = await request(query);
+    assert.equal(preview.status, 200, JSON.stringify(preview.body));
+    assert.equal(preview.body.blocker, null);
+    const bySource = new Map(preview.body.rows.map(row => [row.sourceKey, row]));
+    const expected = ['matched', 'matched', 'duplicate', 'duplicate', 'inactive', 'unmatched',
+      'already_allocated', 'matched', 'matched', 'unmatched'];
+    assert.deepEqual(expected.map((_, index) => bySource.get(key(index))?.matchStatus), expected);
+    assert.equal(bySource.get(key(0)).employeeId, workers['Bulk-Alpha']);
+    assert.equal(bySource.get(key(1)).employeeId, workers['Bulk-Beta']);
+    assert.equal(bySource.get(key(1)).departmentName, 'North Department');
+    assert.equal(bySource.get(key(1)).divisionName, 'North Division');
+    assert.equal(bySource.get(key(1)).licenseTypeName, 'Fixture Bulk Named Seat');
+    assert.ok(bySource.get(key(1)).buhName);
+
+    assert.equal((await confirm(preview.body, poolId, [key(0)], { withCsrf: false })).status, 403);
+    assert.equal((await confirm(preview.body, poolId, [key(0)], { session: managerSession })).status, 403);
+    assert.equal((await confirm(preview.body, poolId, [key(0), key(4)])).status, 409);
+    assert.equal((await confirm(preview.body, poolId, [key(0), key(1), key(7), key(8)])).status, 409);
+    assert.equal(await count(), 1);
+    const confirmed = await confirm(preview.body, poolId, [key(0), key(1)]);
+    assert.equal(confirmed.status, 201, JSON.stringify(confirmed.body));
+    assert.deepEqual(new Set(confirmed.body.items.map(item => item.employeeId)),
+      new Set([workers['Bulk-Alpha'], workers['Bulk-Beta']]));
+    for (const item of confirmed.body.items) {
+      const row = await db('license_allocations').where('id', item.id).first();
+      assert.equal(row.status, 'allocated');
+      assert.equal(row.department_id, North.departmentId);
+      assert.equal(row.division_id, North.divisionId);
+      assert.equal(row.buh_id, North.buhId);
+      assert.ok(await db('license_allocation_history').where({ license_allocation_id: item.id,
+        event_type: 'allocated', actor_user_id: admin.id }).first('id'));
+      const event = await db('audit_logs').where({ record_id: item.id, action: 'license_allocated', actor_user_id: admin.id }).first('new_values');
+      const snapshot = typeof event.new_values === 'string' ? JSON.parse(event.new_values) : event.new_values;
+      assert.equal(snapshot.workbookSourceKey, item.employeeId === workers['Bulk-Alpha'] ? key(0) : key(1));
+    }
+    assert.equal((await confirm(preview.body, poolId, [key(0), key(1)])).status, 409);
+    assert.equal(await count(), 3);
+
+    const refreshed = await request(query);
+    assert.equal(refreshed.status, 200);
+    const race = await Promise.all([confirm(refreshed.body, poolId, [key(7)]), confirm(refreshed.body, poolId, [key(8)])]);
+    assert.deepEqual(race.map(result => result.status).sort(), [201, 409], JSON.stringify(race));
+    assert.equal(await count(), 4);
+  } finally {
+    await new Promise(resolve => { server.close(resolve); server.closeAllConnections(); });
+  }
+}
+
 async function verifyReportPaging(db, { admin, North }) {
   const savedLabels = await db('license_allocations').where({ buh_id: North.buhId }).select('id', 'employee_id', 'buh_name');
   const savedLabel = savedLabels.find(row => row.buh_name?.includes('PHASE1-North'));
@@ -766,6 +908,8 @@ test('Phase 1 integration uses a temporary schema for the full workflow and last
       () => verifyReportPaging(db, fixture));
     await t.test('Product Category audit records normalized changes, protects Domain Registration, and rolls back failed writes',
       () => verifyCategoryAudit(db, fixture.admin));
+    await t.test('bulk workbook allocation verifies boundaries, matches people, posts history, and protects the last seat',
+      () => verifyBulkAllocation(db, fixture));
   } finally {
     if (db) await db.destroy();
     if (created) await owner.raw('DROP DATABASE ??', [schema]);

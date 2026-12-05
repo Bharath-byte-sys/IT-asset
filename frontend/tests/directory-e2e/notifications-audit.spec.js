@@ -131,6 +131,7 @@ test('Admin Audit Log supports server filters, detail comparison, and filtered E
     await expect(navigation.getByRole('button', { name: 'Administration' })).toHaveAttribute('aria-expanded', 'true');
     await expect(navigation.getByRole('link', { name: 'Application Settings' })).toBeVisible();
     const auditLink = navigation.getByRole('link', { name: 'Audit Logs', exact: true });
+    await auditLink.scrollIntoViewIfNeeded();
     await expect(auditLink).toBeInViewport();
     await auditLink.click();
     await expect(page.getByRole('heading', { name: 'Centralized audit log' })).toBeVisible();

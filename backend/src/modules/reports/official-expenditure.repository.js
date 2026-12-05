@@ -1,7 +1,8 @@
 'use strict';
 
 const {
-  readDatabaseUtcDate, readDashboardFinanceContext, fixtureApprovalReference, fixtureMonth, fixtureNotice,
+  readDatabaseUtcDate, readDashboardFinanceContext, dashboardFinanceFixtureEnabled, fixtureApprovalReference, fixtureMonth, fixtureNotice,
+  buhDemoApprovalReference, buhDemoReferencePrefix, buhDemoReason, buhDemoLabel, buhDemoNotice,
 } = require('../../config/dashboard-finance-fixture.js');
 const { demoCondition } = require('../finance/financial-read.service.js');
 const { verifiedDashboardFixturePeriods } = require('../finance/dashboard-fixture-finance.js');
@@ -29,8 +30,8 @@ function reportMonth(date) {
   return date.slice(0, 7) + '-01';
 }
 
-function postedExpenditure(db, filters, fixtureFinance = false) {
-  const rows = db('subscription_cost_allocations as l')
+function ledgerRows(db) {
+  return db('subscription_cost_allocations as l')
     .innerJoin('subscription_cost_allocation_months as m', join =>
       join.on('m.id', 'l.posting_id').andOn('m.subscription_id', 'l.subscription_id').andOn('m.period_month', 'l.period_month'))
     .innerJoin('subscriptions as s', 's.id', 'l.subscription_id')
@@ -38,7 +39,11 @@ function postedExpenditure(db, filters, fixtureFinance = false) {
     .innerJoin('vendors as v', 'v.id', 's.vendor_id')
     .innerJoin('product_categories as pc', 'pc.id', 'p.category_id')
     .whereNotNull('m.posted_at')
-    .whereRaw('CHAR_LENGTH(TRIM(m.approval_reference)) > 0')
+    .whereRaw('CHAR_LENGTH(TRIM(m.approval_reference)) > 0');
+}
+
+function postedExpenditure(db, filters, fixtureFinance = false) {
+  const rows = ledgerRows(db)
     .where(group => {
       group.where(genuine => genuine
         .whereRaw('NOT ??', [demoCondition(db)])
@@ -50,6 +55,21 @@ function postedExpenditure(db, filters, fixtureFinance = false) {
           .whereIn('l.financial_period_id', verifiedDashboardFixturePeriods(db).select('fp.id')));
       }
     });
+  return filterLedger(rows, filters);
+}
+
+// Only the labelled BUH demonstration ledger of the dedicated fixture database. It is never part of postedExpenditure.
+function buhDemoLedger(db, filters) {
+  const rows = ledgerRows(db)
+    .whereRaw('CAST(?? AS BINARY) = ?', ['m.approval_reference', buhDemoApprovalReference])
+    .whereRaw('CAST(?? AS BINARY) LIKE ?', ['s.subscription_reference_id', buhDemoReferencePrefix + '%'])
+    .whereExists(db('subscription_financial_history as dfp')
+      .whereRaw('?? = ??', ['dfp.id', 'l.financial_period_id'])
+      .whereRaw('CAST(?? AS BINARY) LIKE ?', ['dfp.change_reason', buhDemoReason + '%']).select(db.raw('1')));
+  return filterLedger(rows, filters);
+}
+
+function filterLedger(rows, filters) {
   for (const [key, column] of Object.entries(filterColumns)) {
     if (filters[key] != null) rows.where(column, filters[key]);
   }
@@ -267,14 +287,31 @@ async function readPostedUnusedByCurrency(db, { subscriptionIds } = {}, month) {
     .where('l.bucket', 'unused').select('l.currency').sum('l.amount as amount').groupBy('l.currency').orderBy('l.currency');
 }
 
-async function readBusinessExpenditure(db, grants, { buhId, divisionId, departmentId, month } = {}) {
+async function readBusinessExpenditure(db, grants, filters = {}) {
+  return summarizeBusinessLedger(db, grants, filters, await readDatabaseUtcDate(db), postedExpenditure);
+}
+
+// The DEMO / PROJECTED view of the BUH dashboard. Returns null outside the dedicated fixture database, so the main
+// database never exposes or mixes it. Without a month filter it opens on the latest demonstration month.
+async function readBusinessDemoExpenditure(db, grants, filters = {}) {
+  if (!await dashboardFinanceFixtureEnabled(db)) return null;
   const asOf = await readDatabaseUtcDate(db);
+  const latest = await restrictToOrganizationGrants(buhDemoLedger(db, {}), grants,
+    { buh: 'l.buh_id', division: 'l.division_id', department: 'l.department_id' })
+    .max('l.period_month as month').first();
+  const latestMonth = latest?.month ? String(latest.month instanceof Date ? latest.month.toISOString() : latest.month).slice(0, 7) : null;
+  const scoped = filters.month == null && latestMonth ? { ...filters, month: latestMonth } : filters;
+  const report = await summarizeBusinessLedger(db, grants, scoped, asOf, buhDemoLedger);
+  return { ...report, source: 'demo', label: buhDemoLabel, notice: buhDemoNotice };
+}
+
+async function summarizeBusinessLedger(db, grants, { buhId, divisionId, departmentId, month } = {}, asOf, ledger) {
   const currentMonth = month == null ? asOf.slice(0, 7) : (month.length === 7 ? month : asOf.slice(0, 4) + '-' + month.padStart(2, '0'));
   const priorMonth = previousMonth(currentMonth);
   const yearStart = currentMonth.slice(0, 4) + '-01';
   // Filter against the ownership frozen into each approved posting.
   const inScope = (from, to) => restrictToOrganizationGrants(
-    postedExpenditure(db, { buhId, divisionId, departmentId, from, to }),
+    ledger(db, { buhId, divisionId, departmentId, from, to }),
     grants, { buh: 'l.buh_id', division: 'l.division_id', department: 'l.department_id' },
   );
   const currentScope = inScope(currentMonth, currentMonth);
@@ -310,5 +347,5 @@ async function readBusinessExpenditure(db, grants, { buhId, divisionId, departme
   };
 }
 
-module.exports = { isOrganizationExpenditureReport, readFinancialReport, readBusinessExpenditure,
+module.exports = { isOrganizationExpenditureReport, readFinancialReport, readBusinessExpenditure, readBusinessDemoExpenditure,
   readDashboardExpenditure, readPostedUnusedByCurrency };

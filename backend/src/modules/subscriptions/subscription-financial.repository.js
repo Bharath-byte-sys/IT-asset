@@ -1,5 +1,6 @@
 'use strict';
 
+const { AuthError } = require('../auth/auth.service.js');
 const { calculatePurchaseAmounts } = require('../finance/cost-calculation.service.js');
 
 // A price is usable only when exactly one saved period is currently effective.
@@ -20,4 +21,18 @@ function closeOpenFinancialPeriod(db, id, throughDate) {
     .where('effective_from', '<=', throughDate).update({ effective_to: throughDate });
 }
 
-module.exports = { calculatePurchaseAmounts, closeOpenFinancialPeriod, currentFinancialRecord };
+// The caller holds the subscription lock in the transaction that closes and appends periods.
+async function appendFinancialPeriod(db, subscriptionId, values) {
+  const overlap = db('subscription_financial_history as f')
+    .join('subscription_terms as t', 't.id', 'f.subscription_term_id')
+    .where('t.subscription_id', subscriptionId)
+    .where(period => period.whereNull('f.effective_to').orWhere('f.effective_to', '>=', values.effective_from));
+  if (values.effective_to != null) overlap.where('f.effective_from', '<=', values.effective_to);
+  if (await overlap.first('f.id').forUpdate()) {
+    throw new AuthError(409, 'FINANCIAL_PERIOD_OVERLAP',
+      'The financial period overlaps existing history for this subscription. Review the recorded dates.');
+  }
+  return db('subscription_financial_history').insert(values);
+}
+
+module.exports = { appendFinancialPeriod, calculatePurchaseAmounts, closeOpenFinancialPeriod, currentFinancialRecord };

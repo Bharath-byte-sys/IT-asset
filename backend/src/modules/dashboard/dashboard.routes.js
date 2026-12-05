@@ -50,6 +50,9 @@ function createDashboardRoutes(
   router.get(businessPath + '/report', authenticateSession, dashboardAccess, async (request, response) => {
     response.json(await businessDashboard.getReport(response.locals.auth, request.query));
   });
+  router.get(businessPath + '/physical-assets', authenticateSession, dashboardAccess, async (request, response) => {
+    response.set('Cache-Control', 'no-store').json(await businessDashboard.getPhysicalAssets(response.locals.auth, request.query));
+  });
 
   router.use(authenticateSession);
   return router;

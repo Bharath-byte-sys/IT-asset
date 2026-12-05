@@ -2,7 +2,8 @@
 
 const { AuthError } = require('../auth/auth.service.js');
 const { createLicenseAllocationRepository } = require('./license-allocation.repository.js');
-const { readAllocationChange } = require('./license-allocation.validation.js');
+const { readAllocationChange, readAllocationText, readId } = require('./license-allocation.validation.js');
+const { sourceKeyPattern } = require('./license-bulk-allocation-source.js');
 const { portfolioIds, readPortfolioFilters, readPortfolioMode } = require('../dashboard/portfolio-filters.js');
 
 const fields = new Set(['q', 'status', 'licenseTypeId', 'poolId', 'page', 'pageSize']);
@@ -73,6 +74,12 @@ async function mutateAllocation(operation) {
   }
 }
 
+function readBulkInput(value, fields) {
+  if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).some(key => !fields.includes(key))) {
+    throw new AuthError(400, 'INVALID_LICENSE_BULK_REQUEST', 'Use the supported bulk allocation fields.');
+  }
+}
+
 function createLicenseAllocationService(repository = createLicenseAllocationRepository()) {
   return {
     async list(query) {
@@ -86,6 +93,34 @@ function createLicenseAllocationService(repository = createLicenseAllocationRepo
       const item = await withAllocationSchema(() => repository.get(id));
       if (!item) throw new AuthError(404, 'LICENSE_ALLOCATION_NOT_FOUND', 'The allocation could not be found.');
       return item;
+    },
+
+    async bulkSources(query) {
+      readBulkInput(query, []);
+      return withAllocationSchema(() => repository.bulkSources());
+    },
+
+    async bulkPreview(query, options) {
+      readBulkInput(query, ['subscriptionId', 'poolId']);
+      const subscriptionId = readId(query.subscriptionId, 'subscription');
+      const poolId = query.poolId === undefined ? null : readId(query.poolId, 'license pool');
+      return withAllocationSchema(() => repository.bulkPreview({ subscriptionId, poolId }, options));
+    },
+
+    async bulkConfirm(body, actorUserId, audit = {}) {
+      readBulkInput(body, ['subscriptionId', 'poolId', 'sourceKeys', 'revision', 'reason']);
+      const { sourceKeys, revision } = body;
+      if (!Array.isArray(sourceKeys) || !sourceKeys.length || new Set(sourceKeys).size !== sourceKeys.length ||
+          sourceKeys.some(key => typeof key !== 'string' || !sourceKeyPattern.test(key)) ||
+          typeof revision !== 'string' || !/^[a-f0-9]{64}$/u.test(revision)) {
+        throw new AuthError(400, 'INVALID_LICENSE_BULK_REQUEST', 'Select distinct workbook entries from the current allocation preview.');
+      }
+      const input = {
+        subscriptionId: readId(body.subscriptionId, 'subscription'), poolId: readId(body.poolId, 'license pool'),
+        actorUserId: readId(actorUserId, 'operator'), reason: readAllocationText(body.reason, 'a reason', 400),
+        sourceKeys, revision,
+      };
+      return mutateAllocation(() => repository.bulkConfirm(input, audit));
     },
 
     async allocate(body, actorUserId, audit = {}) {

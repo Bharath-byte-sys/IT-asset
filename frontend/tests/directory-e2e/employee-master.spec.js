@@ -90,7 +90,7 @@ async function fixture(page, onImport) {
 test('manages employee details, derived transfer destination, deactivation and explicit exit', async ({ page }) => {
     const { writes } = await fixture(page);
     await page.goto(employeePage);
-    await expect(page.getByRole('columnheader', { name: 'Official Email' })).toBeVisible();
+    await expect(page.getByRole('columnheader', { name: 'Employee', exact: true })).toBeVisible();
     await page.getByRole('button', { name: 'Add Employee', exact: true }).click();
     const add = page.getByRole('dialog', { name: 'Add employee', exact: true });
     await add.getByLabel('Employee ID', { exact: true }).fill('00042');
@@ -107,15 +107,18 @@ test('manages employee details, derived transfer destination, deactivation and e
     await expect(page.getByText('Employee created.', { exact: true })).toBeVisible();
     expect(writes[0]).toEqual(['/employees', { employeeCode: '00042', fullName: 'Jamie Worker',
         workEmail: 'jamie@example.test', departmentId: 21, designation: 'Engineer', reportingManagerId: 1, employmentStatus: 'active' }]);
-    const employee = page.getByRole('row').filter({ has: page.getByRole('cell', { name: '00042', exact: true }) });
-    await expect(employee.getByRole('cell', { name: 'jamie@example.test' })).toBeVisible();
+    const employee = page.getByRole('row').filter({ has: page.getByText('00042', { exact: true }) });
+    await expect(employee.getByText('jamie@example.test', { exact: true })).toBeVisible();
+    await expect(employee.getByRole('cell')).toHaveCount(6);
 
     await employee.getByRole('button', { name: 'Edit Jamie Worker' }).click();
     const edit = page.getByRole('dialog', { name: 'Edit employee', exact: true });
     await expect(edit.getByRole('combobox', { name: 'Department', exact: true })).toHaveCount(0);
     await edit.getByLabel('Designation', { exact: true }).fill('Senior Engineer');
     await edit.getByRole('button', { name: 'Save employee' }).click();
-    await expect(employee.getByRole('cell', { name: 'Senior Engineer', exact: true })).toBeVisible();
+    await expect(edit).toHaveCount(0);
+    // Designation is saved but no longer shown in the directory table.
+    await expect(employee.getByText('Senior Engineer')).toHaveCount(0);
     expect(writes[1]).toEqual(['/employees/2', { fullName: 'Jamie Worker', workEmail: 'jamie@example.test',
         designation: 'Senior Engineer', reportingManagerId: 1 }]);
 
@@ -239,7 +242,7 @@ test('downloads CSV and XLSX templates and previews and confirms only reviewed v
     await dialog.getByRole('button', { name: 'Confirm import (1)', exact: true }).click();
     await expect(dialog.getByText('1 imported, 1 skipped.', { exact: true })).toBeVisible();
     await dialog.getByRole('button', { name: 'Done' }).click();
-    await expect(page.getByRole('cell', { name: validRow.employeeCode, exact: true })).toBeVisible();
+    await expect(page.getByText(validRow.employeeCode, { exact: true })).toBeVisible();
     expect(requests.map(entry => [entry.path, entry.contentType])).toEqual([
         ['/employees/import/preview', csvType], ['/employees/import/preview', workbookType], ['/employees/import/confirm', workbookType],
     ]);

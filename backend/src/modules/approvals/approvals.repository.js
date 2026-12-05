@@ -42,11 +42,11 @@ function activeUsers(db, role, permission) {
   return db('users as u').join('roles as r', 'r.id', 'u.role_id').join('employees as e', 'e.id', 'u.employee_id')
     .join('role_permissions as rp', 'rp.role_id', 'r.id').join('permissions as p', 'p.id', 'rp.permission_id')
     .where({ 'r.code': role, 'p.code': permission, 'u.status': 'active', 'u.password_change_required': false, 'e.is_active': true })
-    .whereNull('u.temporary_password_expires_at').whereNull('e.exit_date');
+    .whereNull('u.temporary_password_expires_at').whereNull('e.exit_date').whereNull('e.archived_at');
 }
 
 function eligibleUser(db, id, role, permission, lock = false) {
-  const query = activeUsers(db, role, permission).where('u.id', id).first('u.id');
+  const query = activeUsers(db, role, permission).where('u.id', id).first('u.id', 'e.full_name as displayName');
   return lock ? query.forShare() : query;
 }
 
@@ -177,6 +177,6 @@ async function readNotifications(db, actorId) {
 }
 
 module.exports = {
-  policyKey, requestBy, eligibleUser, eligibleAdmins, readPolicy, readRequests,
+  policyKey, requestBy, activeUsers, eligibleUser, eligibleAdmins, readPolicy, readRequests,
   readRequestDetail, readSubscriptionHistory, readNotifications, json,
 };

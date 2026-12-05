@@ -6,10 +6,11 @@ const defaultLabel = option => option.name ?? String(option.id);
 
 // One field to search and choose from a paged server list: type to filter, then pick an option.
 // `load(signal, { q, page })` must resolve to `{ items, pagination: { hasNext } }`.
+// Optional `createOption: { label(text), onCreate(text) }` offers a last option to add what was typed when nothing matches it exactly.
 export function SearchableSelect({
     label, placeholder = 'Select an option', load, selected, onChange, optionLabel = defaultLabel,
     isOptionDisabled, handleSessionError, disabled = false, required = false, maxSearchLength = 100,
-    emptyMessage = 'No matching choices.',
+    emptyMessage = 'No matching choices.', createOption,
 }) {
     const id = useId();
     const listId = id + '-options';
@@ -26,9 +27,14 @@ export function SearchableSelect({
     const loadingMore = Boolean(sameSearch && !current);
     const loadedItems = sameSearch?.items ?? [];
     // Optional fields offer the placeholder as a way to clear the choice.
-    const options = [...(!required && selected ? [null] : []), ...loadedItems];
+    const typed = open ? search.trim() : '';
+    const exactMatch = loadedItems.some(item => optionLabel(item).trim().toLowerCase() === typed.toLowerCase()
+        || String(item.name ?? '').trim().toLowerCase() === typed.toLowerCase());
+    const creating = Boolean(createOption && typed && current && !current.error && !exactMatch);
+    const createChoice = creating ? { id: '__create', create: true } : null;
+    const options = [...(!required && selected ? [null] : []), ...loadedItems, ...(createChoice ? [createChoice] : [])];
     const active = open ? options[activeIndex] : undefined;
-    const text = option => option ? optionLabel(option) : placeholder;
+    const text = option => option?.create ? createOption.label(typed) : option ? optionLabel(option) : placeholder;
     const lowerLabel = label.toLowerCase();
 
     useEffect(() => {
@@ -79,6 +85,11 @@ export function SearchableSelect({
     }
 
     function choose(option) {
+        if (option?.create) {
+            close();
+            createOption.onCreate(typed);
+            return;
+        }
         if (option && isOptionDisabled?.(option)) return;
         onChange(option);
         close();
@@ -126,8 +137,9 @@ export function SearchableSelect({
                     if (list.scrollTop + list.clientHeight >= list.scrollHeight - 24) loadMore();
                 }}>
                     {options.map((option, index) => <li key={option ? option.id : ''} id={listId + '-' + index} role="option"
-                        aria-selected={option ? selected != null && String(selected.id) === String(option.id) : false}
-                        aria-disabled={option && isOptionDisabled?.(option) ? true : undefined}
+                        className={option?.create ? 'searchable-select-create' : undefined}
+                        aria-selected={option && !option.create ? selected != null && String(selected.id) === String(option.id) : false}
+                        aria-disabled={option && !option.create && isOptionDisabled?.(option) ? true : undefined}
                         data-active={index === activeIndex || undefined} ref={index === activeIndex ? activeOption : undefined}
                         onClick={() => choose(option)}>{text(option)}</li>)}
                 </ul>
@@ -136,7 +148,7 @@ export function SearchableSelect({
                     <button type="button" className="admin-records-button" onClick={() => setRequest({ ...request })}>
                         Retry {lowerLabel}
                     </button></p>}
-                {current && !current.error && !loadedItems.length && <p role="status">{emptyMessage}</p>}
+                {current && !current.error && !loadedItems.length && !creating && <p role="status">{emptyMessage}</p>}
                 {current?.hasNext && !current.error && <button type="button" className="admin-records-button searchable-select-more"
                     onClick={loadMore}>Show more choices</button>}
             </div>}

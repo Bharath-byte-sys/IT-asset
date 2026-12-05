@@ -1,4 +1,6 @@
 import { expect, test } from '@playwright/test';
+import { randomBytes } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import { staffDashboardFixture, staffDashboardGrants } from '../staff-dashboard-fixture.js';
 
 const contract = {
@@ -8,7 +10,7 @@ const contract = {
 const period = {
     id: 59, currency: 'USD', effectiveFrom: '2024-01-01', effectiveTo: '2024-01-31',
     pricingModel: 'per_seat', quantity: 2, unitPrice: '20.00', totalAmount: '40.00',
-    discountAmount: '0.00', taxPercentage: '0.00',
+    discountAmount: '0.00', taxPercentage: '0.00', exchangeCurrency: 'INR', exchangeRate: '83.1250',
 };
 const cancellationDate = '2025-01-15';
 const pdfFixture = Buffer.from('%PDF-1.4\n% Synthetic browser-download fixture.\n');
@@ -61,7 +63,11 @@ async function useContractFixture(page, role) {
             (url.searchParams.get('status') === 'archived') === (state.status === 'archived') ? [current()] : [],
         } });
         if (path === '/subscriptions/42') return route.fulfill({ json: { item: current(), actions: {} } });
-        if (path === '/subscriptions/42/approval-history') return route.fulfill({ json: { items: [] } });
+        if (path === '/subscriptions/42/approval-history') return route.fulfill({ json: { items: admin ? [{
+            id: 4, requestType: 'subscription', status: 'approved', requesterName: 'Finance requester',
+            requestedAmount: '40.00', currency: 'USD', submittedAt: '2024-01-01T10:00:00Z',
+            decisionAt: '2024-01-02T10:00:00Z', decisionActorName: 'Finance approver', policyRevision: 1, history: [],
+        }] : [] } });
         if (path === '/subscriptions/42/financial') return route.fulfill({ json: {
             subscriptionId: 42, history: [period], current: null, invoiceTotals: [], renewalForecast: null,
         } });
@@ -124,9 +130,11 @@ async function useContractFixture(page, role) {
             return route.fulfill({ json: { item } });
         }
         if (path === '/subscriptions/42/financial-adjustments') {
-            if (method === 'GET') return route.fulfill({ json: { actions: { record: admin, post: false }, items: state.adjustments } });
+            if (method === 'GET') return route.fulfill({ json: { actions: { record: admin, post: false }, items: state.adjustments,
+                recordingBlocker: admin ? null : 'An authorized administrator can record a pending financial adjustment.' } });
             const payload = request.postDataJSON();
-            const item = { ...payload, id: 68, createdBy: 3, createdAt: '2025-01-15T12:00:00.000Z',
+            const item = { ...payload, id: 68, createdBy: 3, createdByName: 'Fixture Finance Admin', createdAt: '2025-01-15T12:00:00.000Z',
+                documentFilename: supportingDocument.originalFilename, originalPeriodFrom: '2025-01-01',
                 status: 'pending_policy', originalValues: period,
                 correctedValues: { ...period, unitPrice: payload.unitPrice, totalAmount: '44.00' } };
             state.adjustments.push(item);
@@ -199,6 +207,7 @@ test('Manager can upload, view and download contract and invoice documents witho
     await details.getByRole('button', { name: 'Upload file', exact: true }).click();
     await details.getByRole('button', { name: 'View ' + name }).click();
     await expect(details.getByRole('region', { name: 'Document details' }).getByText('SHA-256')).toBeVisible();
+    await expect(details.getByRole('region', { name: 'Document details' }).locator('time')).toHaveText('2025-01-10 10:00 UTC');
     const downloadPromise = page.waitForEvent('download');
     await details.getByRole('button', { name: 'Download ' + name }).click();
     const download = await downloadPromise;
@@ -220,13 +229,18 @@ test('Manager can upload, view and download contract and invoice documents witho
     await expect(details.getByRole('button', { name: 'Mark invoice paid' })).toHaveCount(0);
     await details.getByRole('tab', { name: 'Adjustments' }).click();
     await expect(details.getByText('No financial adjustments recorded.')).toBeVisible();
+    await expect(details.getByText('An authorized administrator can record a pending financial adjustment.')).toBeVisible();
     await expect(details.getByRole('button', { name: 'Record adjustment' })).toHaveCount(0);
 });
 
 test('Admin records a documented adjustment without posting official expenditure', async ({ page }) => {
     const state = await useContractFixture(page, 'admin');
     const details = page.getByRole('dialog', { name: 'Fixture Contract' });
+    const approval = details.getByRole('region', { name: 'Approval & History' });
+    await expect(approval.getByText('USD 40.00', { exact: true })).toBeVisible();
+    await expect(approval.getByText('Finance approver', { exact: true })).toBeVisible();
     await details.getByRole('tab', { name: 'Adjustments' }).click();
+    await expect(details.getByText(/Official correction approval and posting are unavailable/u)).toBeVisible();
     await details.getByRole('button', { name: 'Record adjustment' }).click();
     await details.getByRole('combobox', { name: 'Original financial period', exact: true }).selectOption(String(period.id));
     await details.getByRole('combobox', { name: 'Supporting document', exact: true }).selectOption(String(supportingDocument.id));
@@ -237,10 +251,140 @@ test('Admin records a documented adjustment without posting official expenditure
     await details.getByText(/Adjustment #68/).click();
     await expect(details.getByText('Original values', { exact: true })).toBeVisible();
     await expect(details.getByText('Corrected values', { exact: true })).toBeVisible();
+    await expect(details.getByText('Fixture Finance Admin', { exact: true })).toBeVisible();
+    await expect(details.getByText('Correction Evidence.pdf (#5)', { exact: true })).toBeVisible();
+    await expect(details.getByText('83.1250', { exact: true })).toHaveCount(2);
+    await expect(details.getByText('2025-01-15 12:00 UTC', { exact: true })).toBeVisible();
     expect(state.writes).toHaveLength(1);
     expect(state.writes[0].payload).toMatchObject({
         originalPeriodId: period.id, documentId: String(supportingDocument.id), unitPrice: '22.00', quantity: 2,
     });
+});
+
+async function useContractDatabase(page) {
+    const target = new URL(process.env.CONTRACT_FINANCE_BROWSER_API);
+    const session = process.env.CONTRACT_FINANCE_BROWSER_SESSION;
+    const proof = process.env.CONTRACT_FINANCE_BROWSER_PROOF;
+    expect(target.protocol).toBe('http:');
+    expect(target.hostname).toBe('127.0.0.1');
+    expect(session).toMatch(/^[A-Za-z0-9_-]{43}$/u);
+    expect(proof).toMatch(/^[A-Za-z0-9_-]{43}$/u);
+    const check = await fetch(new URL('/contract-finance-fixture', target), { redirect: 'error' });
+    expect(check.ok).toBe(true);
+    expect((await check.json()).proof).toBe(proof);
+    const csrf = randomBytes(32).toString('base64url');
+    const user = { id: '1', role: 'admin', displayName: 'Fixture admin', email: 'admin@example.invalid' };
+    await page.route('**/api/v1/**', async route => {
+        const request = route.request();
+        const url = new URL(request.url());
+        const path = url.pathname.slice('/api/v1'.length);
+        const method = request.method();
+        if (path === '/auth/me') return route.fulfill({ json: { user, passwordChangeRequired: false } });
+        if (path === '/auth/csrf') return route.fulfill({ json: { csrfToken: csrf } });
+        if (path === '/dashboards/admin') return route.fulfill({ json: { user, capabilities: staffDashboardGrants.admin } });
+        if (path === '/notifications') return route.fulfill({ json: { items: [], unreadCount: 0, availableTypes: [],
+            pagination: { page: 1, pageSize: 5, total: 0, totalPages: 1 } } });
+        if (/^\/subscriptions\/\d+\/approval-history$/u.test(path) && method === 'GET') {
+            return route.fulfill({ json: { items: [] } });
+        }
+        const read = /^\/subscriptions(?:\/catalog|\/\d+(?:\/(?:financial|financial-adjustments|documents(?:\/\d+(?:\/download)?)?))?)?$/u.test(path);
+        const write = /^\/subscriptions(?:\/\d+\/(?:documents|financial-adjustments))?$/u.test(path);
+        if (!(method === 'GET' && read) && !(method === 'POST' && write)) return route.fulfill({ status: 404, json: {} });
+        const headers = { Origin: process.env.CONTRACT_FINANCE_BROWSER_ORIGIN, Cookie: 'iam_session=' + session };
+        if (method === 'POST') {
+            const incoming = request.headers();
+            expect(incoming['x-csrf-token']).toBe(csrf);
+            headers.Cookie += '; iam_csrf=' + csrf;
+            headers['X-CSRF-Token'] = csrf;
+            headers['Content-Type'] = incoming['content-type'];
+            if (incoming['x-document-filename']) headers['X-Document-Filename'] = incoming['x-document-filename'];
+        }
+        const result = await fetch(new URL(url.pathname + url.search, target), {
+            method, headers, body: method === 'POST' ? request.postDataBuffer() : undefined, redirect: 'error',
+        });
+        return route.fulfill({ status: result.status, contentType: result.headers.get('content-type') ?? 'application/json',
+            body: Buffer.from(await result.arrayBuffer()) });
+    });
+    await page.goto('/dashboard/admin/subscriptions');
+}
+
+test('Financial input persists through isolated MySQL and appears after reload', async ({ page }) => {
+    test.skip(!process.env.CONTRACT_FINANCE_BROWSER_API, 'Requires the disposable contract finance MySQL fixture.');
+    await useContractDatabase(page);
+    await page.getByRole('button', { name: 'Add Subscription', exact: true }).click();
+    const add = page.getByRole('dialog', { name: 'Add Subscription' });
+    await add.getByLabel('Subscription name').fill('Browser financial draft');
+    for (const [label, choice] of [['Vendor', 'Fixture supplier'], ['Product', 'Fixture software']]) {
+        await add.getByRole('combobox', { name: label, exact: true }).click();
+        await add.getByRole('listbox', { name: label, exact: true }).getByRole('option', { name: choice, exact: true }).click();
+    }
+    await add.getByRole('combobox', { name: 'Billing cycle', exact: true }).selectOption('monthly');
+    await add.getByRole('combobox', { name: 'Currency', exact: true }).selectOption('USD');
+    await add.getByLabel('Monthly amount', { exact: true }).fill('39.00');
+    await add.getByText('Subscription configuration', { exact: true }).click();
+    await add.getByLabel('Plan name').fill('Browser Standard');
+    await add.getByLabel('Subscription start date').fill('2025-01-01');
+    await add.getByLabel('Billing start date').fill('2025-01-01');
+    await add.getByRole('button', { name: 'Save as Draft' }).click();
+    await expect(add).toHaveCount(0);
+
+    const bytes = Buffer.from('Item,Amount\nFixture software,39.00\n');
+    await page.getByRole('button', { name: 'View Browser financial draft', exact: true }).click();
+    const draft = page.getByRole('dialog', { name: 'Browser financial draft' });
+    await expect(draft.getByRole('definition').filter({ hasText: /^Browser Standard$/u })).toBeVisible();
+    const supportingDocuments = draft.getByRole('region', { name: 'Purchase readiness' }).locator('li', { hasText: 'Supporting documents saved' });
+    await expect(supportingDocuments).toHaveAttribute('data-done', 'false');
+    await draft.getByRole('tab', { name: 'Documents' }).click();
+    await draft.getByRole('button', { name: 'Upload document', exact: true }).click();
+    await draft.getByLabel('Document file').setInputFiles({ name: 'Browser contract.csv', mimeType: 'text/csv', buffer: bytes });
+    await draft.getByRole('button', { name: 'Upload file', exact: true }).click();
+    await expect(draft.getByText('Uploaded Browser contract.csv.')).toBeVisible();
+    await draft.getByRole('button', { name: 'View Browser contract.csv', exact: true }).click();
+    await expect(draft.getByRole('region', { name: 'Document details' })).toContainText('Browser contract.csv');
+    const download = page.waitForEvent('download');
+    await draft.getByRole('button', { name: 'Download Browser contract.csv', exact: true }).click();
+    const file = await download;
+    expect(await readFile(await file.path())).toEqual(bytes);
+    await draft.getByRole('tab', { name: 'Overview', exact: true }).click();
+    await expect(supportingDocuments).toHaveAttribute('data-done', 'true');
+    await draft.getByRole('button', { name: 'Close details', exact: true }).click();
+
+    const active = 'Fixture commercial subscription';
+    await page.getByRole('button', { name: 'View ' + active, exact: true }).click();
+    const details = page.getByRole('dialog', { name: active });
+    await details.getByRole('tab', { name: 'Adjustments' }).click();
+    await details.getByRole('button', { name: 'Record adjustment', exact: true }).click();
+    await details.getByRole('combobox', { name: 'Original financial period', exact: true }).selectOption({ index: 1 });
+    await details.getByRole('button', { name: 'Manage supporting documents' }).click();
+    await details.getByRole('button', { name: 'Upload document', exact: true }).click();
+    await details.getByLabel('Document file').setInputFiles({ name: 'Browser rate evidence.csv', mimeType: 'text/csv', buffer: bytes });
+    await details.getByRole('button', { name: 'Upload file', exact: true }).click();
+    await expect(details.getByRole('combobox', { name: 'Supporting document', exact: true }).locator('option:checked'))
+        .toHaveText('Browser rate evidence.csv');
+    await details.getByLabel('Effective date', { exact: true }).fill('2025-01-15');
+    await details.getByLabel('Corrected unit price (USD)').fill('24.00');
+    const reason = 'Browser recorded a corrected rate with supplier evidence.';
+    await details.getByLabel('Reason', { exact: true }).fill(reason);
+    await details.getByRole('button', { name: 'Save pending adjustment' }).click();
+    await expect(details.getByText('Financial adjustment recorded pending accounting policy.')).toBeVisible();
+
+    await page.reload();
+    await page.getByRole('button', { name: 'View ' + active, exact: true }).click();
+    await details.getByRole('tab', { name: 'Adjustments' }).click();
+    const saved = details.locator('details', { hasText: reason });
+    await saved.getByText(/Adjustment #\d+.*2025-01-15.*Pending accounting policy/u).click();
+    await expect(saved.getByText(reason, { exact: true })).toBeVisible();
+    await expect(saved.getByText('Original values', { exact: true })).toBeVisible();
+    await expect(saved.getByText('Corrected values', { exact: true })).toBeVisible();
+    await expect(saved.getByText('Fixture admin', { exact: true })).toBeVisible();
+    await expect(saved.getByText(/Browser rate evidence.csv \(#\d+\)/u)).toBeVisible();
+    await saved.getByRole('button', { name: 'Open supporting document' }).click();
+    await expect(details.getByRole('button', { name: 'Download Browser rate evidence.csv', exact: true })).toBeVisible();
+    await expect(details.getByRole('button', { name: 'Download fixture-evidence.csv', exact: true })).toHaveCount(0);
+    await details.getByRole('button', { name: 'Close details', exact: true }).click();
+    await page.getByRole('button', { name: 'View Browser financial draft', exact: true }).click();
+    await draft.getByRole('tab', { name: 'Documents' }).click();
+    await expect(draft.getByRole('button', { name: 'Download Browser contract.csv', exact: true })).toBeVisible();
 });
 
 test('Admin records an invoice payment through the invoice tab', async ({ page }) => {

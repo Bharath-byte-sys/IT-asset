@@ -19,7 +19,7 @@ function item(data, label) {
     return data.item;
 }
 
-// Phase 2 M4-M5: asset masters, register, assignment and return, persisted in MySQL.
+// Phase 2 M4-M5: asset masters, register, assignment, return and procurement drafts, persisted in MySQL.
 export const physicalAssetApi = {
     async lookups(signal) {
         const data = await read(base + '/lookups', signal);
@@ -46,6 +46,27 @@ export const physicalAssetApi = {
         item(await write('put', base + '/masters/' + encodeURIComponent(group) + '/' + encodeURIComponent(id), payload), 'master record'),
     createAsset: async payload => item(await write('post', base, payload), 'asset'),
     updateAsset: async (id, payload) => item(await write('put', assetPath(id), payload), 'asset'),
+    createProcurement: async payload => item(await write('post', base + '/procurements', payload), 'procurement draft'),
     assignAsset: (id, payload) => write('post', assetPath(id) + '/assignments', payload),
     returnAsset: (id, payload) => write('post', assetPath(id) + '/returns', payload),
+    // Transfer and disposal approval workflow (Phase 2 PRD §5.8, §5.15). Decisions need a configured approver.
+    approvalOverview: signal => read(base + '/approval-overview', signal),
+    approvalSettings: signal => read(base + '/approval-settings', signal),
+    saveApprovalSettings: payload => write('put', base + '/approval-settings', payload),
+    async listTransfers(signal) {
+        const data = await read(base + '/transfers', signal);
+        if (!Array.isArray(data?.items)) throw new Error('The API returned an invalid transfer list.');
+        return data.items;
+    },
+    createTransfer: async payload => item(await write('post', base + '/transfers', payload), 'transfer request'),
+    transferAction: async (id, action, payload = {}) =>
+        item(await write('post', base + '/transfers/' + encodeURIComponent(id) + '/' + action, payload), 'transfer request'),
+    async listDisposals(signal) {
+        const data = await read(base + '/disposals', signal);
+        if (!Array.isArray(data?.items)) throw new Error('The API returned an invalid disposal list.');
+        return data.items;
+    },
+    createDisposal: async payload => item(await write('post', base + '/disposals', payload), 'disposal request'),
+    disposalAction: async (id, action, payload = {}) =>
+        item(await write('post', base + '/disposals/' + encodeURIComponent(id) + '/' + action, payload), 'disposal request'),
 };

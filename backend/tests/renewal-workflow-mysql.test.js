@@ -93,18 +93,24 @@ test('isolated renewal workflows preserve previous finance, protect occupied cap
         const [category] = await trx('product_categories').insert({ category_name: 'Renewal Fixture Software' });
         const [product] = await trx('products').insert({ vendor_id: vendor, category_id: category, product_name: 'Renewal Fixture Product' });
         const [licenseTypeId] = await trx('license_types').insert({ code: 'RENEWAL-FIXTURE', name: 'Renewal Fixture Seats', is_exclusive: false });
+        const approvals = createApprovalsService({ database: () => trx });
+        await approvals.saveSettings(adminUser, {
+          mode: 'disabled', thresholdAmount: null, currency: null, approverUserIds: [approver], expectedRevision: null,
+        });
         const purchase = createSubscriptionPurchaseService(() => trx);
         async function open(name, renewalDate, extra = {}) {
           const [id] = await trx('subscriptions').insert({
             subscription_name: name, vendor_id: vendor, product_id: product, owner_employee_id: owner,
             responsible_it_manager_user_id: actor, internal_notes: packDraftNotes({ scopeType: 'organization', sourceCost: null }),
           });
+          await trx('subscription_terms').insert({ subscription_id: id, billing_cycle: 'monthly',
+            start_date: prior, billing_start_date: prior });
           const saved = await trx('subscriptions as s').where('s.id', id).first(...subscriptionRevisionFields);
           const created = await purchase.activate(id, {
-            revision: draftRevision({ ...saved, billingCycle: null }), planName: 'Original contract', licenseTypeId,
+            revision: draftRevision({ ...saved, billingCycle: 'monthly' }), planName: 'Original contract', licenseTypeId,
             purchasedQuantity: 6, currency: 'USD', billingCycle: 'monthly', effectiveFrom: prior, renewalDate,
             unitPrice: '10.00', reason: 'Hypothetical source record', verified: true,
-          }, actor);
+          }, approver);
           if (Object.keys(extra).length) await trx('subscription_terms').where('id', created.termId).update(extra);
           return created;
         }
@@ -117,7 +123,6 @@ test('isolated renewal workflows preserve previous finance, protect occupied cap
         await setClock(trx, today);
 
         const operator = createRenewalService({ database: () => trx });
-        const approvals = createApprovalsService({ database: () => trx });
         const calendar = await operator.list();
         assert.equal(calendar.asOf, today);
         assert.deepEqual(calendar.summary, {
@@ -146,12 +151,15 @@ test('isolated renewal workflows preserve previous finance, protect occupied cap
           revision: reviewed.revision, decision: 'renewal_approved', reason: 'Unauthorized attempt',
         }, approver, adminUser), { code: 'RENEWAL_APPROVAL_REQUIRED' });
         assert.equal((await operator.detail(main.termId)).renewalStatus, 'review_required');
-        await assert.rejects(operator.submit(main.termId, { revision: reviewed.revision }, actor),
-          error => error.status === 409 && /configur/i.test(error.message));
-        assert.equal(Number((await trx('approval_requests').count('* as total').first()).total), 0);
-        await approvals.saveSettings(adminUser, {
-          mode: 'disabled', thresholdAmount: null, currency: null, approverUserIds: [approver], expectedRevision: null,
-        });
+        const rollback = new Error('Fixture rollback');
+        await assert.rejects(trx.transaction(async branch => {
+          await branch('app_settings').where({ setting_key: 'purchase_approval' }).delete();
+          const unconfigured = createRenewalService({ database: () => branch });
+          await assert.rejects(unconfigured.submit(main.termId, { revision: reviewed.revision }, actor),
+            error => error.status === 409 && /configur/i.test(error.message));
+          assert.equal(Number((await branch('approval_requests').count('* as total').first()).total), 0);
+          throw rollback;
+        }), error => error === rollback);
         const queued = await operator.submit(main.termId, { revision: reviewed.revision }, actor);
         assert.equal(queued.item.approvalRequestStatus, 'pending');
         assert.equal(queued.item.canReview, false);
@@ -282,13 +290,31 @@ test('isolated renewal workflows preserve previous finance, protect occupied cap
         assert.equal((await trx('subscription_financial_history').where('id', main.financialPeriodId).first()).effective_to, null);
         await revoke(trx, { id: reserved, actorUserId: actor, reason: 'Authorized release of hypothetical reservation', revocationDate: today });
 
-        const rollback = new Error('Fixture rollback');
         await assert.rejects(trx.transaction(async branch => {
           await branch('subscription_cost_allocations').insert({ subscription_id: main.subscriptionId, period_month: '2026-11-01',
             allocation_basis: 'organization_wide', amount: '1.00', is_locked: true });
           const withLedger = createRenewalService({ database: () => branch });
           await assert.rejects(withLedger.complete(main.termId, { ...request, revision: (await withLedger.detail(main.termId)).revision }, approver),
             { code: 'RENEWAL_EXPENDITURE_LOCKED' });
+          throw rollback;
+        }), error => error === rollback);
+
+        await assert.rejects(trx.transaction(async branch => {
+          const [conflictingTermId] = await branch('subscription_terms').insert({
+            subscription_id: main.subscriptionId, billing_cycle: 'monthly', status: 'superseded',
+            start_date: today, end_date: today,
+          });
+          await branch('subscription_financial_history').insert({
+            subscription_term_id: conflictingTermId, currency: 'USD', total_amount: '10.00',
+            effective_from: today, effective_to: today,
+          });
+          const withOverlap = createRenewalService({ database: () => branch });
+          const revision = (await withOverlap.detail(main.termId)).revision;
+          await assert.rejects(withOverlap.complete(main.termId, { ...request, revision }, approver),
+            { code: 'FINANCIAL_PERIOD_OVERLAP' });
+          const retained = await branch('subscription_financial_history').where({ id: main.financialPeriodId }).first('effective_to');
+          assert.equal(retained.effective_to, null);
+          assert.equal((await branch('subscription_terms').where({ id: main.termId }).first('status')).status, 'current');
           throw rollback;
         }), error => error === rollback);
 

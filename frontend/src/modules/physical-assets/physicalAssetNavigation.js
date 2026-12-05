@@ -12,7 +12,8 @@ const pages = [
     ['warranty', 'Warranty & AMC', ShieldCheck, true],
     ['maintenance', 'Maintenance', Wrench, true],
     ['depreciation', 'Depreciation', TrendingDown, false],
-    ['disposal', 'Disposal', Archive, false],
+    // IT Managers see disposal requests; requesting needs physical-assets.dispose and deciding a configured approver.
+    ['disposal', 'Disposal', Archive, true],
     ['verification', 'Physical Verification', ClipboardCheck, true],
     ['reports', 'Reports', BarChart3, true],
 ].map(([name, label, icon, manager]) => ({

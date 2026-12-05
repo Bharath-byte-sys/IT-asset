@@ -357,17 +357,17 @@ describe('API authentication routes', () => {
         const search = screen.getByRole('searchbox', { name: 'Assigned BUH head' });
         await browser.type(search, 'synthetic-head-code');
         await browser.click(screen.getByRole('button', { name: 'Search' }));
-        expect(screen.queryByRole('button', { name: 'View BUH 8' })).not.toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: 'View Head: Saved Head' })).not.toBeInTheDocument();
         await browser.clear(search);
         await browser.type(search, 'saved head');
         await browser.click(screen.getByRole('button', { name: 'Search' }));
-        expect(screen.getByRole('button', { name: 'View BUH 8' })).toBeVisible();
+        expect(screen.getByRole('button', { name: 'View Head: Saved Head' })).toBeVisible();
         expect(screen.queryByRole('button', { name: 'View BUH 7' })).not.toBeInTheDocument();
         const status = screen.getByRole('combobox', { name: 'Filter by status' });
         await browser.selectOptions(status, 'Inactive');
-        expect(screen.queryByRole('button', { name: 'View BUH 8' })).not.toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: 'View Head: Saved Head' })).not.toBeInTheDocument();
         await browser.selectOptions(status, 'Active');
-        expect(screen.getByRole('button', { name: 'View BUH 8' })).toBeVisible();
+        expect(screen.getByRole('button', { name: 'View Head: Saved Head' })).toBeVisible();
         await browser.click(screen.getByRole('button', { name: 'Clear search and filters' }));
         const view = screen.getByRole('button', { name: 'View BUH 7' });
         const row = within(view.closest('tr'));
@@ -377,7 +377,7 @@ describe('API authentication routes', () => {
         expect(screen.getAllByRole('columnheader').map(heading => heading.textContent)).toEqual([
             'BUH Head Employee Code', 'Assigned BUH Head', 'Head’s Division', 'Status', 'Actions',
         ]);
-        const assignedRow = within(screen.getByRole('button', { name: 'View BUH 8' }).closest('tr'));
+        const assignedRow = within(screen.getByRole('button', { name: 'View Head: Saved Head' }).closest('tr'));
         expect(assignedRow.getByRole('cell', { name: 'Preview Division', exact: true })).toBeVisible();
         expect(assignedRow.queryByText('SYNTHETIC-HEAD-CODE')).not.toBeInTheDocument();
         expect(assignedRow.getByRole('cell', { name: 'Hidden in preview', exact: true })).toBeVisible();
@@ -397,7 +397,7 @@ describe('API authentication routes', () => {
 
         await browser.click(detail.getByRole('link', { name: 'View all employees' }));
         const employeeRow = await screen.findByRole('row', { name: /Saved Head/ });
-        expect(within(employeeRow).getByRole('cell', { name: 'Hidden in preview', exact: true })).toBeVisible();
+        expect(within(employeeRow).getByText('Hidden in preview', { selector: '.employee-identity__code' })).toBeVisible();
         expect(screen.queryByText('SYNTHETIC-EMPLOYEE')).not.toBeInTheDocument();
         expect(screen.getByText(/Viewing codes requires a permanent IT Admin sign-in/)).toBeVisible();
         const employeeSearch = screen.getByRole('searchbox', { name: 'Employee name', exact: true });
@@ -434,7 +434,7 @@ describe('API authentication routes', () => {
         expect(await detail.findByText('Code unavailable')).toBeVisible();
         await browser.click(detail.getByRole('link', { name: 'View all employees' }));
         const employeeRow = within(await screen.findByRole('row', { name: /Sample Employee/ }));
-        expect(employeeRow.getByRole('cell', { name: 'Not available', exact: true })).toBeVisible();
+        expect(employeeRow.getByText('Not available', { selector: '.employee-identity__code' })).toBeVisible();
         expect(employeeRow.getByRole('cell', { name: 'Inactive', exact: true })).toBeVisible();
         expect(screen.getByRole('searchbox', { name: 'Employee name, ID or email' })).toBeVisible();
     });
@@ -453,7 +453,7 @@ describe('API authentication routes', () => {
         });
         openApp('/dashboard/admin/organization/employees');
         expect(await screen.findByRole('heading', { name: 'Employees', level: 1 }, lazyRouteWait)).toBeInTheDocument();
-        expect(await screen.findByRole('columnheader', { name: 'Employee ID' }, lazyRouteWait)).toBeInTheDocument();
+        expect(await screen.findByRole('columnheader', { name: 'Employee', exact: true }, lazyRouteWait)).toBeInTheDocument();
         expect(await screen.findByText('No employees found.')).toBeInTheDocument();
         expect(screen.getByRole('link', { name: 'Employees' })).toHaveAttribute('aria-current', 'page');
     });
@@ -592,11 +592,11 @@ it('explains protected codes for a permanent Admin while development passwords r
     expect(await screen.findByRole('cell', { name: 'Hidden while development passwords are enabled' })).toBeVisible();
     expect(screen.getByText(/Confirm your permanent Admin login/)).toBeVisible();
     expect(screen.getByRole('searchbox', { name: 'Assigned BUH head' })).toBeVisible();
-    await browser.click(screen.getByRole('button', { name: 'View BUH 1' }));
+    await browser.click(screen.getByRole('button', { name: 'View Head: Synthetic Head' }));
     const dialog = within(await screen.findByRole('dialog', { name: 'BUH details' }));
     expect(await dialog.findByText('Hidden while development passwords are enabled')).toBeVisible();
     await browser.click(dialog.getByRole('link', { name: 'View all employees' }));
-    expect(await screen.findByRole('cell', { name: 'Hidden while development passwords are enabled' })).toBeVisible();
+    expect(await screen.findByText('Hidden while development passwords are enabled', { selector: '.employee-identity__code' })).toBeVisible();
     expect(screen.getByRole('searchbox', { name: 'Employee name', exact: true })).toBeVisible();
     expect(screen.queryByText('Development Preview')).not.toBeInTheDocument();
 });

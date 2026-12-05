@@ -5,7 +5,7 @@ import { organizationApi } from '../../../api/organization.api.js';
 import { Pagination } from '../../../components/common/Pagination.jsx';
 import { usePagination } from '../../../components/common/usePagination.js';
 import { adminHome } from '../admin-navigation.js';
-import { buhHeadEmployeeCodeHeading, buhHeadEmployeeCodeLabel, buhNameLabel, organizationCodeLabel } from './organizationPages.js';
+import { buhHeadEmployeeCodeHeading, buhHeadEmployeeCodeLabel, buhSavedNameLabel, organizationCodeLabel } from './organizationPages.js';
 
 function recordCount(count, noun) {
     return count + ' ' + noun + (count === 1 ? '' : 's');
@@ -256,7 +256,7 @@ export function BuhDetails({ id, onClose, onAssigned, handleSessionError, home =
                     {status === 'ready' && <>
                         <dl className="organization-buh-facts">
                             <div><dt>BUH Code</dt><dd>{organizationCodeLabel(item.buhCode, developmentPreview, employeeCodesHidden)}</dd></div>
-                            <div><dt>BUH Name</dt><dd>{buhNameLabel(item)}</dd></div>
+                            <div><dt>BUH Name</dt><dd>{buhSavedNameLabel(item)}</dd></div>
                             <div><dt>Assigned BUH Head</dt><dd>{item.headEmployee?.fullName ?? '—'}</dd></div>
                             {!employeeCodesHidden && <div>
                                 <dt>{buhHeadEmployeeCodeHeading}</dt>

@@ -1,18 +1,20 @@
 'use strict';
 
 const { eligibleBuh, eligibleDivision, eligibleDepartment } = require('../organization/organization-eligibility.js');
+const { buhDisplayLabelSql } = require('../organization/buh-display-label.js');
 
 function link(id) {
   return id == null ? null : { id };
 }
 
-async function readLookups(db, kind, { buhId, divisionId, departmentId }) {
+async function readLookups(db, kind, { buhId, divisionId, departmentId }, { hideEmployeeCodes = false } = {}) {
   switch (kind) {
     case 'buhs': {
       const rows = await db('buh_master as b').modify(eligibleBuh, 'b')
         .leftJoin('employees as head', 'head.id', 'b.head_employee_id')
-        .select('b.id', 'b.status', 'head.full_name as headName').orderBy('headName').orderBy('b.id');
-      return rows.map(({ id, status, headName }) => ({ id, status, headEmployee: headName ? { fullName: headName } : null }));
+        .select('b.id', 'b.status', 'head.full_name as headName',
+          db.raw(buhDisplayLabelSql(db, { hideEmployeeCodes }) + ' AS name')).orderBy('name').orderBy('b.id');
+      return rows.map(({ id, status, headName, name }) => ({ id, status, name, headEmployee: headName ? { fullName: headName } : null }));
     }
     case 'divisions': {
       const rows = await db('divisions as v').modify(eligibleDivision, 'v').where('v.buh_id', buhId ?? null)

@@ -2,15 +2,22 @@ import { useCallback, useRef, useState } from 'react';
 import { contractApi } from '../../api/subscription-contract.api.js';
 import { getFinancialDetails } from '../../api/financial.api.js';
 import { SubscriptionMoneyInput } from '../admin/records/SubscriptionMoneyInput.jsx';
-import { formatSubscriptionMoney } from '../admin/records/subscriptionPresentation.js';
-import { ContractResourceStatus, stringFields, useContractResource } from './ContractResource.jsx';
+import { formatSubscriptionMoney, subscriptionBillingLabel } from '../admin/records/subscriptionPresentation.js';
+import { ContractResourceStatus, RecordedAt, stringFields, useContractResource } from './ContractResource.jsx';
 import { SubscriptionDocumentDisclosure } from './SubscriptionDocuments.jsx';
 
 const pricePattern = '[0-9]{1,12}([.][0-9]{1,2})?';
 const models = new Set(['fixed', 'per_seat']);
 
 function adjustmentValues(values) {
+    const priceModel = values?.pricingModel;
     return [
+        ['Pricing model', priceModel === 'per_seat' ? 'Per seat' : priceModel === 'fixed' ? 'Fixed' : priceModel],
+        ['Currency', values?.currency],
+        ['Billing cycle', values?.billingCycle ? subscriptionBillingLabel(values.billingCycle) ?? values.billingCycle : null],
+        ...(values?.billingMonths != null ? [['Billing months', values.billingMonths]] : []),
+        ...(values?.exchangeCurrency || values?.exchangeRate != null
+            ? [['Exchange currency', values.exchangeCurrency], ['Exchange rate', values.exchangeRate]] : []),
         ['Quantity', values?.quantity],
         [values?.pricingModel === 'fixed' ? 'Fixed price' : 'Unit price',
             formatSubscriptionMoney(values?.currency, values?.unitPrice, values?.billingCycle, values?.billingMonths) ?? '\u2014'],
@@ -22,18 +29,27 @@ function adjustmentValues(values) {
     ];
 }
 
-function AdjustmentHistory({ items }) {
+function AdjustmentHistory({ items, onOpenEvidence }) {
     if (!items.length) return <p>No financial adjustments recorded.</p>;
     return <div className="contract-stack">
         {items.map(item => <details key={item.id} className="financial-details-period">
             <summary>Adjustment #{item.id} · {item.effectiveDate} · {item.status === 'pending_policy' ? 'Pending accounting policy' : item.status}</summary>
             <dl className="admin-records-details">
-                <div><dt>Original financial period</dt><dd>#{item.originalPeriodId}</dd></div>
-                <div><dt>Supporting document</dt><dd>#{item.documentId}</dd></div>
-                <div><dt>Recorded by</dt><dd>{item.createdBy == null ? 'Unavailable' : 'User #' + item.createdBy}</dd></div>
-                <div><dt>Created at</dt><dd>{item.createdAt}</dd></div>
+                <div><dt>Original financial period</dt><dd>
+                    {['Financial period #' + item.originalPeriodId, item.originalPeriodFrom && 'from ' + item.originalPeriodFrom].filter(Boolean).join(' · ')}
+                </dd></div>
+                {Object.hasOwn(item.originalValues ?? {}, 'effectiveTo') && <div><dt>Original period end</dt>
+                    <dd>{item.originalValues.effectiveTo ?? 'Open-ended'}</dd></div>}
+                <div><dt>Supporting document</dt><dd>{item.documentFilename ? item.documentFilename + ' (#' + item.documentId + ')' : '#' + item.documentId}</dd></div>
+                <div><dt>Recorded by</dt><dd>{item.createdByName || (item.createdBy == null ? 'Unavailable' : 'User #' + item.createdBy)}</dd></div>
+                <div><dt>Created at</dt><dd><RecordedAt value={item.createdAt}/></dd></div>
                 <div><dt>Reason</dt><dd>{item.reason}</dd></div>
             </dl>
+            {onOpenEvidence && item.originalPeriodId != null && item.documentId != null &&
+                <button className="admin-records-button" type="button"
+                    onClick={() => onOpenEvidence({ originalPeriodId: item.originalPeriodId, documentId: item.documentId })}>
+                    Open supporting document
+                </button>}
             <div className="subscription-form-row contract-value-comparison">
                 {[['Original values', item.originalValues], ['Corrected values', item.correctedValues]].map(([title, values]) =>
                     <section key={title}>
@@ -102,7 +118,7 @@ function AdjustmentForm({ subscriptionId, period, handleSessionError, onBusy, on
         <form className="subscription-form" onSubmit={submit}>
             <fieldset className="subscription-form-fields" disabled={saving || documentBusy}>
                 <div className="subscription-form-row">
-                    <label>Effective date<input type="date" name="effectiveDate" defaultValue={period.effectiveFrom} required/></label>
+                    <label>Effective date<input type="date" name="effectiveDate" min={period.effectiveFrom ?? undefined} defaultValue={period.effectiveFrom} required/></label>
                     <label>Corrected quantity<input type="number" name="quantity" min="0" max="2147483647" step="1"
                         defaultValue={period.quantity ?? ''} required/></label>
                 </div>
@@ -169,7 +185,7 @@ function AdjustmentEditor({ subscriptionId, handleSessionError, onBusy, onSave, 
     </div>;
 }
 
-export function SubscriptionAdjustments({ subscriptionId, handleSessionError, onBusy }) {
+export function SubscriptionAdjustments({ subscriptionId, handleSessionError, onBusy, onOpenEvidence }) {
     const load = useCallback(signal => contractApi.adjustments(subscriptionId, signal), [subscriptionId]);
     const resource = useContractResource(load, handleSessionError);
     const [recording, setRecording] = useState(false);
@@ -178,10 +194,13 @@ export function SubscriptionAdjustments({ subscriptionId, handleSessionError, on
 
     return <section className="contract-panel" aria-label="Financial adjustments">
         <h3>Financial adjustments</h3>
-        <p>Official adjustment posting requires an authorized accounting policy.</p>
+        <p>{data?.postingBlocker ?? 'Official correction approval and posting are unavailable. Finance must approve the correction policy and posting authority.'}</p>
         <ContractResourceStatus resource={resource} label="financial adjustments"/>
         {notice && <p role="status">{notice}</p>}
         {data && <>
+            {data.recordingBlocker && <p>{data.recordingBlocker}</p>}
+            {data.actions.record === true && !recording && !data.items.length &&
+                <p>Use Record adjustment to select the original period and provide evidence for the proposed correction.</p>}
             {data.actions.record === true && (recording ? <AdjustmentEditor subscriptionId={subscriptionId}
                 handleSessionError={handleSessionError} onBusy={onBusy} onCancel={() => setRecording(false)}
                 onSave={() => {
@@ -190,7 +209,7 @@ export function SubscriptionAdjustments({ subscriptionId, handleSessionError, on
                     resource.refresh();
                 }}/> : <button className="admin-records-button admin-records-primary" type="button"
                 onClick={() => { setRecording(true); setNotice(''); }}>Record adjustment</button>)}
-            <AdjustmentHistory items={data.items}/>
+            <AdjustmentHistory items={data.items} onOpenEvidence={onOpenEvidence}/>
         </>}
     </section>;
 }

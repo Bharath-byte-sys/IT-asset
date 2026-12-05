@@ -84,7 +84,8 @@ test('invalid financial previews and identifiers fail before a database connecti
 
 async function createFixtureTables(db) {
   const definitions = [
-    ['users', 'id INT UNSIGNED PRIMARY KEY'],
+    ['employees', 'id INT UNSIGNED PRIMARY KEY, full_name VARCHAR(255) NOT NULL'],
+    ['users', 'id INT UNSIGNED PRIMARY KEY, employee_id INT UNSIGNED'],
     ['product_categories', 'id INT UNSIGNED PRIMARY KEY, category_name VARCHAR(80) NOT NULL'],
     ['products', 'id INT UNSIGNED PRIMARY KEY, category_id INT UNSIGNED NOT NULL'],
     ['subscriptions', 'id INT UNSIGNED PRIMARY KEY, product_id INT UNSIGNED NOT NULL, subscription_reference_id VARCHAR(100), pricing_model VARCHAR(30), status VARCHAR(30) NOT NULL'],
@@ -106,6 +107,8 @@ async function createFixtureTables(db) {
 
 async function seedFixture(db) {
   const [[{ today, tomorrow }]] = await db.raw("SELECT UTC_DATE() AS today, DATE_ADD(UTC_DATE(), INTERVAL 1 DAY) AS tomorrow");
+  await db('employees').insert({ id: 1, full_name: 'Fixture Finance Actor' });
+  await db('users').insert({ id: 1, employee_id: 1 });
   await db('product_categories').insert([
     { id: 1, category_name: 'Fixture Software' }, { id: 2, category_name: 'Domain Registration' },
   ]);
@@ -135,7 +138,8 @@ async function seedFixture(db) {
       monthly_equivalent: '6000.00', effective_from: '2025-04-01', effective_to: '2025-04-15',
       exchange_currency: 'USD', exchange_rate: '0.010000000000' },
     { id: 2, subscription_term_id: 2, quantity: 30, pricing_model: 'per_seat', unit_price: '400.00', total_amount: '12000.00',
-      monthly_equivalent: '12000.00', effective_from: '2025-04-16', exchange_currency: 'USD', exchange_rate: '0.012500000000' },
+      monthly_equivalent: '12000.00', effective_from: '2025-04-16', exchange_currency: 'USD', exchange_rate: '0.012500000000',
+      changed_by: 1, change_reason: 'Fixture pricing revision', created_at: db.raw('FROM_UNIXTIME(?)', [Date.parse('2025-04-16T09:30:00.123Z') / 1000]) },
     { id: 3, subscription_term_id: 3, currency: 'EUR', quantity: 0, pricing_model: 'fixed', unit_price: '30000.00',
       total_amount: '30000.00', monthly_equivalent: '10000.00' },
     { id: 4, subscription_term_id: 4, quantity: 0, pricing_model: 'fixed', unit_price: '120000.00',
@@ -202,6 +206,15 @@ test('isolated MySQL verifies read-only periods, invoice actuals, quotes, FX, po
     assert.equal(detail.current.converted.monthlyEquivalentCost, '150.00');
     assert.equal(detail.current.converted.currency, 'USD');
     assert.equal(detail.history.length, 2);
+    assert.equal(detail.history[0].changedBy, 'Fixture Finance Actor');
+    assert.equal(detail.history[0].changedById, 1);
+    assert.equal(detail.history[0].changedAt, '2025-04-16T09:30:00.123Z');
+    assert.equal(detail.history[0].reason, 'Fixture pricing revision');
+    assert.equal(detail.history[0].previousValues.unitPrice, '300.00');
+    assert.equal(detail.history[0].previousValues.quantity, 20);
+    assert.equal(detail.history[0].newValues.unitPrice, '400.00');
+    assert.equal(detail.history[0].newValues.quantity, 30);
+    assert.equal(detail.history[1].previousValues, null);
     assert.equal(detail.history[1].effectiveTo, '2025-04-15');
     assert.equal(detail.history[1].purchaseOrderNumber, 'FIRST-PO');
     assert.equal(detail.history[1].maximumAllowedUsers, 24);
@@ -244,7 +257,10 @@ test('isolated MySQL verifies read-only periods, invoice actuals, quotes, FX, po
     const oneTime = await financials.subscription('8');
     assert.equal(oneTime.current.oneTimeAmount, '800.00');
     assert.equal(oneTime.current.monthlyEquivalentCost, null);
-    await assert.rejects(financials.subscription('9'), { code: 'SUBSCRIPTION_NOT_FOUND' });
+    const domain = await financials.subscription('9');
+    assert.equal(domain.current, null);
+    assert.deepEqual(domain.history, []);
+    assert.deepEqual(domain.invoiceTotals, [{ currency: 'INR', amount: '1100.00' }]);
     await assert.rejects(financials.pool('99'), { code: 'LICENSE_POOL_NOT_FOUND' });
 
     assert.deepEqual(await readDashboardFinancialSummary(db), {

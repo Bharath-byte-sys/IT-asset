@@ -21,11 +21,11 @@ const { readOriginalFilename, validateDocument } = require('../src/modules/subsc
 const { createSubscriptionDocumentService, readDocumentSettings } = require('../src/modules/subscription-documents/subscription-document.service.js');
 const { createSubscriptionDocumentRoutes } = require('../src/modules/subscription-documents/subscription-document.routes.js');
 
-async function pdf() {
+async function pdf(text = 'Isolated test document') {
   const doc = new PDFDocument();
   const chunks = [];
   doc.on('data', chunk => chunks.push(chunk));
-  doc.text('Isolated test document');
+  doc.text(text);
   const end = once(doc, 'end');
   doc.end();
   await end;
@@ -234,9 +234,15 @@ test('isolated MySQL persists, scope-checks and protects document metadata and p
   ];
   const items = [];
   for (const [type, target] of types) {
-    const response = await upload(type, target);
+    const firstUpload = upload(type, target);
+    const retry = type === 'contract' && target == null ? upload(type, target) : null;
+    const [response, repeated] = await Promise.all([firstUpload, retry]);
     assert.equal(response.status, 201, JSON.stringify(await response.clone().json()));
     const { item } = await response.json();
+    if (repeated) {
+      assert.equal(repeated.status, 201);
+      assert.deepEqual((await repeated.json()).item, item);
+    }
     assert.equal(item.documentType, type);
     assert.equal(item.relatedRecordId, target);
     assert.equal(item.fileSize, fixturePdf.length);
@@ -258,6 +264,11 @@ test('isolated MySQL persists, scope-checks and protects document metadata and p
   const managerList = await (await request(base + '?documentType=renewal&relatedRecordId=' + first.renewalId, { token: managerToken })).json();
   assert.equal(managerList.items.length, 1);
   assert.equal(managerList.actions.upload, true);
+  const scopedEvidence = await request(base + '?documentType=financial_adjustment&relatedRecordId=' + first.historyId, { token: managerToken });
+  const managerEvidence = await scopedEvidence.json();
+  assert.equal(managerEvidence.items.length, 1);
+  assert.equal(managerEvidence.actions.upload, false);
+  assert.match(managerEvidence.uploadBlocker, /authorized administrator/u);
   assert.ok(!managerList.options.allowedDocumentTypes.includes('financial_adjustment'));
 
   const contract = items[0];
@@ -280,12 +291,15 @@ test('isolated MySQL persists, scope-checks and protects document metadata and p
   await assert.rejects(db('subscription_documents').where('id', contract.id).del(), { code: 'ER_SIGNAL_EXCEPTION' });
   assert.equal((await db('audit_logs').where({ action: 'document_uploaded', actor_user_id: adminId }).select('id')).length, 6);
   await assert.rejects(service.upload(String(first.id), { documentType: 'contract' },
-    { bytes: fixturePdf, mimeType: 'application/pdf', encodedFilename: 'Fixture.pdf' },
+    { bytes: await pdf('Isolated failed upload fixture'), mimeType: 'application/pdf', encodedFilename: 'Fixture.pdf' },
     { canUpload: true, canUploadAdjustment: true, actorUserId: adminId + managerId + 1000 }), { code: 'ER_NO_REFERENCED_ROW_2' });
   assert.equal((await readdir(storageDirectory)).length, 6);
   assert.equal((await db('subscription_documents').select('id')).length, 6);
   await db('subscriptions').where('id', first.id).update({ status: 'cancelled' });
   await db('subscriptions').where('id', first.id).update({ status: 'archived' });
   assert.equal((await upload('contract', null)).status, 409);
+  const archivedDocuments = await (await request(base, { token: adminToken })).json();
+  assert.equal(archivedDocuments.actions.upload, false);
+  assert.match(archivedDocuments.uploadBlocker, /Archived subscriptions/u);
   assert.equal((await request(base + '/' + contract.id + '/download', { token: managerToken })).status, 200);
 });

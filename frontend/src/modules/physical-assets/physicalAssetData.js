@@ -25,16 +25,17 @@ export const sampleAssets = assets => assets.filter(asset => asset.isSample);
 export const storedValue = label => label ? String(label).trim().toLowerCase().replaceAll(' ', '_') : null;
 export const keyForLabel = (labels, label) => Object.keys(labels).find(key => labels[key] === label) ?? null;
 
-// Preview pages (procurement, transfers, exit clearance, warranty, AMC, maintenance, depreciation, disposal and
-// verification) are later milestones: their entries stay in this browser session and never change a persisted asset.
-export const previewKinds = ['procurement', 'transfers', 'clearance', 'stocktake', 'warranties', 'amc', 'maintenance', 'depreciation', 'disposal'];
+// Preview pages (transfers, exit clearance, warranty, AMC, maintenance, depreciation, disposal and verification) are
+// later milestones: their entries stay in this browser session and never change a persisted asset.
+// Procurement drafts are saved in MySQL (asset_procurements, asset_purchase_lines).
+export const previewKinds = ['transfers', 'clearance', 'stocktake', 'warranties', 'amc', 'maintenance', 'depreciation', 'disposal'];
 
 export function emptyAssetData() {
     return {
         status: 'idle', error: '',
         assets: [], employees: [], organization: [], costCenters: [], vendors: [],
-        masters: { categories: [], manufacturers: [], models: [], locations: [], accessories: [] },
-        records: Object.fromEntries(['assignments', 'returns', ...previewKinds].map(kind => [kind, []])),
-        permissions: { masters: false, register: false, assign: false },
+        masters: { categories: [], manufacturers: [], models: [], locations: [], accessories: [], specificationAttributes: [] },
+        records: Object.fromEntries(['assignments', 'returns', 'procurement', ...previewKinds].map(kind => [kind, []])),
+        permissions: { masters: false, register: false, assign: false, dispose: false },
     };
 }

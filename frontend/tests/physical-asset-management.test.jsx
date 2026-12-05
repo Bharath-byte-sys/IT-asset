@@ -42,22 +42,48 @@ it('saves masters through the API, shows its duplicate error and sends master re
     const user = userEvent.setup();
     await user.click(screen.getByRole('button', { name: 'Add Category' }));
     let dialog = within(screen.getByRole('dialog', { name: 'Add Category' }));
+    const advanced = dialog.getByText('Advanced Settings', { exact: true });
+    expect(advanced.closest('details')).not.toHaveAttribute('open');
+    for (const field of ['Name', 'Code', 'Status']) expect(dialog.getByLabelText(field, { exact: true })).toBeVisible();
+    expect(dialog.getByLabelText(/^Asset ID prefix/)).not.toBeVisible();
+    expect(dialog.getByLabelText('Parent category')).not.toBeVisible();
     editField(dialog, 'Name', 'Media equipment');
     editField(dialog, 'Code', 'lap');
     await user.click(dialog.getByRole('button', { name: 'Save' }));
     expect(await dialog.findByRole('alert')).toHaveTextContent('That code or name is already in use.');
 
+    editField(dialog, 'Code', 'media.equipment');
+    await user.click(advanced);
+    const prefix = dialog.getByLabelText(/^Asset ID prefix/);
+    expect(prefix).toHaveValue('MEDIAEQUIP');
+    expect(dialog.getByLabelText('Capitalization applicable')).not.toBeChecked();
+    expect(dialog.getByLabelText('Depreciation applicable')).not.toBeChecked();
+    fireEvent.change(prefix, { target: { value: 'med' } });
     editField(dialog, 'Code', 'MEDIA');
-    fireEvent.change(dialog.getByLabelText(/^Asset ID prefix/), { target: { value: 'med' } });
+    expect(prefix).toHaveValue('med');
     editField(dialog, 'Parent category', '1');
     await user.click(dialog.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     expect(api.calls.at(-1)).toEqual(['createMaster', 'categories', expect.objectContaining({
         code: 'MEDIA', name: 'Media equipment', parentId: '1', assetCodePrefix: 'med', status: 'active',
-        capitalizationApplicable: true, defaultUsefulLifeMonths: null })]);
+        capitalizationApplicable: false, depreciationApplicable: false, defaultUsefulLifeMonths: null })]);
     expect(store.getSnapshot().masters.categories).toContainEqual(expect.objectContaining({
         name: 'Media equipment', code: 'MEDIA', assetCodePrefix: 'MED', parent: 'Laptop', status: 'Active' }));
     expect(screen.getByRole('status')).toHaveTextContent('Category saved.');
+
+    await user.type(screen.getByRole('searchbox', { name: 'Search categories' }), 'LTP');
+    expect(screen.getByRole('row', { name: /LAP Laptop Active/ })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'View Laptop', exact: true }));
+    dialog = within(screen.getByRole('dialog', { name: 'Laptop' }));
+    expect(dialog.getByText('Subcategories')).toBeInTheDocument();
+    expect(dialog.getByText('Media equipment')).toBeInTheDocument();
+    await user.click(dialog.getByRole('button', { name: 'Close', exact: true }));
+    await user.click(screen.getByRole('button', { name: 'Edit Laptop', exact: true }));
+    dialog = within(screen.getByRole('dialog', { name: 'Edit Category' }));
+    await user.click(dialog.getByText('Advanced Settings', { exact: true }));
+    expect(dialog.queryByRole('option', { name: 'Media equipment' })).toBeNull();
+    expect(dialog.getByLabelText('Parent category', { exact: true })).toHaveValue('');
+    await user.click(dialog.getByRole('button', { name: 'Cancel' }));
 
     await user.click(screen.getByRole('button', { name: 'Models' }));
     await user.click(screen.getByRole('button', { name: 'Edit Fieldbook 14' }));
@@ -68,6 +94,79 @@ it('saves masters through the API, shows its duplicate error and sends master re
     await waitFor(() => expect(store.getSnapshot().masters.models[0].status).toBe('End of sale'));
     expect(api.calls.at(-1)).toEqual(['updateMaster', 'models', 3, expect.objectContaining({
         manufacturerId: '2', categoryId: '1', status: 'end_of_sale' })]);
+});
+
+it('keeps an assigned prefix and saved advanced settings when editing a category code', async () => {
+    const api = createFakePhysicalAssetApi({ masters: fixtureMasters });
+    Object.assign(api.state.categories[0], { assetCodePrefixLocked: true, description: 'Saved hardware policy' });
+    const store = createPhysicalAssetStore({ api });
+    await store.actions.load();
+    renderManagement(store, 'masters');
+    const user = userEvent.setup();
+
+    await user.click(screen.getByRole('button', { name: 'Edit Laptop', exact: true }));
+    const dialog = within(screen.getByRole('dialog', { name: 'Edit Category' }));
+    const advanced = dialog.getByText('Advanced Settings', { exact: true });
+    expect(advanced.closest('details')).not.toHaveAttribute('open');
+    editField(dialog, 'Code', 'LAPTOP');
+    await user.click(advanced);
+    const prefix = dialog.getByLabelText(/^Asset ID prefix/);
+    expect(prefix).toHaveValue('LTP');
+    expect(prefix).toHaveAttribute('readonly');
+    expect(dialog.getByLabelText('Capitalization applicable')).toBeChecked();
+    expect(dialog.getByLabelText('Depreciation applicable')).toBeChecked();
+    expect(dialog.getByLabelText('Default useful life (months)')).toHaveValue(36);
+    await user.click(advanced);
+    await user.click(dialog.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(api.calls.at(-1)).toEqual(['updateMaster', 'categories', 1, expect.objectContaining({
+        code: 'LAPTOP', assetCodePrefix: 'LTP', capitalizationApplicable: true, depreciationApplicable: true,
+        defaultUsefulLifeMonths: 36, description: 'Saved hardware policy', trackingRequired: true,
+    })]);
+    expect(screen.getByRole('row', { name: /LAPTOP Laptop Active/ })).toBeInTheDocument();
+});
+
+it('uses the selected category specification definitions and only saves changed model values', async () => {
+    const api = createFakePhysicalAssetApi({ masters: fixtureMasters });
+    api.state.models[0].specifications = [
+        { attributeId: 11, value: '16.00' },
+        { attributeId: 12, value: 'false' },
+        { attributeId: 13, value: 'Retained value' },
+    ];
+    const lookups = api.lookups;
+    api.lookups = async () => {
+        const data = await lookups();
+        data.masters.specificationAttributes = [
+            { id: 11, categoryId: 1, label: 'Memory', dataType: 'number', unit: 'GB', required: true, status: 'active' },
+            { id: 12, categoryId: 1, label: 'Touchscreen', dataType: 'boolean', status: 'active' },
+            { id: 13, categoryId: 1, label: 'Former specification', dataType: 'text', status: 'inactive' },
+            { id: 14, categoryId: 2, label: 'Screen resolution', dataType: 'text', status: 'active' },
+        ];
+        return data;
+    };
+    const store = createPhysicalAssetStore({ api });
+    await store.actions.load();
+    renderManagement(store, 'masters');
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('button', { name: 'Models' }));
+    await user.click(screen.getByRole('button', { name: 'View Fieldbook 14' }));
+    let dialog = within(screen.getByRole('dialog', { name: 'Fieldbook 14' }));
+    expect(dialog.getByText('16.00')).toBeInTheDocument();
+    expect(dialog.getByText('No', { exact: true })).toBeInTheDocument();
+    expect(dialog.getByText('Retained value')).toBeInTheDocument();
+    await user.click(dialog.getByRole('button', { name: 'Close', exact: true }));
+
+    await user.click(screen.getByRole('button', { name: 'Edit Fieldbook 14' }));
+    dialog = within(screen.getByRole('dialog', { name: 'Edit Model' }));
+    expect(dialog.getByLabelText('Former specification')).toBeDisabled();
+    expect(dialog.queryByLabelText('Screen resolution')).toBeNull();
+    expect(dialog.getByLabelText('Memory (GB)')).toHaveValue(16);
+    editField(dialog, 'Touchscreen', 'true');
+    await user.click(dialog.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(api.calls.at(-1)).toEqual(['updateMaster', 'models', 3, expect.objectContaining({
+        manufacturerId: '2', categoryId: '1', specifications: [{ attributeId: 12, value: 'true' }],
+    })]);
 });
 
 it('tracks a repair as a preview without changing the registered asset', async () => {

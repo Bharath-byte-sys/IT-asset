@@ -72,7 +72,7 @@ async function expectNoPagination(page) {
 async function expectEmployeePage(page, records, number) {
   const start = (number - 1) * 15;
   const expected = records.slice(start, start + 15);
-  await expect(page.locator('tbody tr td:first-child')).toHaveText(expected.map(record => record.employeeCode));
+  await expect(page.locator('tbody tr td:first-child .employee-identity__code')).toHaveText(expected.map(record => record.employeeCode));
   if (records.length <= 15) {
     await expectNoPagination(page);
     return;
@@ -223,8 +223,9 @@ for (const width of [1440, 768, 375]) {
     await expect(page).toHaveURL(/\/organization\/employees$/);
     await expectEmployeePage(page, employees, 1);
     await expectNoPageOverflow(page);
-    const first = page.getByRole('row').filter({ has: page.getByRole('cell', { name: 'SYN-EMP-001', exact: true }) });
-    for (const value of ['Synthetic Employee 1', 'Synthetic Unit 1', 'Synthetic Division 1', 'Synthetic Department 1']) await expect(first.getByRole('cell', { name: value, exact: true })).toBeVisible();
+    const first = page.getByRole('row').filter({ has: page.getByText('SYN-EMP-001', { exact: true }) });
+    await expect(first.getByText('Synthetic Employee 1', { exact: true })).toBeVisible();
+    for (const value of ['Synthetic Unit 1', 'Synthetic Division 1', 'Synthetic Department 1']) await expect(first.getByRole('cell', { name: value, exact: true })).toBeVisible();
     const view = first.getByRole('button', { name: 'View Synthetic Employee 1', exact: true });
     await view.click();
     const employeeDetails = page.getByRole('dialog', { name: 'Employee details' });
@@ -513,7 +514,7 @@ for (const mode of ['preview', 'development-passwords']) {
     await expect(page.getByText('Showing 1\u201315 of 126', { exact: true })).toBeVisible();
     await expect(page.locator('tbody tr')).toHaveCount(15);
     await expect(page.getByRole('cell', { name: /Hidden/ })).toHaveCount(15);
-    await expect(page.getByRole('cell', { name: 'SYN-EMP-001', exact: true })).toHaveCount(0);
+    await expect(page.getByText('SYN-EMP-001', { exact: true })).toHaveCount(0);
     await expect(page.getByRole('searchbox', { name: 'Employee name', exact: true })).toBeVisible();
     await page.getByRole('button', { name: 'View Synthetic Employee 1', exact: true }).click();
     const details = page.getByRole('dialog', { name: 'Employee details' });
@@ -522,7 +523,7 @@ for (const mode of ['preview', 'development-passwords']) {
     await page.keyboard.press('Escape');
     await pageControls(page).next.click();
     await expect(page.getByText('Showing 16\u201330 of 126', { exact: true })).toBeVisible();
-    await expect(page.getByRole('cell', { name: 'Synthetic Employee 16', exact: true })).toBeVisible();
+    await expect(page.getByText('Synthetic Employee 16', { exact: true })).toBeVisible();
     await expect(page.getByRole('cell', { name: /Hidden/ })).toHaveCount(15);
     await page.reload();
     await expect(page.getByRole('cell', { name: /Hidden/ })).toHaveCount(15);

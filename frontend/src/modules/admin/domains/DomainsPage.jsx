@@ -119,9 +119,15 @@ export function DomainsPage({ workspace }) {
         setQuery(current => ({ ...current }));
     }
 
-    function onSaved(item) {
-        setSavedNotice(dialog.mode === 'activate' || item?.subscriptionStatus === 'active' ? 'Domain activated.'
-            : ['submit', 'prepare'].includes(dialog.mode) ? 'Domain submitted for approval.'
+    function onSaved(item, intent) {
+        if (intent === 'draft') {
+            setSavedNotice(item?.status === 'active' ? 'Domain details saved.' : 'Domain draft saved.');
+            closeDialog();
+            refresh();
+            return;
+        }
+        setSavedNotice(intent === 'activate' || dialog.mode === 'activate' || item?.subscriptionStatus === 'active' ? 'Domain activated.'
+            : intent === 'submit' || ['submit', 'prepare'].includes(dialog.mode) ? 'Domain submitted for approval.'
                 : item?.status === 'active' ? 'Domain details saved.' : 'Domain draft saved.');
         closeDialog();
         refresh();
@@ -190,10 +196,11 @@ export function DomainsPage({ workspace }) {
             </div>}
 
             {dialog?.mode === 'view' && <SubscriptionDetailDialog domain record={dialog.record} columns={columns}
-                onClose={closeDialog} onLifecycleChanged={refresh} handleSessionError={handleSessionError} workspace={workspace}/>}
+                onClose={closeDialog} onLifecycleChanged={refresh} onEditDraft={item => openDialog('edit', dialog.trigger, item)}
+                handleSessionError={handleSessionError} workspace={workspace}/>}
             {dialog && dialog.mode !== 'view' && <SubscriptionEditor domain record={dialog.record} onClose={closeDialog}
                 activation={dialog.mode === 'activate'} submission={dialog.mode === 'submit'} preparation={dialog.mode === 'prepare'}
-                onSaved={onSaved} handleSessionError={handleSessionError} workspace={workspace}/>}
+                onSaved={onSaved} listActions={data?.actions} onDraftPersisted={refresh} handleSessionError={handleSessionError} workspace={workspace}/>}
         </section>
     </div>;
 }

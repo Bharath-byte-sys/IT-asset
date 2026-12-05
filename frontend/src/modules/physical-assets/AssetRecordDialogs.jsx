@@ -1,5 +1,6 @@
 import { X } from 'lucide-react';
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { SearchableSelect } from '../../components/common/SearchableSelect.jsx';
 import { assetConditions, capitalizationLabels, depreciationLabels, registrationStatuses, titleLabel } from './physicalAssetData.js';
 import './asset-operations.css';
 
@@ -126,6 +127,20 @@ function departmentIdFor(organization, ownership, asset) {
     return asset && asset.department === ownership.department && asset.division === ownership.division ? String(asset.departmentId ?? '') : '';
 }
 
+const employeePageSize = 25;
+export const employeeOptionLabel = employee => employee.name + ' — ' + employee.id;
+
+// Searches the eligible active employees already loaded from the Phase 1 employee master by name, Employee ID or email.
+export function useEmployeeChoices(employees) {
+    return useCallback(async (_signal, { q, page }) => {
+        const term = q.trim().toLocaleLowerCase();
+        const matches = employees.filter(employee => !term || [employee.name, employee.id, employee.email]
+            .some(value => String(value ?? '').toLocaleLowerCase().includes(term)));
+        const start = (page - 1) * employeePageSize;
+        return { items: matches.slice(start, start + employeePageSize), pagination: { hasNext: matches.length > start + employeePageSize } };
+    }, [employees]);
+}
+
 export function AssetForm({ asset, data, onSave, onClose }) {
     const [categoryId, setCategoryId] = useState(asset?.categoryId ?? '');
     const [manufacturerId, setManufacturerId] = useState(asset?.manufacturerId ?? '');
@@ -135,6 +150,10 @@ export function AssetForm({ asset, data, onSave, onClose }) {
     });
     const [error, setError] = useState('');
     const [pending, setPending] = useState(false);
+    const [assignee, setAssignee] = useState(null);
+    const [registrationStatus, setRegistrationStatus] = useState(registrationStatuses[0]);
+    const assignableEmployees = useMemo(() => data.employees.filter(employee => employee.active !== false && !employee.exitDate), [data.employees]);
+    const loadEmployees = useEmployeeChoices(assignableEmployees);
     const models = data.masters.models.filter(item => item.manufacturerId === manufacturerId && item.categoryId === categoryId);
     const title = asset ? 'Edit Asset' : 'Register Asset';
     // Ownership stays editable while assigned; only the physical location follows Return or Transfer.
@@ -162,6 +181,17 @@ export function AssetForm({ asset, data, onSave, onClose }) {
             return;
         }
         Object.assign(values, { categoryId, manufacturerId, modelId, departmentId });
+        if (!asset && assignee) {
+            if (!assignee.department) {
+                setError('This employee has no active Department in the employee master. Update the employee record first.');
+                return;
+            }
+            if (values.status !== registrationStatuses[0]) {
+                setError('Register the asset as Available to assign it to an employee.');
+                return;
+            }
+            values.assignedEmployeeId = String(assignee.recordId);
+        }
         // An assigned asset keeps its location; Return or Transfer moves it.
         if (locationLocked) values.locationId = asset.locationId;
         setError('');
@@ -217,12 +247,25 @@ export function AssetForm({ asset, data, onSave, onClose }) {
                     placeholder="No custodian"/>
                 <AssetField label="Location" name="locationId" required choices={activeChoices(data.masters.locations, asset?.locationId)}
                     defaultValue={asset?.locationId ?? ''} disabled={locationLocked}/>
-                <AssetField label="Current assigned employee" value={asset?.employee || 'Unassigned'} readOnly/>
+                {asset ? <>
+                    <AssetField label="Current assigned employee" value={asset.employee ? employeeOptionLabel({ name: asset.employee, id: asset.employeeId })
+                        : 'Unassigned'} readOnly/>
+                    {asset.employee && <p>Use Transfers &amp; Returns to change who holds this asset.</p>}
+                </> : <SearchableSelect label="Current assigned employee" placeholder="Unassigned — search name, Employee ID or email"
+                    load={loadEmployees} selected={assignee} onChange={setAssignee} optionLabel={employeeOptionLabel}
+                    isOptionDisabled={employee => !employee.department} emptyMessage="No matching active employee."/>}
+                {!asset && assignee && <AssetFacts entries={[["Assigned employee's BUH", assignee.buh],
+                    ["Assigned employee's Division", assignee.division], ["Assigned employee's Department", assignee.department]]}/>}
+                {!asset && assignee && <p role="status">{assignee.department
+                    ? 'The asset is registered and assigned to this employee. The owning organization above stays as selected.'
+                    : 'This employee has no active Department in the employee master and cannot be assigned an asset.'}</p>}
                 {locationLocked && <p>Ownership is separate from the assigned employee. Use Transfers & Returns to change the location of an assigned asset.</p>}
             </AssetFormSection>
             <AssetFormSection title="Lifecycle">
                 {asset ? <AssetField label="Asset status" readOnly value={asset.status}/>
-                    : <AssetField label="Asset status" name="status" choices={registrationStatuses} required defaultValue="Available"/>}
+                    : <AssetField label="Asset status" name="status" choices={registrationStatuses} required value={assignee ? registrationStatuses[0] : registrationStatus}
+                        disabled={Boolean(assignee)} onChange={event => setRegistrationStatus(event.target.value)}/>}
+                {!asset && assignee && <input type="hidden" name="status" value={registrationStatuses[0]}/>}
                 <AssetField label="Condition" name="condition" choices={assetConditions} required defaultValue={asset?.condition || 'Good'}/>
                 <AssetField label="Capitalization" name="capitalization" required
                     choices={[capitalizationLabels.pending, capitalizationLabels.not_capitalized]}
@@ -278,6 +321,7 @@ export function AssetDetail({ asset, data, actions, onClose }) {
         ['Technical details', [['MAC address', asset.macAddress], ['IP address', asset.ipAddress],
             ['Configuration and specifications', asset.configuration]]],
         ['Procurement', [['Purchase date', asset.purchaseDate], ['Purchase cost', assetMoney(asset.purchaseValue, asset.currency)],
+            ['Warranty expiry', asset.warrantyEnd || 'Not recorded'],
             ['Vendor', asset.vendor], ['Purchase order number', asset.poNumber], ['Invoice number', asset.invoiceNumber]]],
         ['Organizational ownership', [['BUH', asset.buh], ['Division', asset.division], ['Department', asset.department],
             ['Cost center', asset.costCenter], ['Location', asset.location], ['Custodian', asset.custodian]]],

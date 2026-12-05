@@ -1,10 +1,13 @@
-import { useCallback, useEffect, useId, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { getBusinessUserReport, getBusinessUserScope } from '../../api/dashboard.api.js';
 import { ApiError } from '../../api/client.js';
 import { AdminDataTable } from '../admin/records/AdminDataTable.jsx';
 import { formatFinanceAmount, formatFinanceMoney } from '../finance/finance-presentation.js';
 import { useAuth } from '../auth/AuthContext.jsx';
 import { BuhExpenditureChart } from './BuhExpenditureChart.jsx';
+import { DashboardFilter, DashboardNotice, ScopeFilterBar, departmentOptions } from './BuhDashboardShared.jsx';
+import { BuhPhysicalAssets } from './BuhPhysicalAssets.jsx';
 import './business-user-dashboard.css';
 
 const monthNames = [
@@ -13,14 +16,11 @@ const monthNames = [
 ];
 const monthOptions = monthNames.map((name, index) => ({ id: index + 1, name }));
 const defaultFilters = { divisionId: '', departmentId: '', month: '' };
-const grantGroups = [
-    ['buh', 'BUH grants'], ['division', 'Division grants'], ['department', 'Department grants'],
-];
 const expenditureCards = [
     ['currentMonth', 'Current Month Expenditure'],
     ['previousMonth', 'Previous Month Expenditure'],
     ['yearToDate', 'Year-to-Date Expenditure'],
-    ['monthChange', 'Month-over-Month Change'],
+    ['monthChange', 'Monthly Cost Change'],
 ];
 const expenditureBreakdowns = [
     ['monthly', 'Monthly Expenditure Trend', 'Month'],
@@ -28,33 +28,13 @@ const expenditureBreakdowns = [
     ['departments', 'Department-wise Expenditure', 'Department'],
     ['categories', 'Subscription Category-wise Expenditure', 'Category'],
     ['vendors', 'Vendor-wise Expenditure', 'Vendor'],
-    ['subscriptions', 'Subscription-wise Expenditure', 'Subscription'],
 ];
-const categoryColumns = ['Subscription category', 'Currency', 'Current month cost', 'Previous month cost', 'Variance', 'Variance %'];
+const categoryColumns = ['Category', 'Currency', 'Current Month Cost', 'Previous Month Cost', 'Variance', 'Variance %'];
 const subscriptionColumns = ['Subscription', 'Product', 'Vendor', 'Category', 'Division', 'Department'];
-const noExpenditure = 'No approved expenditure for this selection.';
+const notPosted = 'Not posted';
 const notAvailable = '\u2014';
 
-function DashboardFilter({ id, label, placeholder, value = '', options = [], onChange, disabled, description }) {
-    return <div className="buh-filter">
-        <label htmlFor={id}>{label}</label>
-        <select id={id} value={value} disabled={disabled}
-            aria-describedby={description ? id + '-description' : undefined}
-            onChange={onChange ? event => onChange(event.target.value) : undefined}>
-            <option value="">{placeholder}</option>
-            {options.map(option => <option key={option.id} value={option.id}>{option.name}</option>)}
-        </select>
-        {description && <p id={id + '-description'}>{description}</p>}
-    </div>;
-}
-
-function DashboardNotice({ message, retry }) {
-    return <div className="dashboard-card buh-notice">
-        <p role={retry ? 'alert' : 'status'}>{message}</p>
-        {retry && <button type="button" className="dashboard-secondary" onClick={retry}>Try again</button>}
-    </div>;
-}
-
+// An empty ledger is explained once in the Summary notice; cards then show a neutral "Not posted", never a zero or estimate.
 function ExpenditureCard({ title, amounts, period, unavailable, comparison }) {
     return <div className="dashboard-card buh-metric">
         <h3>{title}</h3>
@@ -64,14 +44,14 @@ function ExpenditureCard({ title, amounts, period, unavailable, comparison }) {
                 <strong>{formatFinanceMoney(currency, amount) ?? 'Unavailable'}</strong>
                 {comparison && percentage != null && <span>{percentage}%</span>}
             </li>)}
-        </ul> : <p className="buh-empty-metric">{comparison ? 'No comparable posted periods.' : noExpenditure}</p>}
+        </ul> : <p className="buh-empty-metric">{comparison ? 'No comparable posted months' : notPosted}</p>}
     </div>;
 }
 
 function CategoryComparison({ rows, periods, unavailable }) {
     const heading = useId();
     return <section className="dashboard-card buh-active-subscriptions" aria-labelledby={heading}>
-        <h2 id={heading}>Monthly category comparison</h2>
+        <h2 id={heading}>Current vs Previous Month by Category</h2>
         {unavailable ? <p>Unavailable</p> : rows?.length ? <>
             <p className="buh-comparison-note">
                 {periods.currentMonth && periods.previousMonth && <>{periods.currentMonth} compared with {periods.previousMonth}. </>}
@@ -86,7 +66,7 @@ function CategoryComparison({ rows, periods, unavailable }) {
                     <td>{row.variancePercentage == null ? notAvailable : row.variancePercentage + '%'}</td>
                 </tr>)}
             </AdminDataTable>
-        </> : <p>{noExpenditure}</p>}
+        </> : <p>No category has posted expenditure in either month.</p>}
     </section>;
 }
 
@@ -94,14 +74,14 @@ function ActiveSubscriptions({ items }) {
     const heading = useId();
     return <section className="dashboard-card buh-active-subscriptions" aria-labelledby={heading}>
         <h2 id={heading}>Active subscriptions in scope</h2>
-        {items.length ? <AdminDataTable headingId={heading} columns={subscriptionColumns}
+        <AdminDataTable headingId={heading} columns={subscriptionColumns}
             className="buh-active-subscriptions-table" paginationKey={items}>
             {items.map(item => <tr key={item.id}>
                 <td>{item.subscriptionName ?? notAvailable}</td><td>{item.productName ?? notAvailable}</td>
                 <td>{item.vendorName ?? notAvailable}</td><td>{item.categoryName ?? notAvailable}</td>
                 <td>{item.divisionName ?? notAvailable}</td><td>{item.departmentName ?? notAvailable}</td>
             </tr>)}
-        </AdminDataTable> : <p>No active subscriptions match the selected organization scope.</p>}
+        </AdminDataTable>
     </section>;
 }
 
@@ -114,45 +94,73 @@ function ExpenditureReport({ report, showDivisionBreakdown }) {
         yearToDate: yearStart && currentMonth ? yearStart + ' to ' + currentMonth : null,
         monthChange: previousMonth && currentMonth ? previousMonth + ' to ' + currentMonth : null,
     };
-    const posted = expenditure.postedActiveSubscriptions;
-    const hasPostedCount = Number.isSafeInteger(posted?.count) && posted.count >= 0;
     const activeCount = Number.isSafeInteger(active.count) && active.count >= 0
         ? active.count : Array.isArray(active.items) ? active.items.length : null;
+    const empty = !unavailable && expenditure.status === 'empty';
     return <>
         <section aria-labelledby="buh-summary-heading" className="buh-report-section">
             <h2 id="buh-summary-heading">Summary</h2>
             {unavailable ? <p>No verified expenditure data available.</p> : expenditure.status === 'empty'
-                ? <p>No approved expenditure has been posted for the selected organization and period.</p>
+                ? <div className="buh-empty-state" role="status">
+                    <strong>No approved expenditure posted</strong>
+                    <span>For the selected organization and period, official expenditure needs a Finance-approved accounting
+                        policy and posted cost allocations. Unverified source prices are excluded.</span>
+                </div>
                 : <p>Approved, posted ledger amounts in their recorded currencies{report.reporting?.basis === 'calendar'
                     ? ' using the calendar year' : ''}.</p>}
             <div className="buh-summary-grid">
                 {expenditureCards.map(([key, title]) => <ExpenditureCard key={key} title={title} period={periods[key]}
                     amounts={expenditure[key]} comparison={key === 'monthChange'} unavailable={unavailable}/>)}
-                {hasPostedCount && <div className="dashboard-card buh-metric">
-                    <h3>Active Subscriptions</h3>
-                    <small>With approved ledger expenditure{posted.month ? ' in ' + posted.month : ''}</small>
-                    <p>{posted.count.toLocaleString()}</p>
-                </div>}
                 <div className="dashboard-card buh-metric">
-                    <h3>{hasPostedCount ? 'Operational Active Subscriptions' : 'Active Subscriptions'}</h3>
+                    <h3>Active Subscriptions</h3>
+                    <small>Current ownership and status</small>
                     <p>{activeCount?.toLocaleString() ?? 'Unavailable'}</p>
                 </div>
             </div>
         </section>
         <section aria-labelledby="buh-expenditure-heading" className="buh-report-section">
             <h2 id="buh-expenditure-heading">Expenditure breakdown</h2>
-            <div className="buh-chart-grid">
+            {unavailable ? <p className="buh-section-empty">Unavailable until verified expenditure data can be loaded.</p>
+                : empty ? <p className="buh-section-empty">Charts and the current vs previous month comparison appear once
+                approved expenditure is posted for this selection.</p> : <div className="buh-chart-grid">
                 {expenditureBreakdowns.filter(([key]) => key !== 'divisions' || showDivisionBreakdown)
                     .map(([key, title, label]) => <BuhExpenditureChart key={key} title={title} label={label}
                         rows={expenditure[key]} unavailable={unavailable}/>)}
-            </div>
+            </div>}
         </section>
-        <CategoryComparison rows={expenditure.categoryComparison} periods={periods} unavailable={unavailable}/>
-        {Array.isArray(active.items) && <ActiveSubscriptions items={active.items}/>}
+        {expenditure.status === 'ready' && <CategoryComparison rows={expenditure.categoryComparison} periods={periods} unavailable={unavailable}/>}
+        {Array.isArray(active.items) && active.items.length > 0 && <ActiveSubscriptions items={active.items}/>}
     </>;
 }
 
-function ScopedReport({ scope, handleSessionError, loseAccess }) {
+
+// DEMO / PROJECTED figures: a separate section with its own banner, never added to the official totals above.
+function DemoExpenditure({ demo, showDivisionBreakdown }) {
+    const heading = useId();
+    const { currentMonth, previousMonth, yearStart } = demo.periods ?? {};
+    const periods = {
+        currentMonth, previousMonth,
+        yearToDate: yearStart && currentMonth ? yearStart + ' to ' + currentMonth : null,
+        monthChange: previousMonth && currentMonth ? previousMonth + ' to ' + currentMonth : null,
+    };
+    return <section className="buh-report-section buh-demo" aria-labelledby={heading}>
+        <h2 id={heading}>{demo.label} expenditure</h2>
+        <p className="buh-demo-banner" role="note"><strong>{demo.label}</strong> {demo.notice}</p>
+        {demo.status === 'empty' ? <p>No demonstration figures for this selection.</p> : <>
+            <div className="buh-summary-grid">
+                {expenditureCards.map(([key, title]) => <ExpenditureCard key={key} title={'Demo ' + title}
+                    period={periods[key]} amounts={demo[key]} comparison={key === 'monthChange'}/>)}
+            </div>
+            <div className="buh-chart-grid">
+                {expenditureBreakdowns.filter(([key]) => key !== 'divisions' || showDivisionBreakdown)
+                    .map(([key, title, label]) => <BuhExpenditureChart key={key} title={'Demo ' + title} label={label}
+                        rows={demo[key]}/>)}
+            </div>
+        </>}
+    </section>;
+}
+
+function SubscriptionReport({ scope, handleSessionError, loseAccess }) {
     const [draftFilters, setDraftFilters] = useState(defaultFilters);
     const [appliedFilters, setAppliedFilters] = useState(defaultFilters);
     const [report, setReport] = useState({ status: 'loading' });
@@ -173,12 +181,8 @@ function ScopedReport({ scope, handleSessionError, loseAccess }) {
         return () => controller.abort();
     }, [appliedFilters, attempt, handleSessionError, loseAccess]);
 
-    const departments = draftFilters.divisionId
-        ? scope.departments.filter(department => String(department.divisionId) === draftFilters.divisionId)
-        : scope.departments;
     const hasDivisionAccess = scope.divisions.length > 0;
-    const fixedDepartment = !hasDivisionAccess && departments.length === 1 ? departments[0] : null;
-    const options = { divisionId: scope.divisions, departmentId: departments, month: monthOptions };
+    const options = { divisionId: scope.divisions, departmentId: departmentOptions(scope, draftFilters.divisionId), month: monthOptions };
     const draftEntries = Object.entries(draftFilters);
     const canApply = draftEntries.some(([name, value]) => value !== appliedFilters[name])
         && draftEntries.every(([name, value]) => !value || options[name].some(option => String(option.id) === value));
@@ -209,63 +213,73 @@ function ScopedReport({ scope, handleSessionError, loseAccess }) {
     }
 
     return <>
-        <section className="dashboard-card buh-scope" aria-labelledby="buh-scope-heading">
-            <h2 id="buh-scope-heading">Authorized organization scope</h2>
-            <dl>
-                {scope.grants ? grantGroups.map(([level, label]) => {
-                    const grants = scope.grants.filter(grant => grant.level === level);
-                    return grants.length > 0 && <div key={level}>
-                        <dt>{label}</dt>
-                        <dd><ul>{grants.map(grant => <li key={grant.id}>{grant.name}</li>)}</ul></dd>
-                    </div>;
-                }) : <>
-                    <div><dt>BUH Head</dt><dd>{scope.headName}</dd></div>
-                    <div><dt>Authorized BUH</dt><dd>{scope.buh.name}</dd></div>
-                </>}
-                {hasDivisionAccess && <div>
-                    <dt>Authorized Divisions</dt>
-                    <dd><ul>{scope.divisions.map(division => <li key={division.id}>{division.name}</li>)}</ul></dd>
-                </div>}
-                <div>
-                    <dt>Authorized Departments</dt>
-                    <dd>{scope.departments.length ? <ul>{scope.departments.map(department =>
-                        <li key={department.id}>{department.name}</li>)}</ul> : 'None assigned'}</dd>
-                </div>
-            </dl>
-        </section>
-        <section className="dashboard-card buh-filters" aria-labelledby="buh-filters-heading">
-            <h2 id="buh-filters-heading">Report filters</h2>
-            <form onSubmit={applyFilters}>
-                <div className="buh-filter-grid">
-                    <DashboardFilter id="buh-financial-year" label="Financial Year" placeholder="Unavailable" disabled
-                        description="An approved financial year has not been configured."/>
-                    <DashboardFilter id="buh-month" label="Month" placeholder="All months" value={draftFilters.month}
-                        options={monthOptions} onChange={value => changeFilter('month', value)}/>
-                    {hasDivisionAccess && <DashboardFilter id="buh-division" label="Division"
-                        placeholder="All authorized divisions" value={draftFilters.divisionId} options={scope.divisions}
-                        onChange={value => changeFilter('divisionId', value)}/>}
-                    <DashboardFilter id="buh-department" label="Department"
-                        placeholder={fixedDepartment?.name ?? 'All authorized departments'} value={draftFilters.departmentId}
-                        options={fixedDepartment ? [] : departments} disabled={Boolean(fixedDepartment) || !departments.length}
-                        onChange={value => changeFilter('departmentId', value)}/>
-                </div>
-                <div className="buh-filter-actions">
-                    <button type="button" className="dashboard-secondary" disabled={!canReset} onClick={resetFilters}>Reset</button>
-                    <button type="submit" className="dashboard-secondary buh-apply" disabled={!canApply}>Apply</button>
-                </div>
-            </form>
-        </section>
+        <ScopeFilterBar idPrefix="buh" scope={scope} filters={draftFilters} onChange={changeFilter}
+            onApply={applyFilters} onReset={resetFilters} canApply={canApply} canReset={canReset}>
+            <DashboardFilter id="buh-month" label="Month" placeholder="Current month" value={draftFilters.month}
+                options={monthOptions} onChange={value => changeFilter('month', value)}/>
+        </ScopeFilterBar>
         {report.status === 'loading' && <DashboardNotice message="Loading report..."/>}
         {report.status === 'error' && <DashboardNotice message="The report could not be loaded." retry={() => {
             setReport({ status: 'loading' });
             setAttempt(current => current + 1);
         }}/>}
         {report.status === 'ready' && <ExpenditureReport report={report.data} showDivisionBreakdown={hasDivisionAccess}/>}
+        {report.status === 'ready' && report.data.demoExpenditure && <DemoExpenditure demo={report.data.demoExpenditure}
+            showDivisionBreakdown={hasDivisionAccess}/>}
     </>;
+}
+
+const dashboardPath = '/dashboard/business-user';
+// Each tab has its own URL, so /dashboard/business-user/physical-assets/dashboard opens the Physical Assets tab directly.
+const tabs = [
+    ['subscriptions', 'Subscriptions', dashboardPath],
+    ['physical-assets', 'Physical Assets', dashboardPath + '/physical-assets/dashboard'],
+];
+const tabForPath = pathname => pathname.replace(/\/+$/u, '') === tabs[1][2] ? 'physical-assets' : 'subscriptions';
+
+function DashboardTabs({ idPrefix, activeTab, onSelect }) {
+    const tabRefs = useRef({});
+    function onKeyDown(event) {
+        const index = tabs.findIndex(([key]) => key === activeTab);
+        const next = { ArrowRight: index + 1, ArrowLeft: index - 1, Home: 0, End: tabs.length - 1 }[event.key];
+        if (next === undefined) return;
+        event.preventDefault();
+        const key = tabs[(next + tabs.length) % tabs.length][0];
+        onSelect(key);
+        tabRefs.current[key]?.focus();
+    }
+    return <div className="buh-tabs" role="tablist" aria-label="Dashboard sections" onKeyDown={onKeyDown}>
+        {tabs.map(([key, label]) => <button key={key} type="button" role="tab" id={idPrefix + key + '-tab'}
+            ref={element => { tabRefs.current[key] = element; }}
+            aria-selected={activeTab === key} aria-controls={idPrefix + key + '-panel'} tabIndex={activeTab === key ? 0 : -1}
+            onClick={() => onSelect(key)}>{label}</button>)}
+    </div>;
+}
+
+function TabPanels({ idPrefix, activeTab, scope, handleSessionError, loseAccess }) {
+    // A panel loads on first visit and then stays mounted, so its filters survive switching tabs.
+    const [visited, setVisited] = useState(() => new Set([activeTab]));
+    if (!visited.has(activeTab)) setVisited(new Set([...visited, activeTab]));
+    const panels = {
+        subscriptions: <SubscriptionReport scope={scope} handleSessionError={handleSessionError} loseAccess={loseAccess}/>,
+        'physical-assets': <BuhPhysicalAssets scope={scope} handleSessionError={handleSessionError} loseAccess={loseAccess}/>,
+    };
+    return tabs.filter(([key]) => visited.has(key) || key === activeTab).map(([key]) =>
+        <div key={key} role="tabpanel" id={idPrefix + key + '-panel'} aria-labelledby={idPrefix + key + '-tab'}
+            hidden={activeTab !== key} className="buh-tab-panel">
+            {panels[key]}
+        </div>);
 }
 
 export function BusinessUserDashboard() {
     const { clearSession, checkSession } = useAuth();
+    const idPrefix = useId();
+    const location = useLocation();
+    const navigate = useNavigate();
+    const activeTab = tabForPath(location.pathname);
+    const selectTab = key => {
+        if (key !== activeTab) navigate(tabs.find(([name]) => name === key)[2]);
+    };
     const [scope, setScope] = useState({ status: 'loading' });
     const [attempt, setAttempt] = useState(0);
 
@@ -297,6 +311,7 @@ export function BusinessUserDashboard() {
     }, [attempt, handleSessionError, loseAccess]);
 
     return <div className="buh-dashboard">
+        <DashboardTabs idPrefix={idPrefix} activeTab={activeTab} onSelect={selectTab}/>
         {scope.status === 'loading' && <DashboardNotice message="Checking organization access..."/>}
         {scope.status === 'error' && <DashboardNotice
             message={scope.denied ? 'Organization access was denied. Contact your IT administrator.'
@@ -305,7 +320,7 @@ export function BusinessUserDashboard() {
                 setScope({ status: 'loading' });
                 setAttempt(current => current + 1);
             }}/>}
-        {scope.status === 'ready' && <ScopedReport scope={scope.data}
+        {scope.status === 'ready' && <TabPanels idPrefix={idPrefix} activeTab={activeTab} scope={scope.data}
             handleSessionError={handleSessionError} loseAccess={loseAccess}/>}
     </div>;
 }

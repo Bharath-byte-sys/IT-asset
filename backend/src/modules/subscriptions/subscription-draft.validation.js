@@ -30,9 +30,8 @@ const termColumns = {
   purchaseOrderNumber: 'purchase_order_number',
 };
 const metadataFields = [...Object.keys(metadataColumns), 'internalNotes'];
-const domainDraftFields = ['subscriptionName', 'vendorId', 'productId', 'billingCycle', 'scopeType', 'scopeId',
-  'costCenterId', 'sourceCost', 'revision'];
-const draftFields = [...domainDraftFields, ...metadataFields, ...Object.keys(termColumns).slice(1)];
+const draftFields = ['subscriptionName', 'vendorId', 'productId', 'billingCycle', 'scopeType', 'scopeId',
+  'costCenterId', 'sourceCost', 'purchaseDraft', 'revision', ...metadataFields, ...Object.keys(termColumns).slice(1)];
 const costFields = ['currency', 'monthlyAmount', 'equivalentCurrency', 'equivalentAmount'];
 const noteMarker = '\n[AssetCentral subscription draft v1]\n';
 const registerSorts = ['id', 'subscriptionName', 'vendorName', 'productName', 'renewalDate', 'status'];
@@ -144,7 +143,7 @@ function readDomainFilters(query) {
 function readCatalogChoiceQuery(query, { domainOnly = false } = {}) {
   const { kind, q = '', page = '1' } = query;
   const parent = { products: 'vendorId', costCenters: 'departmentId' };
-  const kinds = domainOnly ? ['vendors', 'products'] : ['vendors', 'products', 'owners', 'responsibleManagers', 'costCenters'];
+  const kinds = ['vendors', 'products', 'owners', 'responsibleManagers', ...(!domainOnly ? ['costCenters'] : [])];
   const allowed = ['kind', 'q', 'page', ...(Object.hasOwn(parent, kind) ? [parent[kind]] : [])];
   const id = value => typeof value === 'string' && /^[1-9]\d{0,9}$/u.test(value) && Number(value) <= 4294967295;
   if (!kinds.includes(kind) || Object.keys(query).some(key => !allowed.includes(key)) ||
@@ -330,8 +329,33 @@ function readMetadataPatch(value) {
   return { ...metadata, revision: readRevision(value.revision, true) };
 }
 
+function readProposedPurchase(value) {
+  const fields = {
+    pricingModel: /^(?:fixed|per_seat)$/u,
+    licenseTypeId: /^\d{1,10}$/u, purchasedQuantity: /^\d{1,10}$/u, billingMonths: /^\d{1,5}$/u,
+    currency: /^[A-Z]{1,3}$/u, exchangeCurrency: /^[A-Z]{1,3}$/u, sourceCurrency: /^[A-Z]{3}$/u,
+    unitPrice: /^\d{1,12}(?:\.\d{0,2})?$/u, fixedPrice: /^\d{1,12}(?:\.\d{0,2})?$/u,
+    discountAmount: /^\d{1,12}(?:\.\d{0,2})?$/u, taxPercentage: /^\d{1,3}(?:\.\d{0,4})?$/u,
+    exchangeRate: /^\d{1,12}(?:\.\d{0,12})?$/u, sourceMode: /^(?:workbook|manual)$/u,
+  };
+  supportedFields(value, [...Object.keys(fields), 'effectiveFrom', 'reason', 'verified'], 'Use supported proposed purchase fields.');
+  const draft = {};
+  for (const [key, pattern] of Object.entries(fields)) {
+    if (!Object.hasOwn(value, key)) continue;
+    if (typeof value[key] !== 'string' || !pattern.test(value[key])) invalid('Enter a valid proposed purchase ' + key + '.');
+    draft[key] = value[key];
+  }
+  if (Object.hasOwn(value, 'effectiveFrom')) draft.effectiveFrom = optionalTermDate(value.effectiveFrom, 'purchase effective date');
+  if (Object.hasOwn(value, 'reason')) draft.reason = optionalText(value.reason, 'purchase reference or reason', 255);
+  if (Object.hasOwn(value, 'verified')) {
+    if (typeof value.verified !== 'boolean') invalid('Enter a valid purchase verification choice.');
+    draft.verified = value.verified;
+  }
+  return draft;
+}
+
 function readDraft(value, { domainOnly = false } = {}) {
-  supportedFields(value, domainOnly ? domainDraftFields : draftFields, 'Provide only supported draft fields.');
+  supportedFields(value, draftFields, 'Provide only supported draft fields.');
   const subscriptionName = readText(value.subscriptionName, 'subscription name', 255);
   const vendorId = readId(value.vendorId, 'vendor');
   const productId = readId(value.productId, 'product');
@@ -354,10 +378,9 @@ function readDraft(value, { domainOnly = false } = {}) {
     costCenter.costCenterId = value.costCenterId === null ? null : readId(value.costCenterId, 'Cost Center');
   }
   const revision = readRevision(value.revision);
-  const metadata = domainOnly ? {} : readMetadata(value);
-  const term = domainOnly ? {} : readTerm(value);
+  const purchase = Object.hasOwn(value, 'purchaseDraft') ? { purchaseDraft: readProposedPurchase(value.purchaseDraft) } : {};
   return { subscriptionName, vendorId, productId, billingCycle, scopeType, scopeId, ...costCenter,
-    sourceCost: readSourceCost(value.sourceCost), revision, ...metadata, ...term };
+    sourceCost: readSourceCost(value.sourceCost), revision, ...readMetadata(value), ...readTerm(value), ...purchase };
 }
 
 function readImportEntry(entry, options) {
@@ -395,12 +418,14 @@ function readDraftNotes(notes) {
 function packDraftNotes(draft, prior, provenance) {
   const { original: savedNotes, metadata } = readDraftNotes(prior);
   const original = Object.hasOwn(draft, 'internalNotes') ? draft.internalNotes : savedNotes;
+  const purchaseDraft = Object.hasOwn(draft, 'purchaseDraft') ? draft.purchaseDraft : metadata.purchaseDraft;
   const next = {
     organizationWide: draft.scopeType === 'organization',
     sourceCost: draft.sourceCost,
     provenance: provenance ?? metadata.provenance ?? null,
+    ...(purchaseDraft && Object.keys(purchaseDraft).length > 0 && { purchaseDraft }),
   };
-  if (!next.organizationWide && !next.sourceCost && !next.provenance) return original || null;
+  if (!next.organizationWide && !next.sourceCost && !next.provenance && !next.purchaseDraft) return original || null;
   const notes = (original ?? '') + noteMarker + JSON.stringify(next);
   if (Buffer.byteLength(notes, 'utf8') > 65535) invalid('Shorten the internal notes before saving.');
   return notes;

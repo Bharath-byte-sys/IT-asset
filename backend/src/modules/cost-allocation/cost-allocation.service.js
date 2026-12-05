@@ -12,8 +12,10 @@ const { operationalSubscriptions } = require('../subscriptions/subscription-demo
 const { readDraftNotes, readSubscriptionId } = require('../subscriptions/subscription-draft.validation.js');
 const { isSeatlessPurchase, isWorkbookPurchase, openingPurchaseSource } = require('../subscriptions/subscription-opening-source.js');
 const { currentFinancialRecord } = require('../subscriptions/subscription-financial.repository.js');
-const { createCostAllocationRepository } = require('./cost-allocation.repository.js');
+const { createCostAllocationRepository, requireCompletedMonth } = require('./cost-allocation.repository.js');
 const { readMonthBody, readMonthQuery, readRule } = require('./cost-allocation.validation.js');
+
+const fixtureApprovalPrefix = 'DASHBOARD-FIXTURE-NOT-ACTUAL-';
 
 const previewAssumptions = Object.freeze({
   recognitionMethod: 'calendar_days',
@@ -168,8 +170,13 @@ function moneyTotals(entries) {
   return [...byCurrency.keys()].sort().map(currency => ({ currency, amount: sumMoney(byCurrency.get(currency)) }));
 }
 
-// Read-only month overview. Estimates come from recorded financial history and stay apart from
-// posted (official) ledger amounts. Demo/sample subscriptions are excluded from both totals.
+function hasOfficialPosting(posting, isDemo, lines) {
+  const reference = posting?.approvalReference?.trim();
+  return Boolean(!isDemo && posting?.postedAt && reference && !reference.startsWith(fixtureApprovalPrefix)
+    && lines.some(line => line.currency != null));
+}
+
+// Keep recorded monthly equivalents separate from amounts recognized in an approved posting.
 async function readOverview(db, repository, month) {
   const subscriptions = await subscriptionRows(db)
     .select('s.id', 's.status', db.raw('?? AS isDemo', [demoCondition(db)]));
@@ -178,46 +185,67 @@ async function readOverview(db, repository, month) {
   const [[{ today }]] = await db.raw("SELECT DATE_FORMAT(UTC_DATE(), '%Y-%m-%d') AS today");
   const currentMonth = today.slice(0, 7);
   const asOf = month < currentMonth ? lastDay(month) : month === currentMonth ? today : month + '-01';
-  const active = subscriptions.filter(row => row.status === 'active' && !isDemo.get(Number(row.id))).map(row => Number(row.id));
+  const currentTermOnly = month >= currentMonth;
+  const termStatuses = currentTermOnly ? ['current'] : ['current', 'superseded'];
+  const estimatedIds = subscriptions.filter(row => !isDemo.get(Number(row.id)) && (row.status === 'active'
+    || (month < currentMonth && ['suspended', 'expired', 'cancelled', 'archived'].includes(row.status))))
+    .map(row => Number(row.id));
+  const estimatedIdSet = new Set(estimatedIds);
   const [rules, months, periods] = await Promise.all([
     repository.listRuleSets(ids, db), repository.readMonthSummaries(ids, month, db),
-    active.length ? periodRows(db, active).whereRaw("TRIM(t.status) = 'current'") : [],
+    estimatedIds.length ? periodRows(db, estimatedIds).whereIn(db.raw('TRIM(t.status)'), termStatuses) : [],
   ]);
-  const estimates = new Map();
-  for (const id of active) {
-    const period = currentPeriod(periods.filter(row => Number(row.subscriptionId) === id), asOf);
-    const recurring = period && calculateRecordedRecurringCosts(period);
-    const currency = period?.currency?.trim().toUpperCase();
-    if (recurring && /^[A-Z]{3}$/u.test(currency ?? '')) {
-      estimates.set(id, { currency, amount: recurring.monthlyEquivalentCost });
-    }
+  const periodsBySubscription = new Map();
+  for (const period of periods) {
+    const id = Number(period.subscriptionId);
+    if (!periodsBySubscription.has(id)) periodsBySubscription.set(id, []);
+    periodsBySubscription.get(id).push(period);
   }
   const monthById = new Map(months.map(row => [row.subscriptionId, row]));
-  const official = months.filter(row => !isDemo.get(row.subscriptionId));
-  const items = ids.map(id => {
-    const { status = 'unposted', approvalReference = null, postedAt = null, closedAt = null, amounts = [] } = monthById.get(id) ?? {};
+  const items = subscriptions.map(({ id: subscriptionId, status: subscriptionStatus }) => {
+    const id = Number(subscriptionId);
+    const sample = isDemo.get(id);
+    const monthRecord = monthById.get(id);
+    const { status = 'unposted', approvalReference = null, postedAt = null, closedAt = null,
+      legacy = false, amounts = [] } = monthRecord ?? {};
+    const candidates = periodsBySubscription.get(id) ?? [];
+    const applicable = subscriptionStatus === 'active' ? candidates
+      : candidates.filter(period => period.serviceEnd != null || period.effectiveTo != null);
+    const period = currentPeriod(applicable, asOf, { currentTermOnly });
+    const recurring = period && calculateRecordedRecurringCosts(period);
+    const currency = period?.currency?.trim().toUpperCase();
+    const estimate = recurring && /^[A-Z]{3}$/u.test(currency ?? '')
+      ? { currency, amount: recurring.monthlyEquivalentCost } : null;
+    const estimateIssue = estimate ? null : sample ? 'SAMPLE_SUBSCRIPTION'
+      : ['draft', 'pending_approval'].includes(subscriptionStatus) ? 'PURCHASE_UNVERIFIED'
+        : !period ? 'NO_APPLICABLE_FINANCIAL_PERIOD' : period.billingCycle === 'one_time' ? 'ONE_TIME_PURCHASE'
+          : 'INCOMPLETE_FINANCIAL_PERIOD';
+    const isOfficial = hasOfficialPosting(monthRecord, sample, amounts);
+    const posted = isOfficial ? moneyTotals(amounts) : [];
+    const unallocated = posted.map(({ currency }) => ({
+      currency, amount: sumMoney(amounts.filter(row => row.currency === currency && row.bucket !== 'allocated').map(row => row.amount)),
+    }));
     return {
-      subscriptionId: id, isDemo: isDemo.get(id), monthStatus: status, approvalReference, postedAt, closedAt,
-      estimate: estimates.get(id) ?? null, posted: moneyTotals(amounts),
-      unallocated: moneyTotals(amounts.filter(row => row.bucket !== 'allocated')),
+      subscriptionId: id, isDemo: sample, isOfficial, legacy, monthStatus: status, approvalReference, postedAt, closedAt,
+      estimate, estimateIssue, posted, unallocated,
     };
   });
   return {
     month, asOf, rules, items,
     totals: {
-      estimatedMonthly: moneyTotals([...estimates.values()]),
-      posted: moneyTotals(official.flatMap(row => row.amounts)),
-      unallocated: moneyTotals(official.flatMap(row => row.amounts.filter(amount => amount.bucket !== 'allocated'))),
+      estimatedMonthly: moneyTotals(items.flatMap(row => row.estimate ? [row.estimate] : [])),
+      posted: moneyTotals(items.flatMap(row => row.posted)),
+      unallocated: moneyTotals(items.flatMap(row => row.unallocated)),
     },
-    excludedSampleCount: subscriptions.filter(row => isDemo.get(Number(row.id))).length,
-    estimateMissingCount: active.length - estimates.size,
+    excludedSampleCount: items.filter(row => row.isDemo).length,
+    estimateMissingCount: items.filter(row => estimatedIdSet.has(row.subscriptionId) && !row.estimate).length,
     postingStatus: 'approval_required',
   };
 }
 
 function createDashboardFixtureApprovedPolicy(database) {
-  return async (subscriptionId, month) => {
-    if (month !== fixtureMonth || !await hasDashboardFixturePrice(database(), subscriptionId)) return null;
+  return async (subscriptionId, month, transaction) => {
+    if (month !== fixtureMonth || !await hasDashboardFixturePrice(transaction ?? database(), subscriptionId)) return null;
     return { ...postingPolicy, approvalReference: fixtureApprovalReference };
   };
 }
@@ -244,18 +272,49 @@ function createCostAllocationService({
     return repository(() => db).listRules(subscriptionId);
   }
 
-  async function requirePolicy(subscriptionId, month) {
-    const policy = await approvedPolicy(subscriptionId, month);
+  async function requirePolicy(subscriptionId, month, trx) {
+    const policy = await approvedPolicy(subscriptionId, month, trx);
     const reference = policy?.approvalReference;
     if (typeof reference !== 'string' || !reference.trim() || reference.length > 120
         || !Object.entries(postingPolicy).every(([key, value]) => policy[key] === value)
-        || (reference.trim().startsWith('DASHBOARD-FIXTURE-NOT-ACTUAL-') &&
+        || (reference.trim().startsWith(fixtureApprovalPrefix) &&
           (reference.trim() !== fixtureApprovalReference || month !== fixtureMonth ||
-            !await hasDashboardFixturePrice(database(), subscriptionId)))) {
+            !await hasDashboardFixturePrice(trx ?? database(), subscriptionId)))) {
       throw new AuthError(409, 'ACCOUNTING_POLICY_APPROVAL_REQUIRED',
         'Monthly posting and closing require an approved accounting policy.');
     }
     return reference.trim();
+  }
+
+  async function buildPosting(trx, id, month, approvalReference, subscription) {
+    if (['draft', 'pending_approval'].includes(subscription.status)) {
+      throw new AuthError(409, 'COST_ALLOCATION_SUBSCRIPTION_INELIGIBLE',
+        'Complete the subscription purchase and any required approvals before posting this month.');
+    }
+    if (subscription.isDemo && !(approvalReference === fixtureApprovalReference &&
+        await hasDashboardFixturePrice(trx, id))) {
+      throw new AuthError(409, 'DEMO_EXPENDITURE_BLOCKED', 'Demo purchases are excluded from official expenditure.');
+    }
+    const preview = await calculator(trx, id, month, await rulesFor(trx, id));
+    if (!hasReconciledAmounts(preview) || preview.lines.length === 0) {
+      throw new AuthError(409, 'MONTH_COST_NOT_RECONCILED', 'Resolve the month preview issues before posting expense.');
+    }
+    return { approvalReference, lines: preview.lines };
+  }
+
+  async function monthActions(trx, id, month, subscription, ledger) {
+    const unavailable = { post: false, close: false };
+    if (ledger.status === 'closed' || ledger.legacy) return unavailable;
+    try {
+      const approvalReference = await requirePolicy(id, month, trx);
+      await requireCompletedMonth(trx, month);
+      if (ledger.status === 'posted') return { ...unavailable, close: true };
+      await buildPosting(trx, id, month, approvalReference, subscription);
+      return { ...unavailable, post: true };
+    } catch (error) {
+      if (!(error instanceof AuthError) || error.status !== 409) throw error;
+      return { ...unavailable, reasonCode: error.code, reason: error.message };
+    }
   }
 
   return {
@@ -302,33 +361,26 @@ function createCostAllocationService({
           rollups: attributionRollups(preview.lines), postingStatus: 'approval_required' };
       }, { readOnly: true }));
     },
-    async ledger(rawId, query) {
+    async ledger(rawId, query, { includeActions = false, canManage = includeActions } = {}) {
       const id = readSubscriptionId(rawId);
       const month = readMonthQuery(query);
-      return safe(async () => {
-        await readSubscription(database(), id);
-        const ledger = await repository(database).readMonth(id, month);
-        return { ...ledger, rollups: attributionRollups(ledger.items) };
-      });
+      return safe(() => database().transaction(async trx => {
+        const subscription = await readSubscription(trx, id);
+        const ledger = await repository(() => trx).readMonth(id, month, trx);
+        const actions = includeActions ? await monthActions(trx, id, month, subscription, ledger) : null;
+        return { ...ledger, isOfficial: hasOfficialPosting(ledger, subscription.isDemo, ledger.items), isDemo: subscription.isDemo,
+          rollups: attributionRollups(ledger.items), ...(actions && {
+          actions: canManage ? actions : { ...actions, post: false, close: false },
+        }) };
+      }, { readOnly: true }));
     },
     async post(rawId, body, rawActorId, audit) {
       const id = readSubscriptionId(rawId);
       const actorId = readSubscriptionId(rawActorId);
       const month = readMonthBody(body);
       const approvalReference = await requirePolicy(id, month);
-      return safe(() => repository(database).postMonth(id, month, actorId, async trx => {
-        const subscription = await readSubscription(trx, id);
-        const fixture = approvalReference === fixtureApprovalReference &&
-          await hasDashboardFixturePrice(trx, id);
-        if (Number(subscription.isDemo) && !fixture) {
-          throw new AuthError(409, 'DEMO_EXPENDITURE_BLOCKED', 'Demo purchases are excluded from official expenditure.');
-        }
-        const preview = await calculator(trx, id, month, await rulesFor(trx, id));
-        if (!hasReconciledAmounts(preview) || preview.lines.length === 0) {
-          throw new AuthError(409, 'MONTH_COST_NOT_RECONCILED', 'Resolve the month preview issues before posting expense.');
-        }
-        return { approvalReference, lines: preview.lines };
-      }, audit));
+      return safe(() => repository(database).postMonth(id, month, actorId, async trx =>
+        buildPosting(trx, id, month, approvalReference, await readSubscription(trx, id)), audit));
     },
     async close(rawId, body, rawActorId, audit) {
       const id = readSubscriptionId(rawId);

@@ -22,9 +22,9 @@ function pageBounds({ page, pageSize }, total) {
   return { start: (actualPage - 1) * pageSize, pagination: { page: actualPage, pageSize, total, totalPages } };
 }
 
-async function readCatalog(db) {
+async function readCatalog(db, { hideEmployeeCodes = true } = {}) {
   const organization = createOrganizationRepository(() => db);
-  const options = { hideEmployeeBuhCodes: true };
+  const options = { hideEmployeeBuhCodes: hideEmployeeCodes };
   const [buhRows, divisionRows, departmentRows, vendors, products, clock] = await Promise.all([
     organization.listBuh(options),
     organization.listDivisions(options),
@@ -34,7 +34,7 @@ async function readCatalog(db) {
     db.select(db.raw("DATE_FORMAT(UTC_DATE(), '%Y-%m-%d') AS asOf")).first(),
   ]);
   const buhs = buhRows.map(row => ({
-    id: row.id, name: row.displayLabel ?? row.buhName ?? row.buhCode ?? 'BUH ' + row.id,
+    id: row.id, name: row.displayLabel,
   }));
   const divisions = divisionRows.map(row => ({ id: row.id, name: row.divisionName, buhId: row.buh?.id ?? null }));
   const departments = departmentRows.map(row => ({ id: row.id, name: row.departmentName,
@@ -101,8 +101,8 @@ function createReportsService({ database = getDatabase, licenseReader = readLice
   }
 
   return {
-    async catalog(choices) {
-      return { ...await read(catalogReader), reports: choices.map(publicReportDefinition) };
+    async catalog(choices, { hideEmployeeCodes = true } = {}) {
+      return { ...await read(db => catalogReader(db, { hideEmployeeCodes })), reports: choices.map(publicReportDefinition) };
     },
     async report(definition, query) {
       const request = readReportQuery(query, definition);

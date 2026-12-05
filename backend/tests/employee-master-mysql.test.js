@@ -69,9 +69,11 @@ async function seedPurchase(trx, ownerId, actorId) {
     owner_employee_id: ownerId, responsible_it_manager_user_id: actorId,
     internal_notes: packDraftNotes({ scopeType: 'organization', sourceCost: null }),
   });
+  await trx('subscription_terms').insert({ subscription_id: subscriptionId, billing_cycle: 'monthly',
+    start_date: baseline, billing_start_date: baseline });
   const saved = await trx('subscriptions as s').where('s.id', subscriptionId).first(...subscriptionRevisionFields);
   const purchase = await createSubscriptionPurchaseService(() => trx).activate(subscriptionId, {
-    revision: draftRevision({ ...saved, billingCycle: null }), planName: 'Employee Fixture Plan', licenseTypeId,
+    revision: draftRevision({ ...saved, billingCycle: 'monthly' }), planName: 'Employee Fixture Plan', licenseTypeId,
     purchasedQuantity: 2, currency: 'USD', billingCycle: 'monthly', effectiveFrom: baseline, renewalDate: '2026-12-27',
     unitPrice: '300.00', reason: 'Isolated fixture purchase', verified: true,
   }, actorId);
@@ -107,8 +109,13 @@ test('Employee Master preserves organization and license history across real MyS
           employee_code: 'MGR-FIXTURE', full_name: 'Fixture Manager', work_email: 'employee-fixture-manager@example.invalid',
           department_id: initial.departmentId,
         });
-        const [role] = await trx('roles').insert({ code: 'employee_fixture', name: 'Employee Fixture User' });
-        const [actorId] = await trx('users').insert({ employee_id: managerId, role_id: role, password_hash: 'disabled-fixture' });
+        const [role] = await trx('roles').insert({ code: 'it_manager', name: 'Employee Fixture Manager' });
+        const [viewPermissionId] = await trx('permissions').insert({ code: 'subscriptions.view' });
+        await trx('role_permissions').insert({ role_id: role, permission_id: viewPermissionId });
+        const [actorId] = await trx('users').insert({ employee_id: managerId, role_id: role, status: 'active', password_hash: 'disabled-fixture' });
+        await trx('app_settings').insert({ setting_key: 'purchase_approval',
+          setting_value: JSON.stringify({ mode: 'disabled', basis: 'contract_total' }), revision: 1, updated_by: actorId,
+          updated_at: trx.raw('UTC_TIMESTAMP(3)') });
         const employees = createOrganizationService(createOrganizationRepository(() => trx));
         const [inactiveBuhId] = await trx('buh_master').insert({ buh_code: 'FIXTURE-INACTIVE-UNIT', status: 'Inactive' });
         const divisionValues = { divisionName: 'Fixture New Division', buhId: initial.buhId };

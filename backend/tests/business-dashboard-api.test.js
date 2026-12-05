@@ -71,12 +71,14 @@ async function fixture(t) {
   const db = table => compiler(table);
   db.raw = (...args) => compiler.raw(...args);
   const controls = {
+    demo: null, demoQueries: [],
     financePermission: true, dashboardPermission: true, schemaAvailable: true, scopeQueries: 0,
     grants: new Map([
       ['51', [buhGrant(availableScope[0])]], ['61', [buhGrant(availableScope[1])]],
       ['71', [divisionGrant]], ['81', [departmentGrant]],
     ]),
     expenditureQueries: [],
+    assetQueries: [],
   };
   db.transaction = async (callback, options) => {
     assert.equal(options.readOnly, true);
@@ -93,7 +95,9 @@ async function fixture(t) {
       if (!controls.schemaAvailable) throw Object.assign(new Error('Missing fixture scope table.'), { code: 'ER_NO_SUCH_TABLE' });
       assert.match(sql, /left join `buh_master` as `b` on `b`\.`id` = COALESCE\(s.buh_id, v.buh_id\)/u);
       assert.match(sql, /`s`\.`user_id` = \? and \(`b`\.`id` is null or `b`\.`status` = \?\)/u);
-      assert.match(sql, /CASE WHEN code_owner\.id IS NULL THEN NULLIF\(TRIM\(b\.buh_code\)/u);
+      // BUH grants are labelled "<BUH Code> — Head: <head name>" from the linked head employee.
+      assert.match(sql, /FROM employees AS label_head WHERE label_head\.id = `b`\.`head_employee_id`/u);
+      assert.match(sql, /' — Head: '/u);
       assert.deepEqual(bindings.slice(1), ['Active']);
       return (controls.grants.get(String(bindings[0])) ?? []).map(({ level, id, name }) => ({ [level + 'Id']: id, name }));
     }
@@ -140,6 +144,14 @@ async function fixture(t) {
       }, async (transaction) => {
         assert.equal(transaction, db);
         return { status: 'empty', items: [] };
+      }, async (transaction, grants, filters, options) => {
+        assert.equal(transaction, db);
+        controls.assetQueries.push({ grants, filters, options });
+        return { status: 'empty', sample: { assets: [] } };
+      }, async (transaction, grants, filters) => {
+        assert.equal(transaction, db);
+        controls.demoQueries.push({ grants, ...filters });
+        return controls.demo;
       }),
   ));
   app.use(errorHandler);
@@ -280,4 +292,71 @@ test('division and department grants constrain filters and scope changes take ef
   assert.deepEqual(controls.expenditureQueries.at(-1), { grants: overlap });
   controls.grants.set('81', [departmentGrant]);
   await expectError(await request(business + '/report?departmentId=6', { headers: departmentHeaders }), 403, 'FORBIDDEN');
+});
+
+test('demonstration figures stay a separate labelled field and never replace official expenditure', async t => {
+  const { request, login, controls } = await fixture(t);
+  const headers = await login(0);
+  const plain = await (await request(business + '/report', { headers })).json();
+  assert.equal(Object.hasOwn(plain, 'demoExpenditure'), false);
+  controls.demo = { status: 'ready', source: 'demo', label: 'DEMO / PROJECTED', currentMonth: [{ currency: 'INR', amount: '10.00' }] };
+  const response = await request(business + '/report?month=3&divisionId=2', { headers });
+  assert.equal(response.status, 200);
+  const report = await response.json();
+  assert.deepEqual(report.expenditure, { status: 'empty' });
+  assert.deepEqual(report.demoExpenditure, controls.demo);
+  assert.deepEqual(controls.demoQueries.at(-1), { grants: [buhGrant(availableScope[0])], month: '3', divisionId: 2 });
+  const queries = controls.demoQueries.length;
+  await expectError(await request(business + '/report?divisionId=12', { headers }), 403, 'FORBIDDEN');
+  assert.equal(controls.demoQueries.length, queries, 'Out-of-scope filters are refused before any demo read.');
+});
+
+test('physical asset dashboard is a scoped, read-only GET that rejects other BUH filters and write methods', async t => {
+  const { request, login, controls } = await fixture(t);
+  const headersA = await login(0);
+  const headersB = await login(1);
+  const departmentHeaders = await login(3);
+  const assets = business + '/physical-assets';
+
+  await expectError(await request(assets), 401, 'UNAUTHENTICATED');
+  const response = await request(assets + '?divisionId=2&departmentId=6', { headers: headersA });
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('cache-control'), 'no-store');
+  assert.deepEqual(controls.assetQueries.at(-1), {
+    grants: [buhGrant(availableScope[0])], filters: { divisionId: 2, departmentId: 6 }, options: { hideEmployeeCodes: false },
+  });
+
+  // BUH A can never reach BUH B's units, and the reverse.
+  for (const query of ['divisionId=3', 'departmentId=54', 'buhId=51', 'divisionId=12&departmentId=54']) {
+    await expectError(await request(assets + '?' + query, { headers: headersA }), 403, 'FORBIDDEN');
+  }
+  for (const query of ['divisionId=2', 'departmentId=6', 'buhId=31']) {
+    await expectError(await request(assets + '?' + query, { headers: headersB }), 403, 'FORBIDDEN');
+  }
+  await expectError(await request(assets + '?divisionId=3', { headers: departmentHeaders }), 403, 'FORBIDDEN');
+  assert.equal((await request(assets + '?departmentId=34', { headers: departmentHeaders })).status, 200);
+  assert.deepEqual(controls.assetQueries.at(-1).grants, [departmentGrant]);
+
+  // Only organization filters are accepted; asset filters are never client-chosen grants.
+  for (const query of ['month=12', 'userId=61', 'grants=buh', 'divisionId=0', 'departmentId=6&departmentId=6', 'buhId=abc']) {
+    await expectError(await request(assets + '?' + query, { headers: headersA }), 400);
+  }
+  const queriesBefore = controls.assetQueries.length;
+  for (const method of ['POST', 'PUT', 'PATCH', 'DELETE']) {
+    const result = await request(assets, { method, headers: { ...headersA, 'Content-Type': 'application/json' }, body: '{}' });
+    assert.ok([403, 404, 405].includes(result.status), method + ' returned ' + result.status);
+  }
+  assert.equal(controls.assetQueries.length, queriesBefore, 'Write methods never reach the asset loader.');
+
+  for (const flag of ['dashboardPermission', 'financePermission']) {
+    controls[flag] = false;
+    await expectError(await request(assets, { headers: headersA }), 403, 'FORBIDDEN');
+    controls[flag] = true;
+  }
+  controls.schemaAvailable = false;
+  await expectError(await request(assets, { headers: headersA }), 503, 'ORGANIZATION_ACCESS_UNAVAILABLE');
+  controls.schemaAvailable = true;
+  controls.grants.delete('51');
+  await expectError(await request(assets, { headers: headersA }), 403, 'FORBIDDEN');
+  await expectError(await request('/dashboards/admin', { headers: headersB }), 403, 'FORBIDDEN');
 });

@@ -9,10 +9,12 @@
     "dev": "node --watch src/server.js",
     "start": "node src/server.js",
     "setup:dashboard-fixture": "node src/scripts/setup-dashboard-fixture.js",
+    "setup:buh-demo": "node src/scripts/setup-buh-demo-fixture.js",
     "accounts:sync-dashboard-fixture": "node src/scripts/sync-dashboard-fixture-accounts.js",
     "permissions:provision-org-fixture": "node src/scripts/provision-organization-permission-fixture.js",
     "start:dashboard-fixture": "node src/scripts/start-dashboard-fixture.js",
     "accounts:setup-permanent": "node src/scripts/setup-permanent-logins.js",
+    "accounts:setup-buh-heads": "node src/scripts/setup-permanent-logins.js --buh-heads",
     "test": "node --test tests/*.test.js",
     "import:business-data": "node src/scripts/import-business-data.js",
     "import:phase1-catalog": "node src/scripts/import-phase1-catalog.js"

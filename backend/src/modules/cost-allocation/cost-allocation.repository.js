@@ -52,9 +52,12 @@ async function hasPostedMonths(db, subscriptionId, from, to) {
 
 function groupRuleSets(rows) {
   const bySet = new Map();
-  for (const { departmentId, percentage, amount, ...rule } of rows) {
-    if (!bySet.has(rule.id)) bySet.set(rule.id, { ...rule, targets: [] });
-    if (departmentId != null) bySet.get(rule.id).targets.push({ departmentId, percentage, amount });
+  for (const { departmentId, percentage, amount, financeClassification, ...rule } of rows) {
+    const classification = financeClassification == null ? {} : { financeClassification };
+    if (!bySet.has(rule.id)) {
+      bySet.set(rule.id, { ...rule, ...(departmentId == null && classification), targets: [] });
+    }
+    if (departmentId != null) bySet.get(rule.id).targets.push({ departmentId, percentage, amount, ...classification });
   }
   return [...bySet.values()];
 }
@@ -63,7 +66,8 @@ function ruleRows(db) {
   return db(rulesTable).whereNotNull('rule_set_id')
     .select('rule_set_id as id', 'allocation_method as method', 'department_id as departmentId',
       'allocation_percentage as percentage', 'manual_amount as amount', 'manual_currency as currency',
-      isoDay(db, 'effective_from', 'effectiveFrom'), isoDay(db, 'effective_to', 'effectiveTo'))
+      'finance_classification as financeClassification', 'created_by as createdBy', 'created_at as createdAt',
+      'updated_at as updatedAt', isoDay(db, 'effective_from', 'effectiveFrom'), isoDay(db, 'effective_to', 'effectiveTo'))
     .orderBy('effective_from', 'desc').orderBy('department_id').orderBy('id');
 }
 
@@ -84,11 +88,11 @@ async function readMonthSummaries(db, subscriptionIds, month) {
   const periodMonth = monthStart(month);
   const [controls, ledger] = await Promise.all([
     db(monthsTable).whereIn('subscription_id', subscriptionIds).where('period_month', periodMonth)
-      .select('subscription_id as subscriptionId', 'approval_reference as approvalReference',
+      .select('id as postingId', 'subscription_id as subscriptionId', 'approval_reference as approvalReference',
         'posted_at as postedAt', 'closed_at as closedAt'),
     db(ledgerTable).whereIn('subscription_id', subscriptionIds).where('period_month', periodMonth)
-      .groupBy('subscription_id', 'currency', 'bucket')
-      .select('subscription_id as subscriptionId', 'currency', 'bucket', db.raw('SUM(amount) AS amount'),
+      .groupBy('subscription_id', 'posting_id', 'currency', 'bucket')
+      .select('subscription_id as subscriptionId', 'posting_id as postingId', 'currency', 'bucket', db.raw('SUM(amount) AS amount'),
         db.raw('MIN(is_locked) AS locked')),
   ]);
   const summaries = new Map();
@@ -108,7 +112,8 @@ async function readMonthSummaries(db, subscriptionIds, month) {
     return {
       subscriptionId, month, status: closed ? 'closed' : (control?.postedAt || legacy ? 'posted' : 'unposted'),
       approvalReference: control?.approvalReference ?? null, postedAt: control?.postedAt ?? null,
-      closedAt: control?.closedAt ?? null, amounts,
+      closedAt: control?.closedAt ?? null, legacy,
+      amounts: control ? amounts.filter(row => row.postingId === control.postingId) : [],
     };
   });
 }
@@ -187,7 +192,8 @@ async function readMonth(db, subscriptionId, month) {
     'id', 'department_id as departmentId', 'division_id as divisionId', 'buh_id as buhId',
     'department_name as departmentName', 'division_name as divisionName', 'buh_name as buhName',
     'financial_period_id as financialPeriodId', 'cost_center_id as costCenterId', 'allocation_basis as method',
-    'amount', 'currency', 'bucket', 'is_locked as isLocked',
+    'amount', 'currency', 'bucket', 'is_locked as isLocked', 'finance_classification as financeClassification',
+    'calculated_at as calculatedAt',
   ).orderBy('financial_period_id').orderBy('bucket').orderBy('department_id').orderBy('id');
   const items = rows.map(row => ({ ...row, isLocked: Number(row.isLocked) === 1 }));
   const legacy = !control && items.length > 0;
@@ -264,7 +270,8 @@ function createCostAllocationRepository(database = getDatabase) {
     readMonthSummaries: (ids, month, db = database()) => readMonthSummaries(db, ids, month),
     addRule: (id, input, actor, { validate, ipAddress } = {}) =>
       database().transaction(db => addRule(db, id, input, actor, validate, ipAddress)),
-    readMonth: (id, month) => database().transaction(db => readMonth(db, id, month), { readOnly: true }),
+    readMonth: (id, month, db) => db ? readMonth(db, id, month)
+      : database().transaction(connection => readMonth(connection, id, month), { readOnly: true }),
     postMonth: (id, month, actor, buildPosting, { ipAddress } = {}) =>
       database().transaction(db => postMonth(db, id, month, actor, buildPosting, ipAddress)),
     closeMonth: (id, month, actor, { ipAddress } = {}) =>
@@ -272,4 +279,4 @@ function createCostAllocationRepository(database = getDatabase) {
   };
 }
 
-module.exports = { createCostAllocationRepository };
+module.exports = { createCostAllocationRepository, requireCompletedMonth };

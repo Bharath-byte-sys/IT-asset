@@ -39,9 +39,13 @@ const subscriptionSubmissionGrants = Object.freeze({
   it_manager: Object.freeze(['requests.submit', 'subscriptions.update']),
 });
 
-async function requirePurchasePolicy(db) {
+async function requirePurchasePolicy(db, { requireEligibleApprover = false } = {}) {
   const policy = await readPolicy(db, true);
-  if (!policy) throw conflict('APPROVAL_POLICY_UNCONFIGURED', 'An IT Admin must configure purchase approval before this request can be submitted.');
+  if (!policy) throw conflict('APPROVAL_POLICY_UNCONFIGURED', 'An IT Admin must configure purchase approval before a purchase can be submitted or activated.');
+  if (requireEligibleApprover && policy.mode !== 'disabled' &&
+      !(await eligibleAdmins(db, { configured: true, lock: true })).length) {
+    throw conflict('APPROVAL_AUTHORITY_UNCONFIGURED', 'An eligible IT Admin must be configured to review purchases.');
+  }
   return policy;
 }
 
@@ -266,7 +270,7 @@ function createApprovalsService({ database = getDatabase } = {}) {
         }
         const { prepareSubscriptionSubmission, markSubscriptionPending, activateSubmittedSubscription } = require('./approval-subscription.service.js');
         const { importedPurchase, ...prepared } = await prepareSubscriptionSubmission(db, id, body, actor.id);
-        const policy = await requirePurchasePolicy(db);
+        const policy = await requirePurchasePolicy(db, { requireEligibleApprover: true });
         const request = { id: null, requestType: 'subscription', subscriptionId: id, renewalId: null, termId: null,
           requesterId: actor.id, ...prepared };
         if (!requiresApproval(policy, request.requestedAmount, request.currency, { importedPurchase })) {
@@ -378,5 +382,5 @@ function createApprovalsService({ database = getDatabase } = {}) {
 }
 
 module.exports = {
-  createApprovalsService, submitRenewalApproval, canDecideApproval, requiresApproval, subscriptionSubmissionGrants,
+  createApprovalsService, submitRenewalApproval, canDecideApproval, requirePurchasePolicy, requiresApproval, subscriptionSubmissionGrants,
 };
