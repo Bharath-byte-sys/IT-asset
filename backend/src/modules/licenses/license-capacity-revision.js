@@ -1,4 +1,5 @@
 'use strict';
+const { officialOnly } = require('../finance/financial-data-class.js');
 
 const { createHash } = require('node:crypto');
 const { assertDashboardFinanceFixtureDatabase, fixtureFinancialReason, fixtureMonth, fixturePresets } =
@@ -263,7 +264,7 @@ async function revisePoolCapacity(db, id, body, actorUserId, audit = {}) {
   if (Number(highestSeat) > input.purchasedQuantity) {
     throw blocked('Release any reserved seat numbered above the proposed capacity before reducing the pool.');
   }
-  if (await db('subscription_cost_allocations')
+  if (await officialOnly(db('subscription_cost_allocations'), 'subscription_cost_allocations')
     .where({ subscription_id: pool.subscriptionId, is_locked: true, period_month: date.slice(0, 7) + '-01' }).first('id')) {
     throw blocked('The financial allocation period for this subscription is locked.');
   }

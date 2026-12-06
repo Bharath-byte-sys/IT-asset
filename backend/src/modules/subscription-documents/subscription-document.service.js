@@ -1,4 +1,5 @@
 'use strict';
+const { officialOnly, SAMPLE } = require('../finance/financial-data-class.js');
 
 const { createHash, randomUUID } = require('node:crypto');
 const { mkdir, lstat, open, realpath, unlink } = require('node:fs/promises');
@@ -96,6 +97,8 @@ function publicDocument(row) {
     sha256: row.sha256, uploadedBy: Number(row.uploaded_by), uploadedByName: row.uploaded_by_name ?? null,
     uploadedAt: row.uploaded_at instanceof Date ? row.uploaded_at.toISOString()
       : String(row.uploaded_at).replace(' ', 'T').replace(/Z?$/u, 'Z'),
+    // SAMPLE documents are fictional records, shown labelled and never linked to official records.
+    isSample: row.data_class === SAMPLE,
   };
 }
 
@@ -118,15 +121,15 @@ async function getDocument(db, subscriptionId, documentId) {
 }
 
 function terms(db, subscriptionId) {
-  return db('subscription_terms as t').where('t.subscription_id', subscriptionId);
+  return officialOnly(db('subscription_terms as t'), 't').where('t.subscription_id', subscriptionId);
 }
 
 function invoices(db, subscriptionId) {
-  return db('subscription_invoices as i').where('i.subscription_id', subscriptionId);
+  return officialOnly(db('subscription_invoices as i'), 'i').where('i.subscription_id', subscriptionId);
 }
 
 function periods(db, subscriptionId) {
-  return terms(db, subscriptionId).join('subscription_financial_history as f', 'f.subscription_term_id', 't.id');
+  return officialOnly(terms(db, subscriptionId).join('subscription_financial_history as f', 'f.subscription_term_id', 't.id'), 'f');
 }
 
 function renewals(db, subscriptionId) {

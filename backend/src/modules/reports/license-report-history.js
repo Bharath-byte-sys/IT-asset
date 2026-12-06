@@ -1,4 +1,5 @@
 'use strict';
+const { officialOnly } = require('../finance/financial-data-class.js');
 
 // Historical snapshots for the License Utilization and Unused License reports (PRD §5.12).
 //
@@ -61,7 +62,7 @@ function historicalPoolQuery(db, at, { missingEvidence = false } = {}) {
 
 // The financial period effective on a date for the joined term `t`, when exactly one applies.
 function financialRecordOn(db, date) {
-  return db('subscription_financial_history as fp')
+  return officialOnly(db('subscription_financial_history as fp'), 'fp')
     .min('fp.id')
     .whereColumn('fp.subscription_term_id', 't.id')
     .where('fp.effective_from', '<=', date)
@@ -81,7 +82,7 @@ function withPricingOn(db, query, date, at) {
     .select('priced_pool.subscription_id').sum('priced_cap.purchased_quantity as quantity')
     .groupBy('priced_pool.subscription_id').as('capacity');
   // The term in force on the date, falling back to the current term when its dates are unrecorded.
-  const termOn = db('subscription_terms as dated_term').whereColumn('dated_term.subscription_id', 's.id')
+  const termOn = officialOnly(db('subscription_terms as dated_term'), 'dated_term').whereColumn('dated_term.subscription_id', 's.id')
     .where(term => term.whereNull('dated_term.start_date').orWhere('dated_term.start_date', '<=', date))
     .where(term => term.whereNull('dated_term.end_date').orWhere('dated_term.end_date', '>=', date))
     .orderByRaw("TRIM(dated_term.status) = 'current' DESC").orderBy('dated_term.id', 'desc').select('dated_term.id').limit(1);

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { getBusinessUserReport, getBusinessUserScope } from '../../api/dashboard.api.js';
+import { getBusinessUserReport, getBusinessUserSampleScenarios, getBusinessUserScope } from '../../api/dashboard.api.js';
 import { ApiError } from '../../api/client.js';
 import { AdminDataTable } from '../admin/records/AdminDataTable.jsx';
 import { formatFinanceAmount, formatFinanceMoney } from '../finance/finance-presentation.js';
@@ -8,6 +8,7 @@ import { useAuth } from '../auth/AuthContext.jsx';
 import { BuhExpenditureChart } from './BuhExpenditureChart.jsx';
 import { DashboardFilter, DashboardNotice, ScopeFilterBar, departmentOptions } from './BuhDashboardShared.jsx';
 import { BuhPhysicalAssets } from './BuhPhysicalAssets.jsx';
+import { BuhSampleSubscriptions } from './BuhSampleSubscriptions.jsx';
 import './business-user-dashboard.css';
 
 const monthNames = [
@@ -148,12 +149,12 @@ function DemoExpenditure({ demo, showDivisionBreakdown }) {
         <p className="buh-demo-banner" role="note"><strong>{demo.label}</strong> {demo.notice}</p>
         {demo.status === 'empty' ? <p>No demonstration figures for this selection.</p> : <>
             <div className="buh-summary-grid">
-                {expenditureCards.map(([key, title]) => <ExpenditureCard key={key} title={'Demo ' + title}
+                {expenditureCards.map(([key, title]) => <ExpenditureCard key={key} title={(demo.source === 'sample' ? 'Sample ' : 'Demo ') + title}
                     period={periods[key]} amounts={demo[key]} comparison={key === 'monthChange'}/>)}
             </div>
             <div className="buh-chart-grid">
                 {expenditureBreakdowns.filter(([key]) => key !== 'divisions' || showDivisionBreakdown)
-                    .map(([key, title, label]) => <BuhExpenditureChart key={key} title={'Demo ' + title} label={label}
+                    .map(([key, title, label]) => <BuhExpenditureChart key={key} title={(demo.source === 'sample' ? 'Sample ' : 'Demo ') + title} label={label}
                         rows={demo[key]}/>)}
             </div>
         </>}
@@ -180,6 +181,20 @@ function SubscriptionReport({ scope, handleSessionError, loseAccess }) {
         });
         return () => controller.abort();
     }, [appliedFilters, attempt, handleSessionError, loseAccess]);
+
+    // SAMPLE scenarios load once and are filtered in the browser; the API already limits them to the BUH's grants.
+    const [sample, setSample] = useState({ status: 'loading' });
+    useEffect(() => {
+        const controller = new AbortController();
+        void getBusinessUserSampleScenarios(controller.signal).then(data => {
+            if (!controller.signal.aborted) setSample({ status: 'ready', data });
+        }, error => {
+            if (!controller.signal.aborted && !handleSessionError(error)) setSample({ status: 'error' });
+        });
+        return () => controller.abort();
+    }, [handleSessionError]);
+    // Once the classified SAMPLE financial records exist, the labelled report section below replaces this source.
+    const classifiedSample = report.status === 'ready' && report.data.demoExpenditure?.source === 'sample';
 
     const hasDivisionAccess = scope.divisions.length > 0;
     const options = { divisionId: scope.divisions, departmentId: departmentOptions(scope, draftFilters.divisionId), month: monthOptions };
@@ -226,6 +241,9 @@ function SubscriptionReport({ scope, handleSessionError, loseAccess }) {
         {report.status === 'ready' && <ExpenditureReport report={report.data} showDivisionBreakdown={hasDivisionAccess}/>}
         {report.status === 'ready' && report.data.demoExpenditure && <DemoExpenditure demo={report.data.demoExpenditure}
             showDivisionBreakdown={hasDivisionAccess}/>}
+        {!classifiedSample && sample.status === 'ready' && sample.data.available && sample.data.scenarios.length > 0 && <BuhSampleSubscriptions data={sample.data}
+            filters={appliedFilters} showDivisionBreakdown={hasDivisionAccess}/>}
+        {!classifiedSample && sample.status === 'error' && <DashboardNotice message="Sample scenarios could not be loaded."/>}
     </>;
 }
 
@@ -235,7 +253,8 @@ const tabs = [
     ['subscriptions', 'Subscriptions', dashboardPath],
     ['physical-assets', 'Physical Assets', dashboardPath + '/physical-assets/dashboard'],
 ];
-const tabForPath = pathname => pathname.replace(/\/+$/u, '') === tabs[1][2] ? 'physical-assets' : 'subscriptions';
+const tabForPath = pathname => tabs.find(([, , url], index) => index > 0 && pathname.replace(/\/+$/u, '') === url)?.[0]
+    ?? 'subscriptions';
 
 function DashboardTabs({ idPrefix, activeTab, onSelect }) {
     const tabRefs = useRef({});

@@ -1,11 +1,12 @@
 'use strict';
+const { officialOnly } = require('./financial-data-class.js');
 
 const {
   dashboardFinanceFixtureEnabled, fixtureFinancialReason, fixtureMonth, fixturePresets,
 } = require('../../config/dashboard-finance-fixture.js');
 
 function verifiedDashboardFixturePeriods(db) {
-  return db('subscription_financial_history as fp')
+  return officialOnly(db('subscription_financial_history as fp'), 'fp')
     .join('subscription_terms as ft', 'ft.id', 'fp.subscription_term_id')
     .join('subscriptions as fs', 'fs.id', 'ft.subscription_id')
     .join('products as fprod', join => join.on('fprod.id', 'fs.product_id').andOn('fprod.vendor_id', 'fs.vendor_id'))

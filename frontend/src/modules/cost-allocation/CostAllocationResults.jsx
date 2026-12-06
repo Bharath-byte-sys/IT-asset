@@ -1,3 +1,4 @@
+import { SampleNotice } from '../finance/SampleBadge.jsx';
 import {
     BadgeCheck, CalendarClock, ClipboardCheck, CreditCard, Package, Users,
 } from 'lucide-react';
@@ -332,6 +333,58 @@ export function ImportedCostEstimate({ estimate }) {
     </section>;
 }
 
+const estimateIssues = {
+    NO_OWNING_DEPARTMENT: 'Organization-wide or unassigned: no department split until an owning department or allocation rule is saved.',
+    SEAT_BASIS_UNAVAILABLE: 'The saved rule splits by seats, which do not exist before activation.',
+    RULE_TARGETS_MISSING: 'The saved rule has no departments.',
+    RULE_PERCENTAGE_INVALID: 'The saved rule percentages cannot be applied.',
+    MANUAL_CURRENCY_MISMATCH: 'The saved manual amounts use another currency.',
+    MANUAL_AMOUNT_UNRECONCILED: 'The saved manual amounts do not add up to this estimate.',
+    RULE_METHOD_UNSUPPORTED: 'The saved rule method cannot be previewed from an estimate.',
+};
+const estimateBases = {
+    imported_workbook: 'Imported workbook amount', draft_price: 'Saved draft price', entered: 'Entered source amount', workbook: 'Workbook amount',
+};
+
+// Planning-only split of the unverified monthly estimate. It is never posted and never part of official or BUH totals.
+export function UnverifiedAllocationPreview({ estimate }) {
+    const heading = useId();
+    const { allocation, currency } = estimate;
+    const money = amount => formatSubscriptionMoney(currency, amount, 'monthly') ?? currency + ' ' + amount;
+    const basis = allocation.basis === 'rule'
+        ? 'Saved allocation rule' + (allocation.method ? ' (' + (allocationMethods[allocation.method] ?? allocation.method) + ')' : '')
+        : 'Owning department';
+    return <section className="admin-records-card allocation-panel allocation-imported-estimate allocation-unverified-preview"
+        aria-labelledby={heading} data-testid="unverified-allocation-preview">
+        <div className="admin-records-header">
+            <h2 id={heading}>Estimated department allocation</h2>
+            <span className="admin-records-status-badge">{estimate.label}</span>
+        </div>
+        <p className="allocation-card-body">
+            Planning preview for {estimate.month}. These amounts are not posted, are not company expenditure and are excluded from
+            official reports and the BUH Dashboard.
+        </p>
+        <dl className="admin-records-details allocation-card-body allocation-totals">
+            <div><dt>Monthly estimate</dt><dd>{money(estimate.monthlyAmount)}</dd></div>
+            <div><dt>Estimate source</dt><dd>{estimateBases[estimate.basis] ?? estimate.basis}</dd></div>
+            <div><dt>Split basis</dt><dd>{basis}</dd></div>
+            <div><dt>Unattributed</dt><dd>{money(allocation.unattributedAmount)}</dd></div>
+        </dl>
+        {allocation.lines.length > 0 && <AdminDataTable headingId={heading} className="allocation-line-table"
+            columns={['Department', 'Division', 'BUH', 'Share', 'Estimated amount']} paginationKey={estimate}
+            caption="Estimated department allocation, unverified and not posted">
+            {allocation.lines.map(line => <tr key={line.departmentId}>
+                <td>{line.departmentName ?? 'Department ' + line.departmentId}</td>
+                <td>{line.divisionName ?? 'Not recorded'}</td>
+                <td>{line.buhName ?? 'Not recorded'}</td>
+                <td>{line.percentage == null ? 'Manual' : Number(line.percentage).toFixed(2) + '%'}</td>
+                <td>{money(line.amount)}</td>
+            </tr>)}
+        </AdminDataTable>}
+        {allocation.issue && <p className="allocation-status allocation-card-body">{estimateIssues[allocation.issue] ?? allocation.issue}</p>}
+    </section>;
+}
+
 const monthActions = {
     post: {
         label: 'Post Month', confirm: 'Confirm posting', write: costAllocationApi.postMonth,
@@ -344,6 +397,24 @@ const monthActions = {
         success: 'Month closed and locked.',
     },
 };
+
+// Labelled SAMPLE posting for the same month: display only, never part of the official ledger or its actions.
+function SampleLedger({ sample, month, headingId }) {
+    const statuses = { posted: 'Posted (sample)', closed: 'Locked (sample)', unposted: 'No sample posting this month' };
+    return <section className="sample-section" aria-label="Sample ledger" data-testid="sample-ledger">
+        <SampleNotice label={sample.label}/>
+        <dl className="admin-records-details allocation-card-body allocation-ledger-metadata">
+            <div><dt>Sample months</dt><dd>{sample.months.join(', ')}</dd></div>
+            <div><dt>{month}</dt><dd>{statuses[sample.status] ?? sample.status}</dd></div>
+            {sample.approvalReference && <div><dt>Reference</dt><dd>{sample.approvalReference}</dd></div>}
+        </dl>
+        {sample.items.length > 0 && <>
+            <AllocationLines ledger rows={sample.items} headingId={headingId} caption={'SAMPLE ledger entries for ' + month}
+                paginationKey={sample}/>
+            <OrganizationRollups rollups={sample.rollups} period={sample}/>
+        </>}
+    </section>;
+}
 
 export function LedgerDetails({ query, revision, canManage, handleSessionError, onUpdated }) {
     const ledgerHeading = useId();
@@ -427,6 +498,7 @@ export function LedgerDetails({ query, revision, canManage, handleSessionError, 
                 <OrganizationRollups rollups={ledger.data.rollups} period={ledger.data}/>
             </> : !prerequisite && <p className="allocation-card-body">No ledger entries have been posted for {query.month}.</p>)}
         {prerequisite && <p className="allocation-card-body allocation-prerequisite" role="note">{prerequisite}</p>}
+        {ledger?.data?.sample && <SampleLedger sample={ledger.data.sample} month={query.month} headingId={ledgerHeading}/>}
         {current?.message && <p className="allocation-status" role="status">{current.message}</p>}
         {current?.error && <p className="allocation-status" role="alert">{current.error}</p>}
         {availableAction && <div className="allocation-card-body">

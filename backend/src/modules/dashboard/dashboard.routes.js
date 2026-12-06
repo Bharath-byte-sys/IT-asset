@@ -53,6 +53,11 @@ function createDashboardRoutes(
   router.get(businessPath + '/physical-assets', authenticateSession, dashboardAccess, async (request, response) => {
     response.set('Cache-Control', 'no-store').json(await businessDashboard.getPhysicalAssets(response.locals.auth, request.query));
   });
+  // Labelled DEMO figures restricted to the caller's grants; never part of the official report above.
+  router.get(businessPath + '/demo-preview', authenticateSession, dashboardAccess, async (request, response) => {
+    response.set({ 'Cache-Control': 'no-store', 'X-Data-Class': 'DEMO' })
+      .json(await businessDashboard.getDemoPreview(response.locals.auth, request.query));
+  });
 
   router.use(authenticateSession);
   return router;

@@ -1,3 +1,4 @@
+import { SampleBadge } from '../finance/SampleBadge.jsx';
 import { useCallback, useRef, useState } from 'react';
 import { contractApi } from '../../api/subscription-contract.api.js';
 import { getFinancialDetails } from '../../api/financial.api.js';
@@ -33,7 +34,7 @@ function AdjustmentHistory({ items, onOpenEvidence }) {
     if (!items.length) return <p>No financial adjustments recorded.</p>;
     return <div className="contract-stack">
         {items.map(item => <details key={item.id} className="financial-details-period">
-            <summary>Adjustment #{item.id} · {item.effectiveDate} · {item.status === 'pending_policy' ? 'Pending accounting policy' : item.status}</summary>
+            <summary>{item.isSample && <><SampleBadge/> </>}Adjustment #{item.id} · {item.effectiveDate} · {item.status === 'pending_policy' ? 'Pending accounting policy' : item.status}</summary>
             <dl className="admin-records-details">
                 <div><dt>Original financial period</dt><dd>
                     {['Financial period #' + item.originalPeriodId, item.originalPeriodFrom && 'from ' + item.originalPeriodFrom].filter(Boolean).join(' · ')}
@@ -76,7 +77,8 @@ function AdjustmentForm({ subscriptionId, period, handleSessionError, onBusy, on
     const [error, setError] = useState('');
     const pending = useRef(false);
     const fixed = period.pricingModel === 'fixed';
-    const items = documents.data?.items ?? [];
+    // SAMPLE documents can never support a genuine adjustment.
+    const items = (documents.data?.items ?? []).filter(item => !item.isSample);
 
     async function submit(event) {
         event.preventDefault();

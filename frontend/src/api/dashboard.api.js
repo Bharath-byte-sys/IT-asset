@@ -62,7 +62,7 @@ export async function getBusinessUserReport(filters, signal) {
     if (!data?.expenditure || !data?.activeSubscriptions)
         throw new Error('The API returned an invalid report.');
     // Demonstration figures come only from the dedicated fixture environment and must stay separate and labelled.
-    if (data.demoExpenditure != null && (data.demoExpenditure.source !== 'demo' || !data.demoExpenditure.label
+    if (data.demoExpenditure != null && (!['demo', 'sample'].includes(data.demoExpenditure.source) || !data.demoExpenditure.label
         || !validExpenditure(data.demoExpenditure)))
         throw new Error('The API returned invalid demonstration data.');
     return data;
@@ -101,5 +101,15 @@ export async function getBusinessUserPhysicalAssets(filters, signal) {
     const { data } = await apiClient.get(query.size ? path + '?' + query : path, { signal });
     if (!validAssetReport(data))
         throw new Error('The API returned an invalid physical asset report.');
+    return data;
+}
+
+// Phase 1 SAMPLE scenarios restricted to the signed-in BUH's organization (read-only, labelled SAMPLE in the UI).
+export async function getBusinessUserSampleScenarios(signal) {
+    const { data } = await apiClient.get('/dashboards/business-user/demo-preview', { signal });
+    if (data?.dataClass !== 'DEMO' || typeof data.available !== 'boolean' || !Array.isArray(data.scenarios)
+        || !data.scenarios.every(item => Array.isArray(item.lines) && Array.isArray(item.months) && item.subscription && item.organization)) {
+        throw new Error('The API did not return valid sample scenarios.');
+    }
     return data;
 }

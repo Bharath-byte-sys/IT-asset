@@ -1,4 +1,5 @@
 'use strict';
+const { officialSql } = require('../finance/financial-data-class.js');
 
 const { getDatabase } = require('../../config/database.js');
 const { filterDashboardSubscriptions } = require('../dashboard/it-dashboard-scope.js');
@@ -206,7 +207,7 @@ function vendorCostSources(db, vendorId) {
       't.start_date as startDate', 't.billing_start_date as billingStartDate',
       db.raw("(SELECT ar.status FROM approval_requests AS ar WHERE ar.subscription_id = s.id AND ar.request_type = 'subscription' " +
         'ORDER BY ar.id DESC LIMIT 1) AS approvalStatus'),
-      db.raw('EXISTS (SELECT 1 FROM subscription_invoices AS si WHERE si.subscription_id = s.id) AS hasInvoice'))
+      db.raw('EXISTS (SELECT 1 FROM subscription_invoices AS si WHERE si.subscription_id = s.id AND ' + officialSql('si') + ') AS hasInvoice'))
     .orderBy('s.id'), 's.vendor_id', vendorId);
 }
 

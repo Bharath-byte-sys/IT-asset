@@ -1,4 +1,5 @@
 'use strict';
+const { officialOn, officialOnly } = require('../finance/financial-data-class.js');
 
 const { dateColumn, demoCondition, subscriptionScope } = require('../finance/financial-read.service.js');
 const { occupiedLicenseSeats } = require('../licenses/license-operational-metrics.js');
@@ -142,8 +143,8 @@ function changeView(row) {
 async function readChangeHistory(db, filters) {
   // Select the predecessor before filtering effective dates so a range does not erase earlier recorded history.
   const timeline = subscriptionRows(db, filters)
-    .join('subscription_terms as t', 't.subscription_id', 's.id')
-    .join('subscription_financial_history as f', 'f.subscription_term_id', 't.id')
+    .join('subscription_terms as t', join => officialOn(join.on('t.subscription_id', 's.id'), 't'))
+    .join('subscription_financial_history as f', join => officialOn(join.on('f.subscription_term_id', 't.id'), 'f'))
     .leftJoin('users as actor', 'actor.id', 'f.changed_by')
     .leftJoin('employees as person', 'person.id', 'actor.employee_id')
     .select(...identity, 'f.id as financialPeriodId', 'f.currency', 'f.change_reason as reason', 'person.full_name as changedBy',
@@ -151,7 +152,7 @@ async function readChangeHistory(db, filters) {
       ...contractColumns(db), db.raw('?? AS isDemo', [demoCondition(db)]),
       db.raw('LAG(f.id) OVER (PARTITION BY s.id ORDER BY f.effective_from, f.id) AS previousId'),
       db.raw('COUNT(*) OVER (PARTITION BY s.id, f.effective_from) AS sameDateCount'));
-  const previousDateCount = db('subscription_financial_history as same')
+  const previousDateCount = officialOnly(db('subscription_financial_history as same'), 'same')
     .join('subscription_terms as matchingTerm', 'matchingTerm.id', 'same.subscription_term_id')
     .whereColumn('matchingTerm.subscription_id', 'period.subscriptionId')
     .whereColumn('same.effective_from', 'old.effective_from')

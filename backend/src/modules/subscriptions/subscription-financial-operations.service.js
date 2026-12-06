@@ -1,4 +1,5 @@
 'use strict';
+const { officialOnly, sampleColumn } = require('../finance/financial-data-class.js');
 
 const { createHash } = require('node:crypto');
 const { getDatabase } = require('../../config/database.js');
@@ -117,7 +118,7 @@ function recordingBlocker(row, allowed, permissionMessage) {
 async function adjustmentRecordingBlocker(db, id, row, allowed) {
   const blocker = recordingBlocker(row, allowed, 'An authorized administrator can record a pending financial adjustment.');
   if (blocker) return blocker;
-  const period = await db('subscription_financial_history as f').join('subscription_terms as t', 't.id', 'f.subscription_term_id')
+  const period = await officialOnly(db('subscription_financial_history as f'), 'f').join('subscription_terms as t', 't.id', 'f.subscription_term_id')
     .where('t.subscription_id', id).whereIn('f.pricing_model', adjustmentModels).first('f.id');
   return period ? null : 'Record a verified purchase or revision before proposing a correction to its financial period.';
 }
@@ -128,7 +129,7 @@ function assertCommercialWrite(row) {
 }
 
 function invoiceRows(db, subscriptionId) {
-  return db('subscription_invoices as i').where('i.subscription_id', subscriptionId);
+  return officialOnly(db('subscription_invoices as i'), 'i').where('i.subscription_id', subscriptionId);
 }
 
 function invoiceFields(db) {
@@ -165,7 +166,7 @@ function adjustmentRows(db, subscriptionId) {
       dateColumn(db, 'a.effective_date', 'effectiveDate'), 'a.reason', 'a.original_values as originalValues',
       'a.corrected_values as correctedValues', 'a.status', 'a.created_by as createdBy', 'a.created_at as createdAt',
       'e.full_name as createdByName', 'd.original_filename as documentFilename',
-      dateColumn(db, 'f.effective_from', 'originalPeriodFrom'));
+      dateColumn(db, 'f.effective_from', 'originalPeriodFrom'), sampleColumn(db, 'a'));
 }
 
 function adjustmentView(row) {
@@ -173,11 +174,11 @@ function adjustmentView(row) {
   return { ...row, id: String(row.id), documentId: String(row.documentId),
     createdByName: row.createdByName ?? null, documentFilename: row.documentFilename ?? null,
     originalPeriodFrom: row.originalPeriodFrom ?? null,
-    originalValues: readJson(row.originalValues), correctedValues: readJson(row.correctedValues) };
+    originalValues: readJson(row.originalValues), correctedValues: readJson(row.correctedValues), isSample: Boolean(Number(row.isSample)) };
 }
 
 async function originalPeriod(db, subscriptionId, id) {
-  const row = await db('subscription_financial_history as f').join('subscription_terms as t', 't.id', 'f.subscription_term_id')
+  const row = await officialOnly(db('subscription_financial_history as f'), 'f').join('subscription_terms as t', 't.id', 'f.subscription_term_id')
     .where({ 't.subscription_id': subscriptionId, 'f.id': id })
     .first('f.currency', 'f.quantity', 'f.pricing_model as pricingModel', 'f.billing_months as billingMonths',
       't.billing_cycle as billingCycle', 'f.unit_price as unitPrice', 'f.discount_amount as discountAmount',
@@ -285,7 +286,7 @@ function createSubscriptionFinancialOperations(getDb = getDatabase) {
         }
         const original = await originalPeriod(db, id, input.originalPeriodId);
         if (input.effectiveDate < original.effectiveFrom) throw invalid('Use a date on or after the original financial period starts.');
-        const document = await db('subscription_documents').where({
+        const document = await officialOnly(db('subscription_documents'), 'subscription_documents').where({
           id: input.documentId, subscription_id: id, document_type: 'financial_adjustment',
           financial_history_id: input.originalPeriodId,
         }).first('id');

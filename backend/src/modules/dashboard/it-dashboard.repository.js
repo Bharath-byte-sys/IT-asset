@@ -1,4 +1,5 @@
 'use strict';
+const { officialOnly } = require('../finance/financial-data-class.js');
 
 const { demoCondition, subscriptionScope } = require('../finance/financial-read.service.js');
 const { verifiedDashboardFixturePeriods } = require('../finance/dashboard-fixture-finance.js');
@@ -36,12 +37,12 @@ async function readItDashboardFilterOptions(db, { asOf, filters, mayReadSubscrip
     vendors = vendorRows.map(row => ({ ...row, id: Number(row.id) }));
   }
   if (mayReadSubscriptions) {
-    const invoices = await db('subscription_invoices').whereNotNull('invoice_date')
+    const invoices = await officialOnly(db('subscription_invoices'), 'subscription_invoices').whereNotNull('invoice_date')
       .distinct(db.raw('YEAR(invoice_date) AS year'));
     for (const { year } of invoices) calendarYears.add(Number(year));
   }
   if (mayReadExpenditure) {
-    const postings = await db('subscription_cost_allocation_months').whereNotNull('posted_at')
+    const postings = await officialOnly(db('subscription_cost_allocation_months'), 'subscription_cost_allocation_months').whereNotNull('posted_at')
       .whereRaw('CHAR_LENGTH(TRIM(approval_reference)) > 0').distinct(db.raw('YEAR(period_month) AS year'));
     for (const { year } of postings) calendarYears.add(Number(year));
   }
@@ -60,7 +61,7 @@ async function readItDashboardPortfolio(db, filters, asOf) {
 async function hasGenuinePortfolioFinancialHistory(db, subscriptionIds, { from, to }, fixtureFinance = false) {
   if (!subscriptionIds.length) return false;
   // This check describes the current filtered portfolio, clipped to the selected calendar window.
-  const row = await db('subscription_financial_history as f')
+  const row = await officialOnly(db('subscription_financial_history as f'), 'f')
     .join('subscription_terms as t', 't.id', 'f.subscription_term_id')
     .join('subscriptions as s', 's.id', 't.subscription_id')
     .whereIn('s.id', subscriptionIds)

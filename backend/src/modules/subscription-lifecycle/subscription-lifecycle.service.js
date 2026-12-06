@@ -1,5 +1,6 @@
 'use strict';
 
+const { officialOnly } = require('../finance/financial-data-class.js');
 const { getDatabase } = require('../../config/database.js');
 const { writeAuditEvent } = require('../audit/audit.service.js');
 const { AuthError } = require('../auth/auth.service.js');
@@ -114,8 +115,8 @@ async function cancellationPlan(db, subscription, term, today) {
   if (!periods.length) return { periods, throughDate, blocker: null };
   const month = throughDate.slice(0, 7) + '-01';
   const scope = { subscription_id: subscription.id };
-  const posted = await db('subscription_cost_allocation_months').where(scope).where('period_month', '>=', month).first('id');
-  const locked = await db('subscription_cost_allocations').where({ ...scope, is_locked: true })
+  const posted = await officialOnly(db('subscription_cost_allocation_months'), 'subscription_cost_allocation_months').where(scope).where('period_month', '>=', month).first('id');
+  const locked = await officialOnly(db('subscription_cost_allocations'), 'subscription_cost_allocations').where({ ...scope, is_locked: true })
     .where('period_month', '>=', month).first('id');
   return { periods, throughDate, blocker: posted || locked
     ? 'Cancellation would change dates covered by posted or closed expenditure. Ask Finance to review it.' : null };

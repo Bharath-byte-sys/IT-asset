@@ -9,6 +9,10 @@ const { verifiedDashboardFixturePeriods } = require('../finance/dashboard-fixtur
 const { decimalText, readMoney, roundDivide, sumMoney } = require('../finance/cost-calculation.service.js');
 const { restrictToOrganizationGrants } = require('../dashboard/business-dashboard-scope.js');
 const { preferBuhNameSql } = require('../organization/buh-name.js');
+const { OFFICIAL, SAMPLE, sampleDataEnabled } = require('../finance/financial-data-class.js');
+
+const sampleLabel = 'SAMPLE';
+const sampleNotice = 'Fictional sample figures — not approved, invoiced or actual company expenditure, and excluded from official totals.';
 
 const organizationReports = {
   'department-expenditure': { id: 'departmentId', name: 'departmentName', idColumn: 'l.department_id', nameColumn: 'l.department_name' },
@@ -30,8 +34,9 @@ function reportMonth(date) {
   return date.slice(0, 7) + '-01';
 }
 
-function ledgerRows(db) {
-  return db('subscription_cost_allocations as l')
+// Official reads see only official rows; the labelled SAMPLE display passes SAMPLE.
+function ledgerRows(db, dataClass = OFFICIAL) {
+  const rows = db('subscription_cost_allocations as l')
     .innerJoin('subscription_cost_allocation_months as m', join =>
       join.on('m.id', 'l.posting_id').andOn('m.subscription_id', 'l.subscription_id').andOn('m.period_month', 'l.period_month'))
     .innerJoin('subscriptions as s', 's.id', 'l.subscription_id')
@@ -40,6 +45,12 @@ function ledgerRows(db) {
     .innerJoin('product_categories as pc', 'pc.id', 'p.category_id')
     .whereNotNull('m.posted_at')
     .whereRaw('CHAR_LENGTH(TRIM(m.approval_reference)) > 0');
+  if (sampleDataEnabled()) return rows.where('l.data_class', dataClass).where('m.data_class', dataClass);
+  return dataClass === OFFICIAL ? rows : rows.whereRaw('FALSE');
+}
+
+function sampleLedger(db, filters) {
+  return filterLedger(ledgerRows(db, SAMPLE), filters);
 }
 
 function postedExpenditure(db, filters, fixtureFinance = false) {
@@ -294,15 +305,20 @@ async function readBusinessExpenditure(db, grants, filters = {}) {
 // The DEMO / PROJECTED view of the BUH dashboard. Returns null outside the dedicated fixture database, so the main
 // database never exposes or mixes it. Without a month filter it opens on the latest demonstration month.
 async function readBusinessDemoExpenditure(db, grants, filters = {}) {
-  if (!await dashboardFinanceFixtureEnabled(db)) return null;
+  const fixture = await dashboardFinanceFixtureEnabled(db);
+  if (!fixture && !sampleDataEnabled()) return null;
+  const ledger = fixture ? buhDemoLedger : sampleLedger;
   const asOf = await readDatabaseUtcDate(db);
-  const latest = await restrictToOrganizationGrants(buhDemoLedger(db, {}), grants,
+  const latest = await restrictToOrganizationGrants(ledger(db, {}), grants,
     { buh: 'l.buh_id', division: 'l.division_id', department: 'l.department_id' })
     .max('l.period_month as month').first();
   const latestMonth = latest?.month ? String(latest.month instanceof Date ? latest.month.toISOString() : latest.month).slice(0, 7) : null;
+  // SAMPLE rows are shown only to a BUH whose organization has some.
+  if (!fixture && !latestMonth) return null;
   const scoped = filters.month == null && latestMonth ? { ...filters, month: latestMonth } : filters;
-  const report = await summarizeBusinessLedger(db, grants, scoped, asOf, buhDemoLedger);
-  return { ...report, source: 'demo', label: buhDemoLabel, notice: buhDemoNotice };
+  const report = await summarizeBusinessLedger(db, grants, scoped, asOf, ledger);
+  return fixture ? { ...report, source: 'demo', label: buhDemoLabel, notice: buhDemoNotice }
+    : { ...report, source: 'sample', label: sampleLabel, notice: sampleNotice };
 }
 
 async function summarizeBusinessLedger(db, grants, { buhId, divisionId, departmentId, month } = {}, asOf, ledger) {

@@ -4,7 +4,9 @@ const { getDatabase } = require('../../config/database.js');
 const { fixtureApprovalReference, fixtureMonth } = require('../../config/dashboard-finance-fixture.js');
 const { AuthError } = require('../auth/auth.service.js');
 const { calculateRecordedRecurringCosts, sumMoney } = require('../finance/cost-calculation.service.js');
-const { loadCostAllocationPreview } = require('../finance/cost-allocation-preview.repository.js');
+const { loadCostAllocationPreview, readDepartments } = require('../finance/cost-allocation-preview.repository.js');
+const { sourceMonthlyEstimate } = require('../finance/source-monthly-estimate.js');
+const { splitUnverifiedEstimate } = require('../finance/unverified-estimate-allocation.js');
 const { currentPeriod, demoCondition, periodRows, subscriptionScope } = require('../finance/financial-read.service.js');
 const { hasDashboardFixturePrice } = require('../finance/dashboard-fixture-finance.js');
 const { createOrganizationRepository } = require('../organization/organization.repository.js');
@@ -40,18 +42,41 @@ function planningRows(db) {
 }
 
 function purchaseEvidence({ internalNotes, category, billingCycle, ...row }, { includeEstimate = false } = {}) {
-  const { metadata: { provenance } } = readDraftNotes(internalNotes);
+  const { metadata } = readDraftNotes(internalNotes);
+  const { provenance } = metadata;
   const isDemo = Boolean(Number(row.isDemo));
   const importedPurchase = !isDemo && isWorkbookPurchase(provenance);
   const seatlessPurchase = !isDemo && isSeatlessPurchase(category, provenance);
   const estimate = includeEstimate && importedPurchase && ['draft', 'pending_approval'].includes(row.status)
     && openingPurchaseSource(provenance, billingCycle);
   const result = { ...row, isDemo, ...(importedPurchase && { importedPurchase }), ...(seatlessPurchase && { seatlessPurchase }) };
-  if (!estimate) return result;
+  if (!estimate) {
+    // The subscription's own unverified monthly figure (saved draft price or entered source amount), planning only.
+    const unverified = includeEstimate && !isDemo
+      && sourceMonthlyEstimate({ status: row.status, billingCycle, metadata, isDemo }).estimate;
+    return unverified ? { ...result, unverifiedEstimate: { ...unverified, billingCycle: billingCycle ?? null } } : result;
+  }
   const { currency, amount, monthlyEquivalent, alternateAmounts, sourceCount } = estimate;
   return { ...result, importedEstimate: {
     source: 'imported_workbook', billingCycle, currency, amount, monthlyEquivalent, alternateAmounts, sourceCount,
   } };
+}
+
+// Labelled planning preview: the unverified monthly estimate split by the saved rule or the owning department.
+// Read-only; posting and official reporting never use it.
+async function unverifiedEstimatePreview(db, estimate, context) {
+  const allocation = splitUnverifiedEstimate(estimate, context);
+  const departments = await readDepartments(db, allocation.lines.map(line => line.departmentId));
+  return {
+    label: estimate.verified === true ? 'NOT POSTED' : 'UNVERIFIED / NOT POSTED', verified: estimate.verified === true,
+    posted: false, month: context.month, currency: estimate.currency, monthlyAmount: estimate.amount, basis: estimate.basis,
+    billingCycle: estimate.billingCycle,
+    allocation: { ...allocation, lines: allocation.lines.map(line => {
+      const organization = departments.get(line.departmentId) ?? departments.get(String(line.departmentId)) ?? {};
+      return { ...line, departmentName: organization.departmentName ?? null, divisionId: organization.divisionId ?? null,
+        divisionName: organization.divisionName ?? null, buhId: organization.buhId ?? null, buhName: organization.buhName ?? null };
+    }) },
+  };
 }
 
 async function readSubscription(db, id, options) {
@@ -355,9 +380,18 @@ function createCostAllocationService({
       const id = readSubscriptionId(rawId);
       const month = readMonthQuery(query, true);
       return safe(() => database().transaction(async trx => {
-        const { importedEstimate, isDemo } = await readSubscription(trx, id, { includeEstimate: true });
-        const preview = await calculator(trx, id, month, await rulesFor(trx, id));
-        return { ...preview, isDemo, ...(importedEstimate && { importedEstimate }), assumptions: previewAssumptions,
+        const { importedEstimate, unverifiedEstimate, isDemo, departmentId } = await readSubscription(trx, id, { includeEstimate: true });
+        const rules = await rulesFor(trx, id);
+        const preview = await calculator(trx, id, month, rules);
+        // Split the same monthly figure the page shows: the imported workbook estimate when present, else the draft's own.
+        const shown = importedEstimate
+          ? { currency: importedEstimate.currency, amount: importedEstimate.monthlyEquivalent, basis: 'imported_workbook',
+            verified: false, billingCycle: importedEstimate.billingCycle ?? null }
+          : unverifiedEstimate;
+        const estimatePreview = shown && /^\d+(?:\.\d{1,2})?$/u.test(shown.amount ?? '')
+          && await unverifiedEstimatePreview(trx, shown, { month, rules, owningDepartmentId: departmentId });
+        return { ...preview, isDemo, ...(importedEstimate && { importedEstimate }),
+          ...(estimatePreview && { unverifiedEstimate: estimatePreview }), assumptions: previewAssumptions,
           rollups: attributionRollups(preview.lines), postingStatus: 'approval_required' };
       }, { readOnly: true }));
     },
@@ -368,7 +402,8 @@ function createCostAllocationService({
         const subscription = await readSubscription(trx, id);
         const ledger = await repository(() => trx).readMonth(id, month, trx);
         const actions = includeActions ? await monthActions(trx, id, month, subscription, ledger) : null;
-        return { ...ledger, isOfficial: hasOfficialPosting(ledger, subscription.isDemo, ledger.items), isDemo: subscription.isDemo,
+        const sample = await repository(() => trx).readSampleMonth?.(id, month, trx) ?? null;
+        return { ...ledger, sample: sample && { ...sample, rollups: attributionRollups(sample.items) }, isOfficial: hasOfficialPosting(ledger, subscription.isDemo, ledger.items), isDemo: subscription.isDemo,
           rollups: attributionRollups(ledger.items), ...(actions && {
           actions: canManage ? actions : { ...actions, post: false, close: false },
         }) };

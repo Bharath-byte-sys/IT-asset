@@ -9,6 +9,7 @@ const { logServerError } = require('./config/server-error-log.js');
 const { getAuthHttpOptions } = require('./modules/auth/auth.runtime.js');
 const { startLicenseAllocationLifecycle } = require('./modules/licenses/license-allocation-lifecycle.js');
 const { startNotificationScheduler } = require('./modules/notifications/notification-jobs.js');
+const { detectFinancialDataClass } = require('./modules/finance/financial-data-class.js');
 
 const host = '127.0.0.1';
 const mainDatabase = 'it_asset_management';
@@ -18,10 +19,16 @@ function startServer({ sendRecoveryEmail, checkHealth, healthService, cookieName
     if (environment.DASHBOARD_FINANCE_FIXTURE === '1') throw new Error('Use the dedicated dashboard fixture launcher.');
     const { port } = getServerConfig(environment);
     const auth = getAuthHttpOptions(environment, host, { sendRecoveryEmail, cookieNamespace });
-    const server = createApp(auth, { checkHealth, healthService }).listen(port, host);
+    // Fail closed: until the check succeeds no request or job runs, and a failed check is retried.
+    let detection = null;
+    const ready = () => (detection ??= detectFinancialDataClass(getDatabase()).then(enabled => {
+        console.info('SAMPLE financial classification ' + (enabled ? 'enabled.' : 'not migrated; all financial rows are official.'));
+    }, error => { detection = null; throw error; }));
+    const server = createApp(auth, { checkHealth, healthService, ready }).listen(port, host);
     server.once('listening', () => {
         console.info('Backend listening on http://' + host + ':' + server.address().port);
-        if (auth.enabled) {
+        // Background jobs read financial rows, so they also wait for the classification check.
+        const startJobs = () => ready().then(() => {
             const stopLicenseLifecycle = startLicenseAllocationLifecycle();
             // The isolated license demo owns only its allocation lifecycle. It
             // must not emit portfolio notifications or advance main job state.
@@ -30,7 +37,8 @@ function startServer({ sendRecoveryEmail, checkHealth, healthService, cookieName
                 stopLicenseLifecycle();
                 stopNotificationScheduler();
             });
-        }
+        }, () => setTimeout(startJobs, 5000).unref());
+        if (auth.enabled) startJobs();
     });
     return server;
 }

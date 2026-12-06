@@ -1,4 +1,5 @@
 'use strict';
+const { officialOnly } = require('./financial-data-class.js');
 
 const { fixtureMonth } = require('../../config/dashboard-finance-fixture.js');
 const { AuthError } = require('../auth/auth.service.js');
@@ -219,7 +220,7 @@ async function loadCostAllocationPreview(db, subscriptionId, month, rules) {
   const noFinancialPeriod = preview.issues.find(issue => issue.code === 'NO_FINANCIAL_PERIOD');
   if (noFinancialPeriod) {
     const lastDate = isoDay(calendarMonth(month).last);
-    const term = await db('subscription_terms').where('subscription_id', subscriptionId)
+    const term = await officialOnly(db('subscription_terms'), 'subscription_terms').where('subscription_id', subscriptionId)
       .where(query => query.whereNull('start_date').orWhere('start_date', '<=', lastDate))
       .where(query => query.whereNull('end_date').orWhere('end_date', '>=', month + '-01')).first('id');
     if (!term) {

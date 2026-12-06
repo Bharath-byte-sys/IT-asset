@@ -1,3 +1,4 @@
+import { SampleBadge } from '../finance/SampleBadge.jsx';
 import { Download, Eye } from 'lucide-react';
 import { ActionIconButton } from '../../components/common/ActionIconButton.jsx';
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
@@ -215,7 +216,7 @@ export function SubscriptionDocuments({ subscriptionId, documentType, relatedRec
             {items.length ? <ul className="contract-list">
                 {items.map(item => <li key={item.id}>
                     <div className="contract-document-name">
-                        <strong>{item.originalFilename}</strong>
+                        <strong>{item.originalFilename}</strong>{item.isSample && <> <SampleBadge/></>}
                         <small>{contractDocumentTypes[item.documentType] ?? item.documentType} · <RecordedAt value={item.uploadedAt} fallback="Date unavailable"/></small>
                     </div>
                     <div className="admin-records-actions">

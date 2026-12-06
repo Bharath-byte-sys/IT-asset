@@ -1,4 +1,5 @@
 'use strict';
+const { officialOnly } = require('../finance/financial-data-class.js');
 
 const { buhDisplayLabelSql } = require('../organization/buh-display-label.js');
 
@@ -655,10 +656,10 @@ async function insertDraft(transaction, draft, vendors, options, importEntry) {
 }
 
 async function hasDownstreamRecords(transaction, id) {
-  const termRecord = table => transaction(table + ' as child')
+  const termRecord = table => officialOnly(transaction(table + ' as child'), 'child')
     .join('subscription_terms as term', 'term.id', 'child.subscription_term_id').select('child.id')
     .whereColumn('term.subscription_id', 's.id');
-  const subscriptionRecord = table => transaction(table).select('id').whereColumn('subscription_id', 's.id');
+  const subscriptionRecord = table => officialOnly(transaction(table + ' as child'), 'child').select('child.id').whereColumn('child.subscription_id', 's.id');
   return Boolean(await transaction('subscriptions as s').where('s.id', id).where(function () {
     this.whereExists(termRecord('subscription_financial_history'))
       .orWhereExists(termRecord('subscription_renewals'))
@@ -739,8 +740,8 @@ function createSubscriptionRepository(database = getDatabase) {
       if (!item || !readinessStatuses.has(item.status)) return item;
       // Evidence is read only; the checklist never changes the Draft. The proposed price itself stays private to editors.
       const [invoices, documents, approval, policy, notes] = await Promise.all([
-        db('subscription_invoices').where('subscription_id', item.id).count('* as n').first(),
-        db('subscription_documents').where('subscription_id', item.id)
+        officialOnly(db('subscription_invoices'), 'subscription_invoices').where('subscription_id', item.id).count('* as n').first(),
+        officialOnly(db('subscription_documents'), 'subscription_documents').where('subscription_id', item.id)
           .whereIn('document_type', ['contract', 'invoice']).count('* as n').first(),
         db('approval_requests').where({ subscription_id: item.id, request_type: 'subscription' }).orderBy('id', 'desc').first('status'),
         purchasePolicyReadiness(db, item.importedPurchase === true),

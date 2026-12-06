@@ -14,7 +14,8 @@ function rowLabel(row) {
     return row.month ?? row.name ?? missing;
 }
 
-export function BuhExpenditureChart({ title, label, rows, unavailable }) {
+// Sample sections pass their own wording so fictional figures are never described as approved expenditure.
+export function BuhExpenditureChart({ title, label, rows, unavailable, amountLabel = 'Approved posted amount', emptyText = empty }) {
     const heading = useId();
     const groups = new Map();
     for (const item of rows ?? []) {
@@ -24,7 +25,7 @@ export function BuhExpenditureChart({ title, label, rows, unavailable }) {
 
     return <section className="dashboard-card buh-chart" aria-labelledby={heading}>
         <h3 id={heading}>{title}</h3>
-        {unavailable ? <p>Unavailable</p> : !groups.size ? <p>{empty}</p> : <>
+        {unavailable ? <p>Unavailable</p> : !groups.size ? <p>{emptyText}</p> : <>
             <div className="buh-chart-series" role="group" aria-label={title + ' chart'}>
                 {[...groups].map(([currency, entries]) => {
                     const maximum = entries.reduce((max, entry) => entry.magnitude > max ? entry.magnitude : max, 0n);
@@ -49,7 +50,7 @@ export function BuhExpenditureChart({ title, label, rows, unavailable }) {
             </div>
             <details className="buh-chart-data">
                 <summary>View data table</summary>
-                <AdminDataTable headingId={heading} columns={[label, 'Currency', 'Approved posted amount']}
+                <AdminDataTable headingId={heading} columns={[label, 'Currency', amountLabel]}
                     className="buh-breakdown-table" paginationKey={rows}>
                     {rows.map((row, index) => <tr key={index}>
                         <td>{rowLabel(row)}</td><td>{row.currency}</td><td>{formatFinanceAmount(row.amount) ?? missing}</td>

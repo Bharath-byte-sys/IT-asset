@@ -1,3 +1,4 @@
+import { SampleBadge, SampleNotice } from './SampleBadge.jsx';
 import { useEffect, useId, useState } from 'react';
 import { getFinancialDetails } from '../../api/financial.api.js';
 import { formatSubscriptionMoney, subscriptionBillingLabel, subscriptionCycles } from '../admin/records/subscriptionPresentation.js';
@@ -77,9 +78,9 @@ function recordedPrice(period, display) {
     return [label, display.money(period.currency, value, period.billingCycle, period.billingMonths) ?? display.missing];
 }
 
-function PostedHistory({ history, currentId, onOpenPeriodDocuments, display }) {
-    return <section aria-label="Subscription Financial History">
-        <h3>Subscription Financial History</h3>
+function PostedHistory({ history, currentId, onOpenPeriodDocuments, display, title = 'Subscription Financial History' }) {
+    return <section aria-label={title}>
+        <h3>{title}</h3>
         {!history.length && <p>No posted financial periods.</p>}
         {history.map(period => <details className="financial-details-period" key={period.id}>
             <summary>
@@ -180,6 +181,18 @@ function missingCurrentPeriodAction(data, subscriptionStatus) {
     return 'Review the contract and verified purchase details to identify the missing financial history.';
 }
 
+// Labelled SAMPLE history and invoices: shown apart from the official figures above, never part of them.
+function SampleFinancials({ sample, display }) {
+    return <section className="sample-section" aria-label="Sample financial records" data-testid="sample-financials">
+        <SampleNotice label={sample.label}/>
+        <PostedHistory history={sample.history} display={display} title="Sample financial history"/>
+        <h3>Sample invoices</h3>
+        {sample.invoices.length ? <ul className="financial-details-invoices">{sample.invoices.map(invoice => <li key={invoice.id}>
+            <SampleBadge/> {invoice.invoiceNumber ?? 'Invoice'} · {invoice.invoiceDate ?? 'No date'} · {display.money(invoice.currency, invoice.amount) ?? display.missing}
+            {invoice.paymentStatus ? ' · ' + invoice.paymentStatus : ''}</li>)}</ul> : <p>No sample invoices.</p>}
+    </section>;
+}
+
 function LoadedFinancialDetails({ data, subscriptionId, poolId, subscriptionStatus, handleSessionError,
     showHistory, showRecognitionPreview, onOpenPeriodDocuments, display }) {
     const { current, history, invoiceTotals, renewalForecast, seatUsage } = data;
@@ -226,6 +239,7 @@ function LoadedFinancialDetails({ data, subscriptionId, poolId, subscriptionStat
             <p>{missingCurrentPeriodAction(data, subscriptionStatus)}</p>
         </div>}
         {showHistory && <PostedHistory history={history} currentId={current?.id} onOpenPeriodDocuments={onOpenPeriodDocuments} display={display}/>}
+        {showHistory && data.sample && <SampleFinancials sample={data.sample} display={display}/>}
         {showRecognitionPreview && history.length > 0 && <RecognitionPreview subscriptionId={subscriptionId}
             poolId={poolId} handleSessionError={handleSessionError} display={display}/>}
     </>;

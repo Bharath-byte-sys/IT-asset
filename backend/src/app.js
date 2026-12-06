@@ -6,9 +6,11 @@ const { errorHandler } = require("./middleware/errorHandler.js");
 const { authOrigin } = require('./modules/auth/auth.http.js');
 const { getAuthHttpOptions } = require("./modules/auth/auth.runtime.js");
 // Creating the app does not connect to MySQL. Tests may inject an isolated service.
-function createApp(auth = getAuthHttpOptions(), { checkHealth, healthService } = {}) {
+function createApp(auth = getAuthHttpOptions(), { checkHealth, healthService, ready } = {}) {
     const app = express();
     app.disable('x-powered-by');
+    // Startup checks (such as the SAMPLE financial classification) finish before any request is served.
+    if (ready) app.use((_request, _response, next) => { ready().then(() => next(), next); });
     app.use(express.json({ limit: '16kb' }));
     if (checkHealth) {
         const healthOrigin = authOrigin(auth.origin, 'GET, OPTIONS');

@@ -179,7 +179,7 @@ it('is read-only and sends only server-provided scope filters', async () => {
     expect(assetRequests).toHaveLength(2);
 });
 
-it('supports keyboard navigation between tabs', async () => {
+it('supports keyboard navigation between the two tabs only', async () => {
     const browser = userEvent.setup();
     openDashboard();
     const subscriptions = await screen.findByRole('tab', { name: 'Subscriptions' });

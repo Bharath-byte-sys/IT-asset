@@ -6,6 +6,7 @@ const { readId } = require('../organization/organization.validation.js');
 const { readBusinessExpenditure, readBusinessDemoExpenditure } = require('../reports/official-expenditure.repository.js');
 const { codesAreProtected } = require('../organization/buh-display-label.js');
 const { loadBusinessPhysicalAssets } = require('./business-asset-dashboard.repository.js');
+const { buildPreview } = require('../demo-preview/demo-preview.service.js');
 const {
   loadBusinessDashboardScope, hasBusinessDashboardFilterScope, loadBusinessActiveSubscriptions,
 } = require('./business-dashboard.repository.js');
@@ -55,6 +56,7 @@ function createBusinessDashboardService(
   loadActiveSubscriptions = loadBusinessActiveSubscriptions,
   loadPhysicalAssets = loadBusinessPhysicalAssets,
   loadDemoExpenditure = readBusinessDemoExpenditure,
+  loadDemoPreview = (transaction, grants) => buildPreview(transaction, { grants, includeDetails: false }),
 ) {
   return {
     getScope(session, query) {
@@ -80,6 +82,14 @@ function createBusinessDashboardService(
           reporting: { currency: null, financialYearStartMonth: null, basis: 'calendar' }, expenditure, activeSubscriptions,
           ...(demoExpenditure && { demoExpenditure }),
         };
+      });
+    },
+
+    // Labelled Phase 1 Demo Preview, restricted to the caller's grants inside the same read-only access transaction.
+    getDemoPreview(session, query) {
+      return access.withBusinessDashboardAccess(session, (transaction, grants) => {
+        if (Object.keys(query).length) throw invalidFilter('The Demo Preview does not accept filters.');
+        return loadDemoPreview(transaction, grants);
       });
     },
 

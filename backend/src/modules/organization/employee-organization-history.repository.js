@@ -1,4 +1,5 @@
 'use strict';
+const { officialOnly } = require('../finance/financial-data-class.js');
 
 const { preferBuhNameSql } = require('./buh-name.js');
 
@@ -76,7 +77,7 @@ function organizationHistoryRepository(db) {
 
   async function hasLockedAttribution(employeeId, effectiveDate, today) {
     const subscriptions = db('license_allocations').where('employee_id', employeeId).select('subscription_id');
-    return Boolean(await db('subscription_cost_allocations').where('is_locked', true)
+    return Boolean(await officialOnly(db('subscription_cost_allocations'), 'subscription_cost_allocations').where('is_locked', true)
       .whereIn('subscription_id', subscriptions).whereBetween('period_month', [
         effectiveDate.slice(0, 7) + '-01', today.slice(0, 7) + '-01',
       ]).first('id').forShare());

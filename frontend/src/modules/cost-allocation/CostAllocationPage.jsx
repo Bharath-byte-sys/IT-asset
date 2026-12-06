@@ -8,7 +8,9 @@ import {
     AllocationPreviewPanel, AllocationRulesTable, AllocationSummary, OfficialLedger, ruleDepartmentIds, ruleStatus,
 } from './AllocationOverview.jsx';
 import { AllocationRuleDialog } from './AllocationRuleDialog.jsx';
-import { LedgerDetails, AllocationRequestError, CostAllocationResults, ImportedCostEstimate } from './CostAllocationResults.jsx';
+import {
+    LedgerDetails, AllocationRequestError, CostAllocationResults, ImportedCostEstimate, UnverifiedAllocationPreview,
+} from './CostAllocationResults.jsx';
 import { availableMethods, subscriptionLabel } from './allocation-presentation.js';
 import { costAllocationRoute } from './cost-allocation-route.js';
 import './cost-allocation.css';
@@ -281,6 +283,8 @@ export function CostAllocationPage() {
                 <AllocationPreviewPanel preview={selectedQuery ? preview ?? {} : null} subscription={subscription} month={month}/>
             </div>
             {preview?.data?.importedEstimate && <ImportedCostEstimate estimate={preview.data.importedEstimate}/>}
+            {preview?.data?.unverifiedEstimate && !preview.data.isDemo &&
+                <UnverifiedAllocationPreview estimate={preview.data.unverifiedEstimate}/>}
             {preview?.data && subscription.status === 'draft' && subscription.importedPurchase && !preview.data.importedEstimate &&
                 <p className="allocation-status">No imported cost estimate is available. Confirm the billing cycle and matching contract amount.</p>}
             {selectedQuery && <CostAllocationResults preview={preview} subscription={subscription}

@@ -3,6 +3,7 @@
 const { getDatabase } = require('../../config/database.js');
 const { dashboardFinanceFixtureEnabled, fixtureFinancialReason, fixtureNotice } = require('../../config/dashboard-finance-fixture.js');
 const { verifiedDashboardFixturePeriods } = require('./dashboard-fixture-finance.js');
+const { OFFICIAL, SAMPLE, officialOnly, officialSql, sampleDataEnabled } = require('./financial-data-class.js');
 const { AuthError } = require('../auth/auth.service.js');
 const { readId: readPoolId } = require('../licenses/license-allocation.validation.js');
 const { occupiedLicenseSeats } = require('../licenses/license-operational-metrics.js');
@@ -34,7 +35,7 @@ function demoCondition(db, { indexBySubscription = false } = {}) {
   return db.raw(
     "(COALESCE(CAST(s.subscription_reference_id AS BINARY) LIKE ?, FALSE) OR EXISTS (" +
     "SELECT 1 FROM subscription_terms AS dt " + history + " " +
-    "ON df.subscription_term_id = dt.id WHERE dt.subscription_id = s.id " +
+    "ON df.subscription_term_id = dt.id WHERE dt.subscription_id = s.id AND " + officialSql('df') + " " +
     "AND (CAST(df.change_reason AS BINARY) LIKE ? OR CAST(df.change_reason AS BINARY) LIKE ?)))",
     [demoReferencePrefix + '%', demoReasonPrefix + '%', fixtureFinancialReason + '%'],
   );
@@ -49,9 +50,13 @@ async function readAsOf(db) {
   return asOf;
 }
 
-function periodRows(db, subscriptionIds) {
-  return db('subscription_financial_history as f')
-    .innerJoin('subscription_terms as t', 't.id', 'f.subscription_term_id')
+// Official by default; the labelled SAMPLE history passes SAMPLE (its terms are never current).
+function periodRows(db, subscriptionIds, dataClass = OFFICIAL) {
+  const rows = db('subscription_financial_history as f')
+    .innerJoin('subscription_terms as t', 't.id', 'f.subscription_term_id');
+  if (sampleDataEnabled()) rows.where('f.data_class', dataClass);
+  else if (dataClass !== OFFICIAL) rows.whereRaw('FALSE');
+  return rows
     .whereIn('t.subscription_id', subscriptionIds)
     .select('f.id', 't.subscription_id as subscriptionId', 't.id as termId',
       db.raw(currentTermCondition + ' AS isCurrentTerm'), 't.plan_name as planName', 't.billing_cycle as billingCycle',
@@ -205,9 +210,10 @@ async function financialDetails(db, subscriptionId, poolId, preview) {
   const { changedAtMillis: _changedAtMillis, ...current } = period ?? {};
   const pricingModel = pricingModels.has(subscription.pricingModel) ? subscription.pricingModel : null;
   const seatUsage = period ? await seatCounts(db, subscriptionId, poolId, period.quantity) : null;
-  const invoices = db('subscription_invoices as i').where('i.subscription_id', subscriptionId)
+  const invoices = officialOnly(db('subscription_invoices as i'), 'i').where('i.subscription_id', subscriptionId)
     .where(builder => builder.whereNull('i.invoice_date').orWhere('i.invoice_date', '<=', asOf));
   return {
+    sample: await sampleFinancials(db, subscriptionId),
     subscriptionId, ...(poolId != null && { poolId }), isDemo: Boolean(Number(subscription.isDemo)), asOf, currentPeriodIssue,
     current: period ? periodView(current, period.pricingModel ?? pricingModel, seatUsage) : null,
     history: financialHistory(periods),
@@ -215,6 +221,20 @@ async function financialDetails(db, subscriptionId, poolId, preview) {
     renewalForecast: await nextRenewal(db, subscriptionId, asOf),
     seatUsage,
     ...(preview && { recognitionPreview: previewView(periods, preview) }),
+  };
+}
+
+// Labelled SAMPLE history and invoices of the subscription: shown separately, never used for current values or totals.
+async function sampleFinancials(db, subscriptionId) {
+  if (!sampleDataEnabled()) return null;
+  const periods = await periodRows(db, [subscriptionId], SAMPLE);
+  const invoices = db('subscription_invoices as i').where({ 'i.subscription_id': subscriptionId, 'i.data_class': SAMPLE });
+  const invoiceRows = await invoices.clone().orderBy('i.invoice_date').orderBy('i.id').select('i.id', 'i.invoice_number as invoiceNumber',
+    dateColumn(db, 'i.invoice_date', 'invoiceDate'), 'i.currency', 'i.invoice_amount as amount', 'i.payment_status as paymentStatus');
+  if (!periods.length && !invoiceRows.length) return null;
+  return {
+    dataClass: SAMPLE, label: 'SAMPLE — fictional data, not company expenditure',
+    history: financialHistory(periods), invoices: invoiceRows, invoiceTotals: await invoiceTotals(invoices, db),
   };
 }
 
@@ -296,7 +316,7 @@ async function readDashboardFinancialSummary(database) {
     const asOf = await readAsOf(db);
     const fixtureFinance = await dashboardFinanceFixtureEnabled(db);
     const invoices = subscriptionScope(db).innerJoin('subscription_invoices as i', 'i.subscription_id', 's.id')
-      .whereRaw('NOT ??', [demoCondition(db)]).whereBetween('i.invoice_date', [asOf.slice(0, 7) + '-01', asOf]);
+      .whereRaw(officialSql('i')).whereRaw('NOT ??', [demoCondition(db)]).whereBetween('i.invoice_date', [asOf.slice(0, 7) + '-01', asOf]);
     const [{ recurringByCurrency, missingPeriodCount, excludedDemoCount }, invoiceByCurrency] = await Promise.all([
       readDashboardRecurringCosts(db, { asOf, fixtureFinance }), invoiceTotals(invoices, db),
     ]);

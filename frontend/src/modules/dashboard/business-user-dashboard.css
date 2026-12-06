@@ -335,3 +335,9 @@
 /* One explanatory line instead of repeating the same empty message in every chart and report. */
 .buh-section-empty { margin: 0; padding: 12px; border: 1px dashed var(--ui-border, #d0d5dd); border-radius: 8px; color: var(--ui-muted); }
 .buh-sample > summary { cursor: pointer; font-weight: 650; }
+
+/* Phase 1 SAMPLE scenarios inside the Subscriptions tab: small labels, no page-wide banner. */
+.buh-sample-subscriptions h2 { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
+.buh-sample-note { margin: 0 0 .75rem; color: var(--ui-muted); font-size: .85rem; }
+.buh-sample-table td small { display: block; color: var(--ui-muted); }
+.buh-sample-lines > summary { cursor: pointer; font-weight: 650; }

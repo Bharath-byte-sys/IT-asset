@@ -1,4 +1,5 @@
 'use strict';
+const { officialOnly } = require('../finance/financial-data-class.js');
 
 const { AuthError } = require('../auth/auth.service.js');
 const { calculatePurchaseAmounts } = require('../finance/cost-calculation.service.js');
@@ -6,7 +7,7 @@ const { calculatePurchaseAmounts } = require('../finance/cost-calculation.servic
 // A price is usable only when exactly one saved period is currently effective.
 function currentFinancialRecord(db) {
   const asOf = db.raw('UTC_DATE()');
-  return db('subscription_financial_history as fp')
+  return officialOnly(db('subscription_financial_history as fp'), 'fp')
     .min('fp.id')
     .whereColumn('fp.subscription_term_id', 't.id')
     .where('fp.effective_from', '<=', asOf)
@@ -17,13 +18,13 @@ function currentFinancialRecord(db) {
 }
 
 function closeOpenFinancialPeriod(db, id, throughDate) {
-  return db('subscription_financial_history').where({ id }).whereNull('effective_to')
+  return officialOnly(db('subscription_financial_history'), 'subscription_financial_history').where({ id }).whereNull('effective_to')
     .where('effective_from', '<=', throughDate).update({ effective_to: throughDate });
 }
 
 // The caller holds the subscription lock in the transaction that closes and appends periods.
 async function appendFinancialPeriod(db, subscriptionId, values) {
-  const overlap = db('subscription_financial_history as f')
+  const overlap = officialOnly(db('subscription_financial_history as f'), 'f')
     .join('subscription_terms as t', 't.id', 'f.subscription_term_id')
     .where('t.subscription_id', subscriptionId)
     .where(period => period.whereNull('f.effective_to').orWhere('f.effective_to', '>=', values.effective_from));

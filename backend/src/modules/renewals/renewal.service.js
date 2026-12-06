@@ -1,5 +1,6 @@
 'use strict';
 
+const { officialOnly } = require('../finance/financial-data-class.js');
 const { isDeepStrictEqual } = require('node:util');
 const { getDatabase } = require('../../config/database.js');
 const { AuthError } = require('../auth/auth.service.js');
@@ -213,8 +214,8 @@ async function previousFinancialPeriod(trx, row, effectiveFrom) {
 async function checkLockedExpenditure(trx, row, input) {
   const month = input.effectiveFrom.slice(0, 7) + '-01';
   const scope = { subscription_id: row.subscriptionId };
-  const saved = await trx('subscription_cost_allocation_months').where(scope).where('period_month', '>=', month).first('id');
-  const older = await trx('subscription_cost_allocations').where({ ...scope, is_locked: true })
+  const saved = await officialOnly(trx('subscription_cost_allocation_months'), 'subscription_cost_allocation_months').where(scope).where('period_month', '>=', month).first('id');
+  const older = await officialOnly(trx('subscription_cost_allocations'), 'subscription_cost_allocations').where({ ...scope, is_locked: true })
     .where('period_month', '>=', month).first('id');
   if (saved || older) throw conflict('The effective period includes posted expenditure.', 'RENEWAL_EXPENDITURE_LOCKED');
 }

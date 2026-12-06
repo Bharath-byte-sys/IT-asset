@@ -1,4 +1,5 @@
 'use strict';
+const { officialOnly } = require('../finance/financial-data-class.js');
 
 const { createHash } = require('node:crypto');
 const { filterDashboardSubscriptions } = require('../dashboard/it-dashboard-scope.js');
@@ -47,7 +48,7 @@ function latestRenewal(db) {
 }
 
 function latestPriorPeriod(db) {
-  return db('subscription_financial_history as prior').whereColumn('prior.subscription_term_id', 't.id')
+  return officialOnly(db('subscription_financial_history as prior'), 'prior').whereColumn('prior.subscription_term_id', 't.id')
     .where('prior.effective_from', '<=', db.raw('UTC_DATE()'))
     .orderBy('prior.effective_from', 'desc').orderBy('prior.id', 'desc').select('prior.id').limit(1);
 }

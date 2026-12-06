@@ -1,4 +1,5 @@
 'use strict';
+const { officialOnly } = require('../finance/financial-data-class.js');
 
 const { randomUUID } = require('node:crypto');
 const { getDatabase } = require('../../config/database.js');
@@ -111,7 +112,7 @@ async function runExpiryNotifications(db, asOf) {
 async function runPaymentReminders(db, asOf, policy) {
   if (policy.paymentReminderDays == null) return { candidates: 0, configured: false };
   const [rows, directory] = await Promise.all([
-    db('subscription_invoices as invoice').join('subscriptions as s', 's.id', 'invoice.subscription_id')
+    officialOnly(db('subscription_invoices as invoice'), 'invoice').join('subscriptions as s', 's.id', 'invoice.subscription_id')
       .where('invoice.payment_status', 'unpaid').whereNotNull('invoice.invoice_date')
       .whereRaw('DATEDIFF(?, COALESCE(invoice.payment_due_date, invoice.invoice_date)) >= ?',
         [asOf, policy.paymentReminderDays])

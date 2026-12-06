@@ -1,4 +1,5 @@
 'use strict';
+const { officialOnly } = require('../finance/financial-data-class.js');
 
 const { getDatabase } = require('../../config/database.js');
 const { loadEnvironment } = require('../../config/env.js');
@@ -100,12 +101,12 @@ function readPurchasePreview(body) {
 
 async function knownFinancialRecords(db, id) {
   const [financial, invoices, renewals, allocations] = await Promise.all([
-    db('subscription_financial_history as f').join('subscription_terms as t', 't.id', 'f.subscription_term_id')
+    officialOnly(db('subscription_financial_history as f'), 'f').join('subscription_terms as t', 't.id', 'f.subscription_term_id')
       .where('t.subscription_id', id).first('f.id'),
-    db('subscription_invoices').where({ subscription_id: id }).first('id'),
+    officialOnly(db('subscription_invoices'), 'subscription_invoices').where({ subscription_id: id }).first('id'),
     db('subscription_renewals as r').join('subscription_terms as t', 't.id', 'r.subscription_term_id')
       .where('t.subscription_id', id).first('r.id'),
-    db('subscription_cost_allocations').where({ subscription_id: id }).first('id'),
+    officialOnly(db('subscription_cost_allocations'), 'subscription_cost_allocations').where({ subscription_id: id }).first('id'),
   ]);
   return Boolean(financial || invoices || renewals || allocations);
 }
