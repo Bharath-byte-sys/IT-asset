@@ -128,6 +128,33 @@ it('offers retry for malformed expenditure data instead of treating it as an emp
     expect(await screen.findAllByText('No approved ledger postings for this selection.')).toHaveLength(6);
 });
 
+it.each([['admin', 'admin'], ['it_manager', 'it-manager']])(
+    'labels the six illustrative charts and retains report links and filters for %s', async (role, slug) => {
+        const amounts = [{ currency: 'INR', amount: '63333.33' }, { currency: 'USD', amount: '490.00' }];
+        const rows = (id, name) => amounts.map(amount => ({ id, name, ...amount }));
+        const get = vi.spyOn(apiClient, 'get').mockResolvedValue({ data: staffDashboardFixture({ expenditure: {
+            status: 'ready', source: 'sample', monthly: amounts.map(amount => ({ month: '2026-11', ...amount })),
+            buhs: rows(7, 'Fixture BUH'), divisions: rows(8, 'Fixture Division'),
+            departments: rows(null, 'Department not recorded'), vendors: rows(1, 'Fixture Vendor'),
+            categories: rows(2, 'Fixture Category'),
+        } }) });
+        renderOverview(role, '/?month=11');
+        expect(await screen.findByRole('note')).toHaveTextContent('Illustrative \u2014 not officially posted');
+        expect(screen.queryByText(/^Approved ledger postings/u)).not.toBeInTheDocument();
+        for (const title of ['Monthly subscription expenditure', 'BUH-wise expenditure', 'Division-wise expenditure',
+            'Department-wise expenditure', 'Vendor-wise expenditure', 'Subscription category-wise expenditure']) {
+            const chart = within(screen.getByRole('region', { name: title }));
+            expect(chart.getByText('INR 63,333.33')).toBeVisible();
+            expect(chart.getByText('USD 490.00')).toBeVisible();
+            expect(chart.getByRole('link', { name: 'View report' })).toBeVisible();
+        }
+        expect(screen.queryByRole('link', { name: 'Department not recorded' })).not.toBeInTheDocument();
+        expect(get.mock.calls.map(([url]) => url)).toEqual(['/dashboards/' + slug + '/overview?month=11']);
+        expect(screen.getByRole('region', { name: 'License utilization percentage' })).toHaveTextContent('64.29%');
+        expect(screen.getByRole('region', { name: 'Upcoming renewal schedule' })).toHaveTextContent('Fixture Software');
+    },
+);
+
 it('keeps approved expenditure with a missing recorded parent visible without a false drill-down', async () => {
     const total = { currency: 'INR', amount: '400.00' };
     vi.spyOn(apiClient, 'get').mockResolvedValue({ data: staffDashboardFixture({ expenditure: {

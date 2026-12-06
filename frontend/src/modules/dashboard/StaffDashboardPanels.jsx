@@ -96,6 +96,7 @@ function ExpenseBars({ currency, rows, rowLink }) {
 }
 
 function expenditureEmptyMessage(expenditure) {
+    if (expenditure.source === 'sample') return 'Sample postings have no recorded attribution for this chart.';
     if (expenditure.status === 'ready') return 'Approved postings have no recorded attribution for this chart.';
     if (expenditure.emptyReason === 'no_financial_history') return 'No genuine financial history for this portfolio and date range.';
     if (expenditure.emptyReason === 'no_approved_postings') return 'No approved ledger postings for this selection.';

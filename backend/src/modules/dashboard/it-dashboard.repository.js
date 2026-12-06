@@ -42,7 +42,8 @@ async function readItDashboardFilterOptions(db, { asOf, filters, mayReadSubscrip
     for (const { year } of invoices) calendarYears.add(Number(year));
   }
   if (mayReadExpenditure) {
-    const postings = await officialOnly(db('subscription_cost_allocation_months'), 'subscription_cost_allocation_months').whereNotNull('posted_at')
+    // Calendar options cover the available posting years for either dashboard data source.
+    const postings = await db('subscription_cost_allocation_months').whereNotNull('posted_at')
       .whereRaw('CHAR_LENGTH(TRIM(approval_reference)) > 0').distinct(db.raw('YEAR(period_month) AS year'));
     for (const { year } of postings) calendarYears.add(Number(year));
   }

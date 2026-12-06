@@ -113,6 +113,9 @@ function OverviewData({ overview, role, capabilities }) {
     const { asOf, filters, operational, financial, charts } = overview;
     const destinations = getDashboardDestinations(role, filters, capabilities);
     const period = formatDashboardPeriod(filters);
+    const sampleExpenditure = charts.expenditure.source === 'sample';
+    const expenditureLabel = sampleExpenditure ? 'Illustrative \u2014 not officially posted'
+        : overview.environmentNotice ? 'Persisted development ledger' : 'Approved ledger postings';
     const onlyOneTimeContracts = hasOnlyOneTimeContracts(financial);
     const showCostNotes = financial.status !== 'forbidden'
         && (financial.missingPeriodCount > 0 || financial.excludedDemoCount > 0 || financial.draftCount > 0 || onlyOneTimeContracts);
@@ -140,8 +143,8 @@ function OverviewData({ overview, role, capabilities }) {
         </ul>}
         <div className="admin-overview__hero admin-overview__period">
             <h2>Expenditure and portfolio activity</h2>
-            <p className="admin-overview__data-status">
-                {overview.environmentNotice ? 'Persisted development ledger' : 'Approved ledger postings'}{period ? ' · ' + period : ''}
+            <p className="admin-overview__data-status" role={sampleExpenditure ? 'note' : undefined}>
+                {expenditureLabel}{period ? ' · ' + period : ''}
             </p>
         </div>
         <StaffDashboardCharts charts={charts} destinations={destinations}/>

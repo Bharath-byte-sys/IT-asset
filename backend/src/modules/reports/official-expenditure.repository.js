@@ -254,17 +254,25 @@ function catalogRows(rows, id, name) {
 }
 
 async function readDashboardExpenditure(db, filters, fixtureFinance = false) {
-  const scoped = postedExpenditure(db, filters, fixtureFinance);
-  const allocated = scoped.clone().whereNotNull('l.department_id');
-  const [series, departments, divisions, buhs, vendors, categories] = await Promise.all([
-    monthly(db, scoped.clone()),
-    ...Object.values(organizationReports).map(dimension => groupOrganization(db, allocated.clone(), dimension)),
+  let scoped = postedExpenditure(db, filters, fixtureFinance);
+  let series = await monthly(db, scoped.clone());
+  let illustrative = false;
+  if (!series.length && sampleDataEnabled()) {
+    scoped = sampleLedger(db, filters);
+    series = await monthly(db, scoped.clone());
+    illustrative = series.length > 0;
+  }
+  // SAMPLE organization totals include unassigned lines so each chart reconciles with the monthly series.
+  const organization = illustrative ? scoped : scoped.clone().whereNotNull('l.department_id');
+  const [departments, divisions, buhs, vendors, categories] = await Promise.all([
+    ...Object.values(organizationReports).map(dimension => groupOrganization(db, organization.clone(), dimension)),
     groupCatalog(scoped.clone(), catalogReports['vendor-expenditure']),
     groupCatalog(scoped.clone(), catalogReports['category-expenditure']),
   ]);
   return {
     status: series.length ? 'ready' : 'empty', monthly: series,
-    departments: organizationRows(departments, organizationReports['department-expenditure']),
+    ...(illustrative && { source: SAMPLE }),
+    departments: organizationRows(departments, { ...organizationReports['department-expenditure'], missingName: 'Department not recorded' }),
     divisions: organizationRows(divisions, organizationReports['division-expenditure']),
     buhs: organizationRows(buhs, organizationReports['buh-expenditure']),
     vendors: catalogRows(vendors, 'vendorId', 'vendorName'),

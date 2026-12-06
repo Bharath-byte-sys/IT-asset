@@ -12,18 +12,19 @@ const expenditureSeries = ['monthly', 'buhs', 'divisions', 'departments', 'vendo
 const isCurrency = value => typeof value === 'string' && /^[A-Z]{3}$/u.test(value);
 const isMoney = value => typeof value === 'string' && /^-?\d+(?:\.\d{1,2})?$/u.test(value);
 
-function validExpenditureSeries(rows, series) {
+function validExpenditureSeries(rows, series, allowUnassigned) {
     return Array.isArray(rows) && rows.every(row => {
         if (!isCurrency(row?.currency) || !isMoney(row.amount)) return false;
         if (series === 'monthly') return typeof row.month === 'string' && /^\d{4}-(?:0[1-9]|1[0-2])$/u.test(row.month);
         if (row.id != null) return row.name == null || typeof row.name === 'string';
-        return ['buhs', 'divisions'].includes(series) && typeof row.name === 'string' && Boolean(row.name.trim());
+        return allowUnassigned && typeof row.name === 'string' && Boolean(row.name.trim());
     });
 }
 
-function validExpenditure(expenditure) {
+function validExpenditure(expenditure, includeUnassignedDepartments = false) {
+    const unassigned = includeUnassignedDepartments ? ['buhs', 'divisions', 'departments'] : ['buhs', 'divisions'];
     return ['ready', 'empty', 'forbidden'].includes(expenditure?.status)
-        && expenditureSeries.every(key => validExpenditureSeries(expenditure[key], key));
+        && expenditureSeries.every(key => validExpenditureSeries(expenditure[key], key, unassigned.includes(key)));
 }
 
 export async function getStaffDashboardOverview(role, search, signal) {
@@ -33,7 +34,7 @@ export async function getStaffDashboardOverview(role, search, signal) {
         throw new Error('The API returned an invalid staff dashboard.');
     }
     const expenditure = data.charts.expenditure;
-    if (!validExpenditure(expenditure)) {
+    if (!validExpenditure(expenditure, expenditure?.source === 'sample')) {
         throw new Error('The API returned invalid approved expenditure data.');
     }
     return data;

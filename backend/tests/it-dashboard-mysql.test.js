@@ -703,6 +703,70 @@ test('isolated MySQL staff dashboards keep filtered operations, approved expendi
       }
     });
 
+    await t.test('staff charts fall back to classified SAMPLE rows with the selected filters and keep official reports separate', async () => {
+      const { detectFinancialDataClass } = require('../src/modules/finance/financial-data-class.js');
+      const { readMoney, decimalText } = require('../src/modules/finance/cost-calculation.service.js');
+      const { SAMPLE_CLEANUP_ANCHORS } = require('../database/migrations/20261208000001_add_financial_sample_data_class.cjs');
+      assert.equal(await detectFinancialDataClass(db), true);
+      if (SAMPLE_CLEANUP_ANCHORS?.length) {
+        await db('app_settings').insert(SAMPLE_CLEANUP_ANCHORS.map(([table, key]) => ({
+          setting_key: key, setting_value: JSON.stringify({ table }), updated_by: 1, updated_at: db.fn.now(3), revision: 1,
+        })));
+      }
+      const sampleYear = String(Number(historicalYear) - 1);
+      for (const [subscriptionId, currency] of [[shared, 'INR'], [recurringUsd, 'USD']]) {
+        const [term] = await db('subscription_terms').insert({ subscription_id: subscriptionId,
+          billing_cycle: 'monthly', start_date: sampleYear + '-01-01', status: 'sample', data_class: 'sample' });
+        const [period] = await db('subscription_financial_history').insert({ subscription_term_id: term,
+          currency, total_amount: '35.00', monthly_equivalent: '35.00', effective_from: sampleYear + '-01-01',
+          pricing_model: 'fixed', data_class: 'sample' });
+        for (const year of [sampleYear, historicalYear]) {
+          const date = year + '-02-01';
+          const [month] = await db('subscription_cost_allocation_months').insert({ subscription_id: subscriptionId,
+            period_month: date, approval_reference: 'SAMPLE dashboard fixture', posted_by: 1, data_class: 'sample' });
+          const line = { subscription_id: subscriptionId, posting_id: month, period_month: date, financial_period_id: period,
+            currency, data_class: 'sample' };
+          await db('subscription_cost_allocations').insert([
+            { ...line, allocation_basis: 'dedicated', bucket: 'allocated', amount: currency === 'INR' ? '30.00' : '7.50',
+              department_id: north.id, division_id: north.id, buh_id: north.id, department_name: north.department,
+              division_name: north.division, buh_name: north.buh },
+            ...(currency === 'INR' ? [{ ...line, allocation_basis: 'organization_wide', bucket: 'unused', amount: '5.00' }] : []),
+          ]);
+          await db('subscription_cost_allocation_months').where('id', month).update({ posted_at: db.fn.now(3) });
+        }
+      }
+      const expected = { INR: '35.00', USD: '7.50' };
+      const sumRows = rows => Object.fromEntries(Object.keys(expected).map(currency => [currency,
+        decimalText(rows.filter(row => row.currency === currency).reduce((sum, row) => sum + readMoney(row.amount), 0n))]));
+      const filters = { calendarYear: sampleYear, month: 2 };
+      assert.ok((await overview()).filterOptions.calendarYears.map(String).includes(sampleYear));
+      for (const as of ['admin', 'it-manager']) {
+        const dashboard = query => request('/' + as + '/overview?' + new URLSearchParams(query), { as });
+        const { charts, financial, operational } = await dashboard(filters);
+        const { expenditure } = charts;
+        assert.equal(expenditure.source, 'sample');
+        assert.equal(expenditure.status, 'ready');
+        for (const key of ['monthly', 'departments', 'divisions', 'buhs', 'vendors', 'categories']) {
+          assert.deepEqual(sumRows(expenditure[key]), expected, key);
+        }
+        assert.ok(expenditure.departments.some(row => row.id === null && row.amount === '5.00'));
+        const scoped = await dashboard({ ...filters, departmentId: north.id, vendorId: 1 });
+        assert.deepEqual(currencyTotals(scoped.charts.expenditure.monthly), { INR: '30.00' });
+        const noPosting = await dashboard({ ...filters, month: 3 });
+        assert.equal(noPosting.charts.expenditure.status, 'empty');
+        assert.equal(noPosting.charts.expenditure.source, undefined);
+        assert.deepEqual(financial, noPosting.financial);
+        assert.deepEqual(operational, noPosting.operational);
+        assert.deepEqual(charts.license, noPosting.charts.license);
+        assert.deepEqual(charts.renewals, noPosting.charts.renewals);
+        const official = (await dashboard(feb)).charts.expenditure;
+        assert.equal(official.source, undefined);
+        assert.deepEqual(currencyTotals(official.monthly), { INR: '49.98', USD: '70.20' });
+      }
+      const report = await readFinancialReport(db, 'monthly-cost-trends', { from: sampleYear + '-02-01', to: sampleYear + '-02-28' });
+      assert.deepEqual(report.rows, []);
+    });
+
     await t.test('the live grants on the existing session gate portfolio, expenditure and license visibility', async () => {
       const path = '/it-manager/overview?' + new URLSearchParams(feb);
       await request(path, { as: null, status: 401 });
