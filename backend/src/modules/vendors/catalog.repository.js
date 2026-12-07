@@ -525,7 +525,13 @@ function createCatalogRepository(database = getDatabase) {
       return categoryRows(database(), filters);
     },
     getProductCategory(id) {
-      return categoryDetail(database(), id);
+      return database().transaction(async trx => {
+        const item = await categoryDetail(trx, id);
+        if (!item) return null;
+        const products = await trx('products').where('category_id', id)
+          .select('id', 'product_name as productName').orderBy('product_name').orderBy('id');
+        return { ...item, products, productCount: products.length };
+      }, { readOnly: true });
     },
     createProductCategory(fields, audit) {
       return database().transaction(async trx => {

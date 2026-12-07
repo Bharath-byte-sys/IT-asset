@@ -27,7 +27,9 @@ function createAuthRoutes(options) {
     });
     router.use(limited(90));
     router.get('/csrf', controller.csrf);
-    router.post('/login', limited(8), csrf, controller.login);
+    const verifyPasswordLimit = limited(8);
+    router.post('/login', verifyPasswordLimit, csrf, controller.login);
+    router.post('/change-password-with-credentials', verifyPasswordLimit, csrf, controller.changePasswordWithCredentials);
     router.get('/me', controller.me);
     router.post('/logout', csrf, controller.logout);
     router.post('/change-password', limited(8), csrf, controller.changePassword);

@@ -3,7 +3,7 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const { verifyPassword } = require('../src/modules/auth/auth.password.js');
-const { authorizeMainAdmin, loadRecoveryTarget, saveRecoveryPassword, verifyRecoveredLogin } = require('../src/scripts/setup-buh-permanent-login.js');
+const { authorizeMainAdmin, loadRecoveryTarget, recoveryArguments, saveRecoveryPassword, verifyRecoveredLogin } = require('../src/scripts/setup-buh-permanent-login.js');
 
 const origin = 'http://localhost:5173';
 const adminEmail = 'admin-fixture@example.test';
@@ -22,12 +22,20 @@ const target = {
     password_change_required: 0,
     temporary_expires_ms: null,
 };
+const sudarsan = { ...target, id: 9, employee_id: 2, work_email: 'techteam@illuminei.com' };
+const additionalBuhs = [
+    [{ ...target, id: 3, employee_id: 3, work_email: 'nithish.s@illuminei.com' }, 2],
+    [{ ...target, id: 4, employee_id: 67, work_email: 'pratistha.s@illuminei.com' }, 6],
+    [{ ...target, id: 7, employee_id: 59, work_email: 'sam.z@illuminei.com' }, 4],
+    [{ ...target, id: 8, employee_id: 87, work_email: 'saran.kannan@illuminei.com' }, 7],
+];
 const otherUserIds = [1, 2, 3, 4, 6, 7, 8, 9];
 const replacement = 'synthetic new BUH password';
 
 function authFixture({
     service = 'main', role = 'admin', passwordChangeRequired = false, userId = '1',
-    email = adminEmail, password = adminPassword, loginStatus = 200, buhId = 3, scopeStatus = 200,
+    email = adminEmail, password = adminPassword, loginStatus = 200, buhId = 3,
+    grants = [{ level: 'buh', id: buhId, name: 'Fixture BUH' }], scopeStatus = 200, reportStatus = 200,
 } = {}) {
     const methods = [];
     const identity = { user: { id: userId, role }, passwordChangeRequired };
@@ -68,7 +76,12 @@ function authFixture({
         if (url.pathname === '/api/v1/dashboards/business-user/scope') {
             assert.equal(method, 'GET');
             assert.match(headers.get('cookie'), new RegExp('(?:^|; )iam_session=' + sessionToken + '(?:;|$)'));
-            return Response.json({ buh: { id: buhId } }, { status: scopeStatus });
+            return Response.json({ grants, divisions: [], departments: [] }, { status: scopeStatus });
+        }
+        if (url.pathname === '/api/v1/dashboards/business-user/report') {
+            assert.equal(method, 'GET');
+            assert.match(headers.get('cookie'), new RegExp('(?:^|; )iam_session=' + sessionToken + '(?:;|$)'));
+            return Response.json({}, { status: reportStatus });
         }
         if (url.pathname === '/api/v1/auth/logout') {
             assert.equal(method, 'POST');
@@ -138,10 +151,20 @@ test('BUH recovery performs no writes after a denied authorization, cancellation
     await assert.rejects(saveRecoveryPassword(repository, target, replacement, otherUserIds, allow, controller.signal));
 });
 
+test('local recovery selects exactly one of the five requested BUH accounts', () => {
+    for (const userId of [3, 4, 7, 8, 9]) {
+        assert.deepEqual(recoveryArguments(['--local-recovery', String(userId)]), { userId, verifyOnly: false });
+    }
+    assert.deepEqual(recoveryArguments(['--local-recovery', '3', '--verify']), { userId: 3, verifyOnly: true });
+    for (const args of [[], ['5'], ['6'], ['3', '4']]) assert.throws(() => recoveryArguments(['--local-recovery', ...args]));
+});
+
 test('BUH recovery requires the selected active head and exactly one existing BUH grant', async () => {
     const fixtures = [
         { account: target, buhId: 3 },
         { account: { ...target, id: 6, employee_id: 64, work_email: 'rathinavel.rr@illuminei.com' }, buhId: 5 },
+        { account: sudarsan, buhId: 1 },
+        ...additionalBuhs.map(([account, buhId]) => ({ account, buhId })),
     ];
     for (const { account, buhId } of fixtures) {
         const scope = { buh_id: buhId, division_id: null, department_id: null };
@@ -189,6 +212,8 @@ test('BUH recovery verifies the new credential, restored BUH identity and exact 
     for (const [account, buhId] of [
         [target, 3],
         [{ ...target, id: 6, employee_id: 64, work_email: 'rathinavel.rr@illuminei.com' }, 5],
+        [sudarsan, 1],
+        ...additionalBuhs,
     ]) {
         const fixture = authFixture({
             role: 'business_user', userId: String(account.id), email: account.work_email, password: replacement, buhId,
@@ -196,7 +221,7 @@ test('BUH recovery verifies the new credential, restored BUH identity and exact 
         await verifyRecoveredLogin(fixture.fetchRequest, account, replacement);
         assert.deepEqual(fixture.methods, [
             'GET /api/v1/health', 'GET /api/v1/auth/csrf', 'POST /api/v1/auth/login',
-            'GET /api/v1/auth/me', 'GET /api/v1/dashboards/business-user/scope',
+            'GET /api/v1/auth/me', 'GET /api/v1/dashboards/business-user/scope', 'GET /api/v1/dashboards/business-user/report',
             'GET /api/v1/auth/csrf', 'POST /api/v1/auth/logout',
         ]);
     }
@@ -217,6 +242,9 @@ test('BUH recovery closes a session when its principal, restored identity or sco
         [{ passwordChangeRequired: true }, /session for the expected account is required/u, false],
         [{ scopeStatus: 403 }, /scope verification failed with HTTP 403/u, true],
         [{ buhId: 5 }, /returned an unexpected BUH/u, true],
+        [{ grants: [{ level: 'division', id: 3 }] }, /returned an unexpected BUH/u, true],
+        [{ grants: [{ level: 'buh', id: 3 }, { level: 'division', id: 3 }] }, /returned an unexpected BUH/u, true],
+        [{ reportStatus: 403 }, /dashboard verification failed with HTTP 403/u, true],
     ]) {
         const fixture = authFixture({
             role: 'business_user', userId: '5', email: target.work_email, password: replacement, ...overrides,

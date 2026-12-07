@@ -350,6 +350,31 @@
   grid-template-columns: minmax(0, 1fr);
 }
 
+.subscription-detail-compact:not(.subscription-detail-with-entries) {
+  width: min(48rem, calc(100% - 24px));
+}
+
+.subscription-detail-compact > .admin-records-dialog-content {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.subscription-detail-compact [role="tabpanel"] {
+  justify-self: stretch;
+}
+
+.subscription-detail-grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
+  column-gap: 16px;
+}
+
+.subscription-detail-disclosure > summary {
+  font-weight: 650;
+}
+
+.subscription-detail-disclosure[open] > summary {
+  margin-bottom: 12px;
+}
+
 .admin-records-dialog .admin-records-preview-label {
   min-height: 24px;
   margin-inline-end: 44px;

@@ -275,7 +275,7 @@
 .password-toggle:hover:not(:disabled) { background: var(--ui-accent-soft); color: var(--ui-accent); }
 .field-error { margin: 7px 0 0; color: var(--ui-danger); font-size: 13px; line-height: 1.4; }
 .field-error:empty { margin: 0; }
-.forgot-row { margin-top: -8px; margin-bottom: 10px; text-align: right; }
+.login-password-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; margin-top: -8px; margin-bottom: 10px; }
 .text-button {
   min-height: var(--ui-control-size);
   padding: 6px 0;

@@ -11,6 +11,7 @@ const knex = require('knex');
 const { readDatabaseConfig } = require('../src/config/database.js');
 const { loadEnvironment } = require('../src/config/env.js');
 const { errorHandler } = require('../src/middleware/errorHandler.js');
+const { detectFinancialDataClass } = require('../src/modules/finance/financial-data-class.js');
 const { newAuthToken } = require('../src/modules/auth/auth.service.js');
 const { createCostAllocationRoutes } = require('../src/modules/cost-allocation/cost-allocation.routes.js');
 const { createCostAllocationService } = require('../src/modules/cost-allocation/cost-allocation.service.js');
@@ -45,7 +46,7 @@ function estimateValues({ currency, amount, billingCycle, monthlyEquivalent, alt
   ];
 }
 
-test('each live workbook estimate renders the API amounts in a GET-only browser flow', {
+test('live Draft estimates and November SAMPLE postings render separately in a GET-only browser flow', {
   skip: process.env.COST_ALLOCATION_MAIN_BROWSER_READONLY_TEST !== '1',
   timeout: 180000,
 }, async t => {
@@ -56,6 +57,7 @@ test('each live workbook estimate renders the API amounts in a GET-only browser 
     connection.query('SET SESSION TRANSACTION READ ONLY', error => done(error, connection));
   } } });
   t.after(() => db.destroy());
+  assert.equal(await detectFinancialDataClass(db), true, 'Main financial sample classification was not detected');
 
   const { createServer } = await import(pathToFileURL(frontendRequire.resolve('vite')).href);
   const vite = await createServer({
@@ -92,6 +94,50 @@ test('each live workbook estimate renders the API amounts in a GET-only browser 
   const drafts = subscriptions.filter(item => item.status === 'draft' && !item.isDemo);
   assert.ok(drafts.length >= 49, 'Draft subscriptions missing from the catalog');
 
+  async function readOverview(period) {
+    const response = await get(costPath + '/overview?month=' + period);
+    assert.equal(response.status, 200, 'Overview status for ' + period);
+    return response.json();
+  }
+
+  const december = '2026-12';
+  const [novemberOverview, decemberOverview, recordedSamples, officialMonths] = await Promise.all([
+    readOverview(month),
+    readOverview(december),
+    db('subscription_cost_allocation_months').where({ data_class: 'sample', period_month: month + '-01' })
+      .whereNotNull('posted_at').select('id', 'subscription_id'),
+    db('subscription_cost_allocation_months').where('data_class', 'official')
+      .whereIn('period_month', [month + '-01', december + '-01'])
+      .whereNotNull('posted_at').count('* as total').first(),
+  ]);
+  assert.deepEqual(novemberOverview.sampleMonths, [month]);
+  assert.equal(Number(officialMonths.total), 0);
+  assert.deepEqual(novemberOverview.totals.posted, []);
+  assert.deepEqual(novemberOverview.totals.unallocated, []);
+  assert.deepEqual(decemberOverview.totals.posted, []);
+  assert.deepEqual(decemberOverview.totals.unallocated, []);
+  assert.deepEqual(novemberOverview.sample, {
+    dataClass: 'sample', month, subscriptionMonthCount: 10, lineCount: 15,
+    totals: [{ currency: 'INR', amount: '63333.33' }, { currency: 'USD', amount: '490.00' }],
+  });
+  const sampleItems = novemberOverview.items.filter(item => item.sample);
+  assert.equal(recordedSamples.length, 10);
+  assert.equal(sampleItems.length, recordedSamples.length);
+  const bySubscription = new Map(recordedSamples.map(row => [Number(row.subscription_id), Number(row.id)]));
+  for (const item of sampleItems) {
+    assert.equal(Number(item.sample.postingId), bySubscription.get(item.subscriptionId));
+    assert.equal(item.sample.dataClass, 'sample');
+    assert.deepEqual(item.sampleMonths, [month]);
+    assert.deepEqual(item.posted, []);
+    assert.deepEqual(item.unallocated, []);
+    assert.ok(item.sample.amounts.length);
+  }
+  assert.equal(sampleItems.reduce((total, item) => total + item.sample.lineCount, 0), 15);
+  assert.deepEqual(decemberOverview.sample, {
+    dataClass: 'sample', month: december, subscriptionMonthCount: 0, lineCount: 0, totals: [],
+  });
+  assert.ok(decemberOverview.items.every(item => item.sample === null));
+
   const { chromium, expect } = frontendRequire('@playwright/test');
   const browser = await chromium.launch({ channel: 'chrome' });
   t.after(() => browser.close());
@@ -117,23 +163,156 @@ test('each live workbook estimate renders the API amounts in a GET-only browser 
   const estimatePanel = page.getByRole('region', { name: 'Imported cost estimate' });
   const recognizedPanel = page.getByRole('region', { name: 'Monthly allocation preview' });
   const ledger = page.getByRole('region', { name: 'Official Ledger', exact: true });
+  const breakdown = page.getByRole('complementary', { name: 'Department Cost Breakdown', exact: true });
+  const samplePanel = breakdown.getByRole('region', { name: 'Illustrative allocation', exact: true });
+  const sampleNotice = samplePanel.getByText('Illustrative \u2014 not officially posted', { exact: true });
+  const postedSummary = page.getByText('Official Posted Cost', { exact: true }).locator('..');
+  const sampleTotals = ['INR 63,333.33', 'USD 490.00'];
+
+  async function selectSubscription(subscriptionId) {
+    await picker.click();
+    await page.getByRole('option').and(page.locator('[id$="-' + subscriptionId + '"]')).click();
+  }
+
+  await expect(sampleNotice).toBeVisible();
+  for (const total of sampleTotals) {
+    await expect(samplePanel.getByText(total, { exact: true }).first()).toBeVisible();
+    await expect(postedSummary.getByText(total, { exact: true })).toHaveCount(0);
+  }
+  await expect(postedSummary.getByText('Not posted', { exact: true })).toBeVisible();
+
+  const sampleItem = sampleItems.find(item => item.sample.departments.length);
+  assert.ok(sampleItem, 'No attributed SAMPLE line to verify in the browser');
+  await selectSubscription(sampleItem.subscriptionId);
+  await expect(sampleNotice).toBeVisible();
+  const department = sampleItem.sample.departments[0];
+  const departmentList = samplePanel.getByRole('list', { name: 'Illustrative department split in ' + department.currency });
+  await expect(departmentList.getByText(department.name, { exact: true })).toBeVisible();
+  await page.reload();
+  await expect(sampleNotice).toBeVisible();
+  await expect(departmentList.getByText(department.name, { exact: true })).toBeVisible();
+  await expect(postedSummary.getByText('Not posted', { exact: true })).toBeVisible();
   const ledgerSummary = ledger.locator('details > summary').first();
   await expect(ledgerSummary.locator('..')).toHaveJSProperty('open', false);
   await ledgerSummary.click();
   const selectedLedger = ledger.getByRole('region', { name: 'Selected subscription', exact: true });
+  await expect(selectedLedger.getByText('Unposted', { exact: true })).toBeVisible();
+  const sampleLedger = selectedLedger.getByRole('region', { name: 'Sample ledger', exact: true });
+  await expect(sampleLedger).toBeVisible();
+  await expect(sampleLedger.getByText(department.name, { exact: true }).first()).toBeVisible();
+
+  const decemberResponse = page.waitForResponse(response => {
+    const url = new URL(response.url());
+    return url.pathname === costPath + '/overview' && url.searchParams.get('month') === december;
+  });
+  await page.getByLabel('Allocation month').fill(december);
+  assert.equal((await decemberResponse).status(), 200);
+  await expect(sampleNotice).toHaveCount(0);
+  const viewNovember = breakdown.getByRole('button', { name: 'View 2026-11 illustrative allocations', exact: true });
+  await expect(viewNovember).toBeVisible();
+  await expect(selectedLedger.getByText('Unposted', { exact: true })).toBeVisible();
+  await expect(sampleLedger.getByText('No sample posting this month', { exact: true })).toBeVisible();
+  await expect(sampleLedger.getByRole('table')).toHaveCount(0);
+  await expect(postedSummary.getByText('Not posted', { exact: true })).toBeVisible();
+  await viewNovember.click();
+  await expect(sampleNotice).toBeVisible();
+
+  const rulesTable = page.getByRole('table', { name: 'Allocation Rules', exact: true });
+  async function ruleCell(heading) {
+    await expect(rulesTable.locator('tbody tr')).toHaveCount(1);
+    const columns = await rulesTable.getByRole('columnheader').allTextContents();
+    const index = columns.indexOf(heading);
+    assert.notEqual(index, -1, 'Missing Allocation Rules column ' + heading);
+    return rulesTable.locator('tbody tr').getByRole('cell').nth(index);
+  }
+
+  const evolveId = 36;
+  const brightline = subscriptions.find(item => item.isDemo && item.productName === 'Brightline Code Studio');
+  const claude = subscriptions.find(item => item.productName === 'Claude Code' && item.vendorName === 'Anthropic');
+  assert.ok(brightline && claude);
+  const rowData = (overview, id) => overview.items.find(item => item.subscriptionId === id);
+  const evolveRule = novemberOverview.rules.find(rule => rule.subscriptionId === evolveId);
+  assert.ok(evolveRule && evolveRule.effectiveFrom > month + '-30' && evolveRule.effectiveFrom <= december + '-31');
+  assert.deepEqual(rowData(decemberOverview, evolveId).unverifiedEstimate, {
+    currency: 'INR', amount: '590.00', basis: 'imported_workbook', verified: false,
+  });
+  assert.deepEqual(rowData(decemberOverview, evolveId).posted, []);
+
+  const brightlineRow = rowData(novemberOverview, brightline.id);
+  assert.equal(brightlineRow.isDemo, true);
+  assert.equal(brightlineRow.estimate, null);
+  assert.deepEqual(brightlineRow.sampleEstimate, { currency: 'INR', amount: '25000.00' });
+
+  const claudeRow = rowData(novemberOverview, claude.id);
+  assert.equal(novemberOverview.rules.some(rule => rule.subscriptionId === claude.id), false);
+  assert.equal(claudeRow.sample.dataClass, 'sample');
+  assert.deepEqual(claudeRow.sample.amounts, [{ currency: 'USD', amount: '250.00', bucket: 'allocated' }]);
+  assert.deepEqual(claudeRow.posted, []);
+  assert.equal(rowData(decemberOverview, claude.id).sample, null);
+
+  await selectSubscription(brightline.id);
+  const brightlineEstimate = await ruleCell('Estimated monthly');
+  await expect(brightlineEstimate).toContainText('INR 25,000.00');
+  await expect(brightlineEstimate).toContainText('Illustrative estimate');
+
+  await selectSubscription(evolveId);
+  await expect(await ruleCell('Estimated monthly')).toHaveText('Outside selected period');
+  await expect(await ruleCell('Posted')).toHaveText('Outside selected period');
+  await page.getByLabel('Allocation month').fill(december);
+  const evolveEstimate = await ruleCell('Estimated monthly');
+  await expect(evolveEstimate).toContainText('INR 590.00');
+  await expect(evolveEstimate).toContainText('UNVERIFIED');
+  await expect(await ruleCell('Posted')).toHaveText('No posting');
+
+  await selectSubscription(claude.id);
+  await expect(await ruleCell('Method')).toHaveText('No saved rule');
+  await expect(await ruleCell('Posted')).toHaveText('No posting');
+  await page.getByLabel('Allocation month').fill(month);
+  const illustrative = page.getByRole('group', { name: 'Illustrative posted', exact: true });
+  const illustrativeCell = rulesTable.getByRole('cell').filter({ has: illustrative });
+  const formatAmount = new Intl.NumberFormat('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+  for (const { subscriptionId, sample } of sampleItems) {
+    await selectSubscription(subscriptionId);
+    await expect(page).toHaveURL(new RegExp('[?&]subscriptionId=' + subscriptionId + '(?:&|$)'));
+
+    const centsByCurrency = new Map();
+    for (const { currency, amount } of sample.amounts) {
+      centsByCurrency.set(currency, (centsByCurrency.get(currency) ?? 0) + Math.round(Number(amount) * 100));
+    }
+    const expectedAmounts = [...centsByCurrency].map(([currency, cents]) => currency + ' ' + formatAmount.format(cents / 100)).sort();
+    const displayedAmounts = illustrativeCell.getByText(/^[A-Z]{3} -?[\d,.]+$/u);
+    await expect(displayedAmounts, 'Illustrative posted amounts for subscription ' + subscriptionId).toHaveText(expectedAmounts);
+    await expect(illustrativeCell).toHaveCount(1);
+    await expect(illustrativeCell).not.toContainText('No posting');
+    await expect(illustrativeCell).not.toContainText('SAMPLE excluded from official');
+  }
+
+  await page.goto(origin + '/dashboard/admin/subscriptions/cost-allocation?month=' + month);
+  await ledgerSummary.click();
+  const itemsById = new Map(novemberOverview.items.map(item => [item.subscriptionId, item]));
   let estimates = 0;
   let missing = 0;
   for (const subscription of drafts) {
-    await picker.click();
-    await page.getByRole('option').and(page.locator('[id$="-' + subscription.id + '"]')).click();
-    const path = costPath + '/subscriptions/' + subscription.id;
-    const read = page.waitForResponse(response => new URL(response.url()).pathname === path + '/preview');
-    await preview.click();
-    const response = await read;
+    const overviewItem = itemsById.get(subscription.id);
+    const path = costPath + '/subscriptions/' + subscription.id + '/preview';
+    const waitForPreview = () => page.waitForResponse(response => new URL(response.url()).pathname === path, { timeout: 10000 });
+    const automatic = overviewItem.unverifiedEstimate ? waitForPreview() : null;
+    await selectSubscription(subscription.id);
+    if (automatic) {
+      assert.equal((await automatic).status(), 200, 'Automatic preview status for subscription ' + subscription.id);
+      await expect(breakdown.getByText('UNVERIFIED / NOT POSTED', { exact: true })).toBeVisible();
+    }
+    const [response] = await Promise.all([waitForPreview(), preview.click()]);
     assert.equal(response.status(), 200, 'Preview status for subscription ' + subscription.id);
     const { importedEstimate, totals, lines } = await response.json();
     assert.deepEqual([totals, lines], [[], []], 'Draft has recognized amounts for subscription ' + subscription.id);
     if (importedEstimate) {
+      const { unverifiedEstimate, estimate } = overviewItem;
+      assert.equal(estimate, null);
+      assert.equal(unverifiedEstimate.verified, false);
+      assert.equal(unverifiedEstimate.currency, importedEstimate.currency);
+      assert.equal(unverifiedEstimate.amount, importedEstimate.monthlyEquivalent);
       await expect(estimatePanel.getByText('Unverified planning data')).toBeVisible();
       const displayed = await estimatePanel.locator('dl > div').evaluateAll(entries =>
         entries.map(entry => [...entry.querySelectorAll('dt, dd')].map(element => element.textContent.trim())));
@@ -151,4 +330,5 @@ test('each live workbook estimate renders the API amounts in a GET-only browser 
   }
   assert.ok(estimates >= 49, 'Fewer than 49 estimates rendered');
   t.diagnostic(estimates + ' workbook estimates rendered and ' + missing + ' missing-estimate states verified.');
+  t.diagnostic('Verified all 10 November SAMPLE Posted cells against the API. Their 15 lines total INR 63,333.33 and USD 490.00.');
 });

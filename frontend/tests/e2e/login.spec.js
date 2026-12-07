@@ -150,38 +150,35 @@ test('validation, keyboard submission, loading and no backend/session side effec
     await expect(page.getByRole('button', { name: /Sign In/i })).toHaveCount(0);
     await expect(page.getByText(/Sign in to IT Asset Management/i)).toHaveCount(0);
 });
-test('reset dialog validates, traps focus, supports Escape and returns focus', async ({ page }) => {
+test('login only offers Change Password, validates the masked form, and restores focus', async ({ page }) => {
     const requests = [];
-    page.on('request', (request) => {
-        if (isBackendRequest(request.url()))
-            requests.push(request.url());
+    page.on('request', request => {
+        if (isBackendRequest(request.url())) requests.push(request.url());
     });
     await page.setViewportSize({ width: 375, height: 812 });
     await page.goto('/login');
-    const trigger = page.getByRole('button', { name: 'Forgot password?' });
+    await expect(page.getByRole('button', { name: 'Forgot password?' })).toHaveCount(0);
+    const trigger = page.getByRole('button', { name: 'Change password', exact: true });
     await trigger.click();
-    const dialog = page.getByRole('dialog', { name: 'Forgot password?' });
+    const dialog = page.getByRole('dialog', { name: 'Change password' });
     await expect(dialog).toBeVisible();
     await expect(dialog.getByLabel('Official Email', { exact: true })).toBeFocused();
-    await dialog.getByRole('button', { name: 'Preview password reset' }).click();
+    await dialog.getByRole('button', { name: 'Change password', exact: true }).click();
     await expect(dialog.getByText('Enter your official email.')).toBeVisible();
-    await dialog.getByLabel('Official Email', { exact: true }).fill('bad');
-    await dialog.getByRole('button', { name: 'Preview password reset' }).click();
-    await expect(dialog.getByText('Enter a valid email address.')).toBeVisible();
     await dialog.getByLabel('Official Email', { exact: true }).fill('sample@example.test');
-    await dialog.getByRole('button', { name: 'Preview password reset' }).click();
-    await expect(dialog.getByRole('status')).toContainText('Password reset preview only. No email has been sent.');
-    const close = dialog.getByRole('button', { name: 'Close password reset dialog' });
-    await close.focus();
-    await page.keyboard.press('Shift+Tab');
-    await expect(dialog.getByRole('button', { name: 'Back to login' })).toBeFocused();
-    await page.keyboard.press('Tab');
-    await expect(close).toBeFocused();
+    for (const label of ['Old Password', 'New Password', 'Confirm New Password']) {
+        await expect(dialog.getByLabel(label, { exact: true })).toHaveAttribute('type', 'password');
+    }
+    await dialog.getByLabel('Old Password', { exact: true }).fill('old sample passphrase');
+    await dialog.getByLabel('New Password', { exact: true }).fill('new sample passphrase');
+    await dialog.getByLabel('Confirm New Password', { exact: true }).fill('different sample passphrase');
+    await dialog.getByRole('button', { name: 'Change password', exact: true }).click();
+    await expect(dialog.getByText('Passwords do not match.')).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(dialog).not.toBeVisible();
     await expect(trigger).toBeFocused();
     await trigger.click();
-    await close.click();
+    await dialog.getByRole('button', { name: 'Back to login' }).click();
     await expect(dialog).not.toBeVisible();
     await expect(trigger).toBeFocused();
     expect(requests).toEqual([]);

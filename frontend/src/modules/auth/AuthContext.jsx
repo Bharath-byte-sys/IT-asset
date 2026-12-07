@@ -103,12 +103,18 @@ export function AuthProvider({ children }) {
             throw error;
         }
     }
+    async function changePasswordWithCredentials(request) {
+        const response = await authService.changePasswordWithCredentials(request);
+        clearSession();
+        notifySessionChange();
+        return response;
+    }
     async function resetPassword(request) {
         await authService.resetPassword(request);
         clearSession();
         notifySessionChange();
     }
-    return (<AuthContext.Provider value={{ ...state, login, logout, changePassword, resetPassword, clearSession, checkSession }}>
+    return (<AuthContext.Provider value={{ ...state, login, logout, changePassword, changePasswordWithCredentials, resetPassword, clearSession, checkSession }}>
       {children}
     </AuthContext.Provider>);
 }

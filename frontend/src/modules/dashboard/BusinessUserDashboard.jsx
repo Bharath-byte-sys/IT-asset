@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { getBusinessUserReport, getBusinessUserSampleScenarios, getBusinessUserScope } from '../../api/dashboard.api.js';
+import { getBusinessUserReport, getBusinessUserScope } from '../../api/dashboard.api.js';
 import { ApiError } from '../../api/client.js';
 import { AdminDataTable } from '../admin/records/AdminDataTable.jsx';
 import { formatFinanceAmount, formatFinanceMoney } from '../finance/finance-presentation.js';
@@ -8,7 +8,6 @@ import { useAuth } from '../auth/AuthContext.jsx';
 import { BuhExpenditureChart } from './BuhExpenditureChart.jsx';
 import { DashboardFilter, DashboardNotice, ScopeFilterBar, departmentOptions } from './BuhDashboardShared.jsx';
 import { BuhPhysicalAssets } from './BuhPhysicalAssets.jsx';
-import { BuhSampleSubscriptions } from './BuhSampleSubscriptions.jsx';
 import './business-user-dashboard.css';
 
 const monthNames = [
@@ -30,7 +29,7 @@ const expenditureBreakdowns = [
     ['categories', 'Subscription Category-wise Expenditure', 'Category'],
     ['vendors', 'Vendor-wise Expenditure', 'Vendor'],
 ];
-const categoryColumns = ['Category', 'Currency', 'Current Month Cost', 'Previous Month Cost', 'Variance', 'Variance %'];
+const categoryColumns = ['Category', 'Currency', 'Current Month Cost', 'Previous Month Cost', 'Variance'];
 const subscriptionColumns = ['Subscription', 'Product', 'Vendor', 'Category', 'Division', 'Department'];
 const notPosted = 'Not posted';
 const notAvailable = '\u2014';
@@ -56,15 +55,14 @@ function CategoryComparison({ rows, periods, unavailable }) {
         {unavailable ? <p>Unavailable</p> : rows?.length ? <>
             <p className="buh-comparison-note">
                 {periods.currentMonth && periods.previousMonth && <>{periods.currentMonth} compared with {periods.previousMonth}. </>}
-                A dash marks a value without enough recorded data.
+                Not available means there is no previous-month cost to compare. A dash marks other missing values.
             </p>
             <AdminDataTable headingId={heading} columns={categoryColumns} className="buh-category-table" paginationKey={rows}>
                 {rows.map(row => <tr key={row.id + '-' + row.currency}>
                     <td>{row.name ?? notAvailable}</td><td>{row.currency}</td>
                     <td>{formatFinanceAmount(row.currentAmount) ?? notAvailable}</td>
-                    <td>{formatFinanceAmount(row.previousAmount) ?? notAvailable}</td>
-                    <td>{formatFinanceAmount(row.varianceAmount) ?? notAvailable}</td>
-                    <td>{row.variancePercentage == null ? notAvailable : row.variancePercentage + '%'}</td>
+                    <td>{formatFinanceAmount(row.previousAmount) ?? 'Not available'}</td>
+                    <td>{row.previousAmount == null ? 'Not available' : formatFinanceAmount(row.varianceAmount) ?? notAvailable}</td>
                 </tr>)}
             </AdminDataTable>
         </> : <p>No category has posted expenditure in either month.</p>}
@@ -86,7 +84,8 @@ function ActiveSubscriptions({ items }) {
     </section>;
 }
 
-function ExpenditureReport({ report, showDivisionBreakdown }) {
+// Illustrative figures (classified SAMPLE postings) use the same cards; one small notice says they are not officially posted.
+function ExpenditureReport({ report, showDivisionBreakdown, illustrative = false }) {
     const { expenditure, activeSubscriptions: active } = report;
     const unavailable = !['ready', 'empty'].includes(expenditure.status);
     const { currentMonth, previousMonth, yearStart } = expenditure.periods ?? {};
@@ -101,7 +100,9 @@ function ExpenditureReport({ report, showDivisionBreakdown }) {
     return <>
         <section aria-labelledby="buh-summary-heading" className="buh-report-section">
             <h2 id="buh-summary-heading">Summary</h2>
-            {unavailable ? <p>No verified expenditure data available.</p> : expenditure.status === 'empty'
+            {illustrative ? <p className="buh-read-only-note" role="note">Illustrative data — not officially posted.
+                {periods.currentMonth && <> Figures for {monthName(periods.currentMonth)}.</>}</p>
+                : unavailable ? <p>No verified expenditure data available.</p> : expenditure.status === 'empty'
                 ? <div className="buh-empty-state" role="status">
                     <strong>No approved expenditure posted</strong>
                     <span>For the selected organization and period, official expenditure needs a Finance-approved accounting
@@ -110,11 +111,12 @@ function ExpenditureReport({ report, showDivisionBreakdown }) {
                 : <p>Approved, posted ledger amounts in their recorded currencies{report.reporting?.basis === 'calendar'
                     ? ' using the calendar year' : ''}.</p>}
             <div className="buh-summary-grid">
-                {expenditureCards.map(([key, title]) => <ExpenditureCard key={key} title={title} period={periods[key]}
+                {expenditureCards.map(([key, title]) => <ExpenditureCard key={key}
+                    title={illustrative && key === 'currentMonth' ? 'Month Expenditure' : title} period={periods[key]}
                     amounts={expenditure[key]} comparison={key === 'monthChange'} unavailable={unavailable}/>)}
                 <div className="dashboard-card buh-metric">
                     <h3>Active Subscriptions</h3>
-                    <small>Current ownership and status</small>
+                    <small>{illustrative ? 'With illustrative postings in ' + (periods.currentMonth ?? 'the period') : 'Current ownership and status'}</small>
                     <p>{activeCount?.toLocaleString() ?? 'Unavailable'}</p>
                 </div>
             </div>
@@ -135,30 +137,19 @@ function ExpenditureReport({ report, showDivisionBreakdown }) {
 }
 
 
-// DEMO / PROJECTED figures: a separate section with its own banner, never added to the official totals above.
-function DemoExpenditure({ demo, showDivisionBreakdown }) {
-    const heading = useId();
-    const { currentMonth, previousMonth, yearStart } = demo.periods ?? {};
-    const periods = {
-        currentMonth, previousMonth,
-        yearToDate: yearStart && currentMonth ? yearStart + ' to ' + currentMonth : null,
-        monthChange: previousMonth && currentMonth ? previousMonth + ' to ' + currentMonth : null,
-    };
-    return <section className="buh-report-section buh-demo" aria-labelledby={heading}>
-        <h2 id={heading}>{demo.label} expenditure</h2>
-        <p className="buh-demo-banner" role="note"><strong>{demo.label}</strong> {demo.notice}</p>
-        {demo.status === 'empty' ? <p>No demonstration figures for this selection.</p> : <>
-            <div className="buh-summary-grid">
-                {expenditureCards.map(([key, title]) => <ExpenditureCard key={key} title={(demo.source === 'sample' ? 'Sample ' : 'Demo ') + title}
-                    period={periods[key]} amounts={demo[key]} comparison={key === 'monthChange'}/>)}
-            </div>
-            <div className="buh-chart-grid">
-                {expenditureBreakdowns.filter(([key]) => key !== 'divisions' || showDivisionBreakdown)
-                    .map(([key, title, label]) => <BuhExpenditureChart key={key} title={(demo.source === 'sample' ? 'Sample ' : 'Demo ') + title} label={label}
-                        rows={demo[key]}/>)}
-            </div>
-        </>}
-    </section>;
+const monthName = month => {
+    const [year, value] = String(month).split('-').map(Number);
+    return Number.isInteger(year) && Number.isInteger(value)
+        ? new Date(Date.UTC(year, value - 1, 1)).toLocaleString('en', { month: 'long', year: 'numeric', timeZone: 'UTC' }) : month;
+};
+
+// One view: genuine OFFICIAL postings when they exist; otherwise the separately classified illustrative postings,
+// which the API defaults to the latest month that has them. The two sources are never summed together.
+function presentation(data) {
+    const demo = data.demoExpenditure;
+    if (data.expenditure.status !== 'empty' || !demo || demo.status !== 'ready') return { report: data };
+    const subscriptions = Array.isArray(demo.subscriptions) ? demo.subscriptions : [];
+    return { illustrative: true, report: { ...data, expenditure: demo, activeSubscriptions: { count: subscriptions.length, items: [] } } };
 }
 
 function SubscriptionReport({ scope, handleSessionError, loseAccess }) {
@@ -181,20 +172,6 @@ function SubscriptionReport({ scope, handleSessionError, loseAccess }) {
         });
         return () => controller.abort();
     }, [appliedFilters, attempt, handleSessionError, loseAccess]);
-
-    // SAMPLE scenarios load once and are filtered in the browser; the API already limits them to the BUH's grants.
-    const [sample, setSample] = useState({ status: 'loading' });
-    useEffect(() => {
-        const controller = new AbortController();
-        void getBusinessUserSampleScenarios(controller.signal).then(data => {
-            if (!controller.signal.aborted) setSample({ status: 'ready', data });
-        }, error => {
-            if (!controller.signal.aborted && !handleSessionError(error)) setSample({ status: 'error' });
-        });
-        return () => controller.abort();
-    }, [handleSessionError]);
-    // Once the classified SAMPLE financial records exist, the labelled report section below replaces this source.
-    const classifiedSample = report.status === 'ready' && report.data.demoExpenditure?.source === 'sample';
 
     const hasDivisionAccess = scope.divisions.length > 0;
     const options = { divisionId: scope.divisions, departmentId: departmentOptions(scope, draftFilters.divisionId), month: monthOptions };
@@ -238,12 +215,7 @@ function SubscriptionReport({ scope, handleSessionError, loseAccess }) {
             setReport({ status: 'loading' });
             setAttempt(current => current + 1);
         }}/>}
-        {report.status === 'ready' && <ExpenditureReport report={report.data} showDivisionBreakdown={hasDivisionAccess}/>}
-        {report.status === 'ready' && report.data.demoExpenditure && <DemoExpenditure demo={report.data.demoExpenditure}
-            showDivisionBreakdown={hasDivisionAccess}/>}
-        {!classifiedSample && sample.status === 'ready' && sample.data.available && sample.data.scenarios.length > 0 && <BuhSampleSubscriptions data={sample.data}
-            filters={appliedFilters} showDivisionBreakdown={hasDivisionAccess}/>}
-        {!classifiedSample && sample.status === 'error' && <DashboardNotice message="Sample scenarios could not be loaded."/>}
+        {report.status === 'ready' && <ExpenditureReport showDivisionBreakdown={hasDivisionAccess} {...presentation(report.data)}/>}
     </>;
 }
 

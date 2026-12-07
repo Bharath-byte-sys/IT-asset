@@ -254,7 +254,7 @@ test('every admin destination, sidebar, and admin UI controls', async ({ page })
     expect(fixture.calls.filter(call => call.startsWith('POST'))).toEqual(['POST /auth/logout']);
     fixture.verify();
 });
-test('sign-in, recovery, password change, and all assigned role routes', async ({ page }) => {
+test('sign-in, password change, and all assigned role routes', async ({ page }) => {
     const fixture = await useSyntheticApi(page);
     await page.goto('/login');
     await checkLayout(page, 'Welcome back');
@@ -263,16 +263,15 @@ test('sign-in, recovery, password change, and all assigned role routes', async (
     await expect.poll(() => page.locator('.mascot-image').evaluate((node) => node.complete && node.naturalWidth > 0)).toBe(true);
     await page.getByRole('button', { name: 'Login', exact: true }).click();
     await expect(page.getByLabel('Official Email')).toBeFocused();
-    const forgot = page.getByRole('button', { name: 'Forgot password?' });
-    await forgot.click();
-    const recovery = page.getByRole('dialog');
-    await expect(recovery.getByLabel('Official Email')).toBeFocused();
-    await capture(page, 'password-recovery');
-    await recovery.getByLabel('Official Email').fill(sampleEmail);
-    await recovery.getByRole('button', { name: /reset|instructions/i }).filter({ hasText: /reset|instructions/i }).click();
-    await expect(recovery.getByText(/contact the local operator/i)).toBeVisible();
+    const changePassword = page.getByRole('button', { name: 'Change password', exact: true });
+    await changePassword.click();
+    const passwordDialog = page.getByRole('dialog', { name: 'Change password' });
+    await expect(passwordDialog.getByLabel('Official Email', { exact: true })).toBeFocused();
+    await capture(page, 'login-change-password');
+    await passwordDialog.getByRole('button', { name: 'Change password', exact: true }).click();
+    await expect(passwordDialog.getByText('Enter your official email.')).toBeVisible();
     await page.keyboard.press('Escape');
-    await expect(forgot).toBeFocused();
+    await expect(changePassword).toBeFocused();
     await signIn(page, 'invalid audit password');
     await expect(page.getByText('Invalid email or password.', { exact: true })).toBeVisible();
     fixture.state.changeRequired = true;

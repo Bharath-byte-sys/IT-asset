@@ -237,6 +237,8 @@ test('Admin records a documented adjustment without posting official expenditure
     const state = await useContractFixture(page, 'admin');
     const details = page.getByRole('dialog', { name: 'Fixture Contract' });
     const approval = details.getByRole('region', { name: 'Approval & History' });
+    await expect(approval).toBeHidden();
+    await details.getByText('Additional Details', { exact: true }).click();
     await expect(approval.getByText('USD 40.00', { exact: true })).toBeVisible();
     await expect(approval.getByText('Finance approver', { exact: true })).toBeVisible();
     await details.getByRole('tab', { name: 'Adjustments' }).click();
@@ -332,6 +334,9 @@ test('Financial input persists through isolated MySQL and appears after reload',
     await page.getByRole('button', { name: 'View Browser financial draft', exact: true }).click();
     const draft = page.getByRole('dialog', { name: 'Browser financial draft' });
     await expect(draft.getByRole('definition').filter({ hasText: /^Browser Standard$/u })).toBeVisible();
+    const readiness = draft.locator('summary', { hasText: /^Purchase readiness \u00b7 \d+ of \d+ complete$/u });
+    await expect(readiness.locator('..')).toHaveJSProperty('open', false);
+    await readiness.click();
     const supportingDocuments = draft.getByRole('region', { name: 'Purchase readiness' }).locator('li', { hasText: 'Supporting documents saved' });
     await expect(supportingDocuments).toHaveAttribute('data-done', 'false');
     await draft.getByRole('tab', { name: 'Documents' }).click();

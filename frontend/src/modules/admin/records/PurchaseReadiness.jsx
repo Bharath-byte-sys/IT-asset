@@ -6,19 +6,22 @@ const owners = { requester: 'Requester', finance: 'Finance', admin: 'IT Admin' }
 // Read-only checklist of saved records a Draft still needs before an authorized purchase can be submitted,
 // approved and activated. It changes nothing; complete the items through Edit Draft and the purchase workflow.
 // missingOnly lists just the open items, for the purchase submission form.
-export function PurchaseReadiness({ readiness, onEditDraft, onOpenDocuments, missingOnly = false }) {
+export function PurchaseReadiness({ readiness, onEditDraft, onOpenDocuments, missingOnly = false, collapsible = false }) {
     const heading = useId();
     if (!readiness?.items?.length || (missingOnly && !readiness.missing)) return null;
     const documentAction = onOpenDocuments && readiness.items.some(item => item.key === 'documents' && !item.done);
     const shown = missingOnly ? readiness.items.filter(item => !item.done) : readiness.items;
-    return <section className="purchase-readiness" aria-labelledby={heading}>
-        <h3 id={heading}>{missingOnly ? 'Missing information and evidence' : 'Purchase readiness'}</h3>
+    const checklist = <section className="purchase-readiness" aria-labelledby={heading}>
+        <h3 id={heading} className={collapsible ? 'admin-sr-only' : undefined}>
+            {missingOnly ? 'Missing information and evidence' : 'Purchase readiness'}
+        </h3>
         <p>{missingOnly
             ? readiness.missing + ' of ' + readiness.total + ' saved items are still missing. Purchase details entered below are checked'
                 + ' when you submit; Finance evidence and IT Admin configuration must be completed by their owners. Nothing is'
                 + ' estimated or approved automatically.'
             : readiness.missing
-            ? readiness.complete + ' of ' + readiness.total + ' items complete. Purchase verification and applicable approval are required before activation.'
+            ? (collapsible ? '' : readiness.complete + ' of ' + readiness.total + ' items complete. ')
+                + 'Purchase verification and applicable approval are required before activation.'
             : 'The saved checklist is complete. Activation still follows the purchase approval workflow.'}</p>
         <ul>
             {shown.map(item => <li key={item.key} data-done={item.done ? 'true' : 'false'}>
@@ -36,4 +39,8 @@ export function PurchaseReadiness({ readiness, onEditDraft, onOpenDocuments, mis
                     <button type="button" className="admin-records-button" onClick={onOpenDocuments}>Open Documents</button>}
             </div>}
     </section>;
+    return collapsible ? <details className="financial-details-period subscription-detail-disclosure">
+        <summary>Purchase readiness &middot; {readiness.complete} of {readiness.total} complete</summary>
+        {checklist}
+    </details> : checklist;
 }

@@ -17,8 +17,8 @@ const products = vendors.map((vendor, index) => ({
     categoryName: 'Domain Registration',
     status: 'active',
 }));
-const columns = ['Domain ID', 'Domain Name', 'Vendor', 'Billing Cycle', 'BUH', 'Division',
-    'Department', 'Finance Terms', 'Available Cost', 'Renewal Date', 'Status', 'Actions'];
+const columns = ['Domain Name', 'Vendor', 'Billing Cycle', 'Department', 'Monthly Equivalent Cost',
+    'Renewal Date', 'Status', 'Actions'];
 const nextRenewal = new Date(Date.now() + 7 * 86400_000).toISOString().slice(0, 10);
 const longDomain = 'g-d-01-deliberately-long-domain-name-for-mobile-overflow.example';
 
@@ -29,7 +29,10 @@ function domainRow(index, vendor, product, options = {}) {
         vendorId: vendor.id, vendorName: vendor.vendorName, productId: product.id, productName: product.productName,
         categoryName: product.categoryName,
         subscriptionReferenceId: null, renewalDate: options.renewalDate ?? null, revision: 'domain-test-' + index,
-        expenseClassification: 'COS', sourceCost: { currency: 'USD', monthlyAmount: '12.50' }, cost: null,
+        expenseClassification: 'COS', sourceCost: { currency: 'USD', monthlyAmount: '12.50' }, cost: options.cost ?? null,
+        sourceMonthlyEstimate: options.status === 'active' || options.missingEstimate ? null
+            : { currency: 'INR', amount: '120.50', verified: false },
+        verifiedMonthlyCost: options.verifiedMonthlyCost ?? null,
         billingCycle: options.billingCycle ?? 'yearly', status: options.status ?? 'draft',
         scopeType: 'unassigned', scopeId: null, buhId: null, buhCode: null, buhHeadName: null,
         divisionId: null, divisionName: null, departmentId: null, departmentName: null,
@@ -43,9 +46,14 @@ function originalDomains() {
             billingCycle: index === 23 ? 'two_year' : 'yearly',
             status: index === 23 ? 'active' : 'draft',
             renewalDate: index === 23 ? nextRenewal : null,
+            ...(index === 23 && {
+                cost: { currency: 'INR', totalAmount: '21107.92', monthlyEquivalent: '879.50' },
+                verifiedMonthlyCost: { currency: 'INR', amount: '879.50' },
+            }),
         })),
         ...Array.from({ length: 7 }, (_, index) => domainRow(200 + index, vendors[1], products[1], {
             name: 'host-' + String(index + 1).padStart(2, '0') + '.example',
+            missingEstimate: index === 6,
         })),
     ];
 }
@@ -211,8 +219,8 @@ test('Domains uses category data, summary counts, server filters and pagination 
     await expect(table.getByRole('cell', { name: 'Website fixture', exact: true })).toHaveCount(0);
     await expect(table.getByRole('cell', { name: 'Software fixture', exact: true })).toHaveCount(0);
     const firstRow = table.getByRole('row').filter({ hasText: longDomain });
-    await expect(firstRow.getByRole('cell', { name: '$12.50 / month (monthly equivalent) \u00b7 Unverified source', exact: true })).toBeVisible();
-    await expect(firstRow.getByRole('cell', { name: 'Not set', exact: true })).toBeVisible();
+    await expect(firstRow.getByRole('cell', { name: '\u20b9120.50 / month \u00b7 Unverified estimate', exact: true })).toBeVisible();
+    await expect(firstRow.getByRole('cell').nth(5)).toHaveText('Not set');
     const view = firstRow.getByRole('button', { name: 'View ' + longDomain });
     const edit = firstRow.getByRole('button', { name: 'Edit ' + longDomain });
     await expect(view.locator('svg.lucide-eye')).toHaveAttribute('aria-hidden', 'true');
@@ -225,6 +233,7 @@ test('Domains uses category data, summary counts, server filters and pagination 
     await pagination.getByRole('button', { name: 'Page 3', exact: true }).click();
     await expect(rowsOf(page)).toHaveCount(1);
     await expect(table.getByRole('cell', { name: 'host-07.example', exact: true })).toBeVisible();
+    await expect(rowsOf(page).first().getByRole('cell').nth(4)).toHaveText('Not set');
 
     await page.getByRole('combobox', { name: 'Vendor', exact: true }).selectOption({ label: 'GoDaddy' });
     await expect(rowsOf(page)).toHaveCount(15);
@@ -234,8 +243,14 @@ test('Domains uses category data, summary counts, server filters and pagination 
     await expect(table.getByRole('cell', { name: 'g-d-24.example', exact: true })).toBeVisible();
     expect(state.reads.at(-1)).toMatchObject({ vendorId: '61', billingCycle: 'two_year' });
     await expect(table.getByRole('cell', { name: nextRenewal, exact: true })).toBeVisible();
+    await expect(table.getByRole('cell', { name: '\u20b9879.50 / month', exact: true })).toBeVisible();
+    await expect(table.getByText('21,107.92', { exact: false })).toHaveCount(0);
     await table.getByRole('button', { name: 'View g-d-24.example', exact: true }).click();
     const contract = page.getByRole('dialog', { name: 'g-d-24.example', exact: true });
+    await expect(contract.getByText('Domain ID', { exact: true }).locator('xpath=following-sibling::dd')).toHaveText('123');
+    await expect(contract.getByText('BUH', { exact: true })).toBeVisible();
+    await expect(contract.locator('dt', { hasText: /^Division$/ })).toBeVisible();
+    await expect(contract.getByText('Finance Terms', { exact: true }).locator('xpath=following-sibling::dd')).toHaveText('COS');
     await expect(contract.getByRole('link', { name: 'Open Cost Allocation' }))
         .toHaveAttribute('href', '/dashboard/admin/subscriptions/cost-allocation?subscriptionId=123');
     const original = contract.getByRole('table', { name: 'Source entries (1)', exact: true });

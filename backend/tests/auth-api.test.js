@@ -76,6 +76,13 @@ function makeRepository(account, now) {
             replacePassword(newHash, time);
             return true;
         },
+        async replaceVerifiedPermanentPassword(userId, expectedHash, newHash, identity) {
+            if (!account.active || account.mustChangePassword || account.temporaryPasswordExpiresAt !== null
+                || account.user.id !== userId || account.passwordHash !== expectedHash || account.user.email !== identity.email
+                || account.roleId !== identity.roleId || account.employeeCode !== identity.employeeCode) return false;
+            replacePassword(newHash, now());
+            return true;
+        },
         async issuePasswordReset(email, tokenHash) {
             recoveryLookups.push(email);
             if (email !== account.user.email || !account.active || [...resets.values()].some(expiry => expiry > now()))
@@ -288,6 +295,69 @@ test('secure cookie mode uses host-only cookies restricted to HTTPS', async (t) 
     const app = await fixture(t, { secureCookies: true });
     assert.match(await app.login(await app.csrf(), PASSWORD), /^__Host-iam_session=/);
 });
+test('login-page password change uses verified email, rotates the hash and ends all old sessions', async t => {
+    const app = await fixture(t);
+    const csrf = await app.csrf();
+    const path = AUTH + '/change-password-with-credentials';
+    const session = await app.login(csrf, PASSWORD);
+    const otherSession = await app.login(csrf, PASSWORD);
+    const reset = app.issueReset(new Date(app.now().getTime() + 60_000));
+    const body = { email: ' ' + USER.email.toUpperCase() + ' ', oldPassword: PASSWORD,
+        newPassword: REPLACEMENT, confirmPassword: REPLACEMENT };
+    const oldHash = app.account.passwordHash;
+    const changed = await app.request(path, { body, csrf });
+    assert.equal(changed.status, 200);
+    assert.equal(findCookie(changed, 'iam_session'), 'iam_session=');
+    assert.notEqual(app.account.passwordHash, oldHash);
+    assert.ok(await verifyPassword(app.account.passwordHash, REPLACEMENT));
+    for (const stale of [session, otherSession]) {
+        await expectError(await app.request(AUTH + '/me', { session: stale }), 401, 'UNAUTHENTICATED');
+    }
+    await expectError(await app.request(AUTH + '/reset-password', { csrf, body: { token: reset, password: PASSWORD } }), 400, 'INVALID_RESET_TOKEN');
+    await expectError(await app.request(AUTH + '/login', { csrf, body: { email: USER.email, password: PASSWORD } }), 401, 'INVALID_CREDENTIALS');
+    const current = await app.login(csrf, REPLACEMENT);
+    assert.equal((await app.request(AUTH + '/me', { session: current })).status, 200);
+});
+
+test('login-page password change enforces password policy and keeps temporary credentials on their existing path', async t => {
+    const app = await fixture(t);
+    const csrf = await app.csrf();
+    const path = AUTH + '/change-password-with-credentials';
+    const oldHash = app.account.passwordHash;
+    const body = { email: USER.email, oldPassword: PASSWORD, newPassword: REPLACEMENT, confirmPassword: REPLACEMENT };
+    await expectError(await app.request(path, { body }), 403, 'CSRF_REJECTED');
+    await expectError(await app.request(path, { body, csrf, origin: 'https://unrelated.example.test' }), 403, 'ORIGIN_REJECTED');
+    await expectError(await app.request(path, { body: { ...body, confirmPassword: PASSWORD }, csrf }), 400, 'PASSWORD_CONFIRMATION_MISMATCH');
+    for (const change of [{ email: 'unknown@example.test' }, { oldPassword: REPLACEMENT }]) {
+        await expectError(await app.request(path, { body: { ...body, ...change }, csrf }), 401, 'INVALID_CREDENTIALS');
+    }
+    assert.equal(app.account.passwordHash, oldHash);
+    for (const newPassword of [PASSWORD, EMPLOYEE_CODE.toLowerCase(), 'short']) {
+        const body = { email: USER.email, oldPassword: PASSWORD, newPassword, confirmPassword: newPassword };
+        await expectError(await app.request(path, { body, csrf }), 400, 'WEAK_PASSWORD');
+    }
+    assert.equal(app.account.passwordHash, oldHash);
+    const temporary = await fixture(t, { temporary: true, isApprovedLocalAccount: async () => true });
+    const temporaryCsrf = await temporary.csrf();
+    for (const expired of [false, true]) {
+        if (expired) temporary.advance(6 * 60_000);
+        const body = { email: USER.email, oldPassword: EMPLOYEE_CODE, newPassword: REPLACEMENT, confirmPassword: REPLACEMENT };
+        await expectError(await temporary.request(path, { body, csrf: temporaryCsrf }), 401, 'INVALID_CREDENTIALS');
+    }
+});
+
+test('the sign-in and login-page change endpoints share their credential verification rate limit', async t => {
+    const app = await fixture(t);
+    const csrf = await app.csrf();
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+        const path = attempt % 2 ? '/change-password-with-credentials' : '/login';
+        await expectError(await app.request(AUTH + path, { csrf, body: {} }), 400, 'INVALID_REQUEST');
+    }
+    for (const path of ['/change-password-with-credentials', '/login']) {
+        await expectError(await app.request(AUTH + path, { csrf, body: {} }), 429, 'RATE_LIMITED');
+    }
+});
+
 test('a temporary session can change the password and cannot reach a protected route', async (t) => {
     const app = await fixture(t, { temporary: true });
     const csrf = await app.csrf();

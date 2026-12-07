@@ -1,16 +1,40 @@
-import { X } from 'lucide-react';
+import { Eye, EyeOff, X } from 'lucide-react';
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { productCategoryApi } from '../../../api/product-category.api.js';
 import { displayedValue, statusLabel } from '../records/subscriptionPresentation.js';
 
 function CategoryDetails({ category }) {
+    const [expanded, setExpanded] = useState(false);
+    const productsId = useId();
+    const ProductsIcon = expanded ? EyeOff : Eye;
+    const { products } = category;
     const entries = [
         ['Category ID', category.id], ['Category Name', category.categoryName],
-        ['Description', category.description], ['Number of Products', String(category.productCount ?? '')],
-        ['Status', statusLabel(category.status)],
+        ['Description', category.description],
     ];
     return <dl className="admin-records-details">
         {entries.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{displayedValue(value)}</dd></div>)}
+        <div>
+            <dt className="product-category-count-label">
+                Number of Products
+                <button className="admin-records-button product-category-products-toggle" type="button"
+                    aria-label="View products" title="View products" aria-expanded={expanded} aria-controls={productsId}
+                    onClick={() => setExpanded(current => !current)}>
+                    <ProductsIcon size={15} aria-hidden="true"/>
+                </button>
+            </dt>
+            <dd>
+                <span>{products.length}</span>
+                <div id={productsId} hidden={!expanded}>
+                    {expanded && (products.length
+                        ? <ul className="product-category-products">
+                            {products.map(product => <li key={product.id}>{product.productName}</li>)}
+                        </ul>
+                        : <div>No products</div>)}
+                </div>
+            </dd>
+        </div>
+        <div><dt>Status</dt><dd>{statusLabel(category.status)}</dd></div>
     </dl>;
 }
 

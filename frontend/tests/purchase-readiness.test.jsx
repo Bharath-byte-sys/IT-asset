@@ -1,4 +1,4 @@
-import { render, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import { expect, it } from 'vitest';
 import { PurchaseReadiness } from '../src/modules/admin/records/PurchaseReadiness.jsx';
 
@@ -31,4 +31,17 @@ it('shows nothing in the submission form when the saved checklist is complete', 
 it('keeps the full checklist in the detail view', () => {
     render(<PurchaseReadiness readiness={readiness}/>);
     expect(within(screen.getByRole('region', { name: 'Purchase readiness' })).getAllByRole('listitem')).toHaveLength(3);
+});
+
+it('starts the detail checklist collapsed with its saved completion count', () => {
+    render(<PurchaseReadiness readiness={readiness} collapsible/>);
+    const summary = screen.getByText('Purchase readiness \u00b7 1 of 3 complete', { exact: true });
+    const disclosure = summary.closest('details');
+    expect(disclosure).not.toHaveAttribute('open');
+    expect(screen.getByText('Contract price confirmed')).not.toBeVisible();
+
+    fireEvent.click(summary);
+    expect(disclosure).toHaveAttribute('open');
+    expect(within(screen.getByRole('region', { name: 'Purchase readiness' })).getAllByRole('listitem')).toHaveLength(3);
+    expect(screen.getByText('Contract price confirmed')).toBeVisible();
 });

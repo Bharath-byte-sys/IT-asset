@@ -66,13 +66,16 @@ function createBuhRecoveryTerminal(input, output, controller) {
                 prompt.paste += key.sequence ?? text ?? '';
                 return;
             }
-            const pasted = prompt.paste;
+            // Windows clipboard input can end with blank lines. Embedded line breaks are still invalid.
+            const pasted = prompt.paste.replace(/[\r\n]+$/u, '');
             prompt.paste = null;
-            if (/[\r\n]/u.test(pasted)) {
-                finish(new BuhRecoveryInputError('The paste contained a line break. Use a single-line value.'));
-            } else if (/[\x00-\x08\x0b-\x1f\x7f]/u.test(pasted)) {
-                finish(new BuhRecoveryInputError('The paste contained an unsupported control character.'));
-            } else {
+            if (/[\r\n\x00-\x08\x0b-\x1f\x7f]/u.test(pasted)) {
+                prompt.value = '';
+                prompt.cursor = 0;
+                prompt.retryInput = true;
+                output.write('\nPaste rejected. Type a single-line value, then press Enter.\n');
+                output.write(prompt.label);
+            } else if (pasted) {
                 insert(pasted);
             }
             return;
@@ -82,7 +85,7 @@ function createBuhRecoveryTerminal(input, output, controller) {
         switch (key.name) {
             case 'return':
             case 'enter':
-                finish();
+                if (!prompt.retryInput || value.length > 0) finish();
                 return;
             case 'backspace':
                 prompt.cursor = previousCharacter(value, cursor);
@@ -126,7 +129,7 @@ function createBuhRecoveryTerminal(input, output, controller) {
             signal.throwIfAborted();
             if (prompt) throw new BuhRecoveryInputError('A hidden input prompt is already active.');
             return new Promise((resolve, reject) => {
-                prompt = { resolve, reject, value: '', cursor: 0, paste: null };
+                prompt = { resolve, reject, label, value: '', cursor: 0, paste: null, retryInput: false };
                 output.write(label);
             });
         },

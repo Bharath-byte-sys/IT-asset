@@ -99,7 +99,7 @@ describe('login preview', () => {
         expect(createAuthService()).toBe(createAuthService('api'));
         const service = createAuthService('invalid');
         await expect(service.login({ email: 'sample@example.test', password: 'sample' })).rejects.toThrow(/mode/);
-        await expect(service.forgotPassword({ email: 'sample@example.test' })).rejects.toThrow(/mode/);
+        await expect(service.resetPassword({ token: 'synthetic', password: 'sample' })).rejects.toThrow(/mode/);
     });
     it('validates without trimming or requiring arbitrary password complexity', () => {
         expect(validatePassword('')).toBe('Enter your password.');

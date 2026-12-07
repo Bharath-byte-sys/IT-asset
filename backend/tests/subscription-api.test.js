@@ -178,6 +178,7 @@ test('subscription reads expose Finance Terms and calendar renewal dates and kee
   const rows = [base, withRenewal];
   builder.client.runner = query => ({ async run() {
     const compiled = query.toSQL();
+    if (compiled.sql.includes(' AS purchasedSeats')) return [];
     // Draft detail reads its purchase readiness evidence separately: no invoices, documents, requests or policy in this fixture.
     if (/from `(subscription_invoices|subscription_documents|approval_requests|app_settings)`/u.test(compiled.sql)) {
       return compiled.sql.includes('count(*)') ? { n: 0 } : undefined;
@@ -201,6 +202,42 @@ test('subscription reads expose Finance Terms and calendar renewal dates and kee
   assert.equal(item.expenseClassification, 'OPEX');
   assert.equal(Object.hasOwn(item, 'internalNotes'), false);
   assert.equal(Object.hasOwn(item, 'workbookSource'), false);
+});
+
+test('non-domain subscription details use the same real seat counts as the register', async t => {
+  const db = knex({ client: 'mysql2' });
+  t.after(() => db.destroy());
+  const rows = [2, 3, 4].map(id => ({ id, status: 'active', currency: null }));
+  const seatQueries = [];
+  db.client.runner = query => ({ async run() {
+    const { sql, method, bindings } = query.toSQL();
+    const ids = [...new Set(bindings.filter(Number.isInteger))];
+    if (sql.includes(' AS purchasedSeats')) {
+      seatQueries.push(ids);
+      return ids.includes(2) ? [{ subscriptionId: 2, purchasedSeats: '10', allocatedSeats: '4', availableSeats: '5' }] : [];
+    }
+    if (sql.startsWith('select count(')) return { total: '2' };
+    if (sql.startsWith('select `s`.`id` from')) return [{ id: 2 }, { id: 3 }];
+    if (method === 'first') return rows.find(({ id }) => ids.includes(id));
+    return rows.filter(({ id }) => ids.includes(id));
+  } });
+  const repository = createSubscriptionRepository(() => withTestTransaction(db));
+  const { request, grant } = await api(t, repository);
+  const token = grant('admin');
+  async function read(path) {
+    const response = await request(path, { token });
+    assert.equal(response.status, 200);
+    return response.json();
+  }
+
+  const counts = ({ purchasedSeats, allocatedSeats, availableSeats }) => [purchasedSeats, allocatedSeats, availableSeats];
+  const { items } = await read('/subscriptions?page=1');
+  assert.deepEqual(counts(items[0]), [10, 4, 5]);
+  assert.deepEqual(counts((await read('/subscriptions/2')).item), counts(items[0]));
+  for (const path of ['/subscriptions/3', '/subscriptions/domains/4']) {
+    assert.deepEqual(counts((await read(path)).item), [undefined, undefined, undefined]);
+  }
+  assert.deepEqual(seatQueries, [[2, 3], [2], [3]]);
 });
 
 test('subscription listings and subscription or domain details provide workbook entries without private import metadata', async t => {

@@ -123,15 +123,44 @@ it('loads physical assets only when the tab opens and keeps SAMPLE hardware out 
     expect(within(panel).queryByRole('heading', { name: 'Employee-wise Asset Allocation' })).not.toBeInTheDocument();
     expect(within(panel).queryByText('No official assets are recorded for this selection.')).not.toBeInTheDocument();
 
-    const sample = section(panel, 'Sample / test assets in scope');
-    expect(within(sample).getByRole('note')).toHaveTextContent('SAMPLE / TEST DATA');
-    expect(within(sample).getByRole('note')).toHaveTextContent('excluded from every official count');
-    await browser.click(within(sample).getByText('Show sample asset list (1)'));
-    const row = within(sample).getByRole('row', { name: /LAP-0001/u });
-    expect(within(row).getByText('SAMPLE')).toBeVisible();
-    expect(within(row).getByText('Not recorded')).toBeVisible();
-    expect(within(row).getByText('Fixture Holder (TEST)')).toBeVisible();
-    // Sample costs are never presented as money on the dashboard.
+    // Without an illustrative summary from the API, SAMPLE / TEST hardware is never shown.
+    expect(within(panel).queryByText(/sample/iu)).not.toBeInTheDocument();
+    expect(within(panel).queryByText(/LAP-0001/u)).not.toBeInTheDocument();
+    expect(within(panel).queryByText(/68,000/u)).not.toBeInTheDocument();
+});
+
+const illustrativeSummary = {
+    kpis: { ...counts(1, 1, 0, 0), warrantyExpiringSoon: 0, warrantyNotRecorded: 1, procurementCost: [{ currency: 'INR', amount: '68000.00' }],
+        netBookValue: { status: 'not_available', amounts: [], assetsWithDepreciation: 0, assetsInScope: 1 } },
+    charts: { categories: [{ id: 1, name: 'Laptop', count: 1 }], departments: [{ id: 42, name: 'Architecture', count: 1 }],
+        divisions: [{ id: 32, name: 'Projects', count: 1 }], monthlyProcurement: [], acquisitionTrend: [], warrantyExpiryTrend: [],
+        maintenanceExpenditure: [] },
+    reports: { employeeAllocation: [{ employeeName: 'Fixture Holder', assetCode: 'LAP-0001', modelName: 'Model S' }],
+        departmentInventory: [], divisionInventory: [], buhInventory: [], procurement: [], assets: [sampleAsset] },
+};
+
+it('shows illustrative hardware in the same cards and charts with one notice when no official assets exist', async () => {
+    const browser = userEvent.setup();
+    openDashboard(() => { const report = assetReport(); report.sample.summary = illustrativeSummary; return report; });
+    await browser.click(await screen.findByRole('tab', { name: 'Physical Assets' }));
+    const panel = screen.getByRole('tabpanel', { name: 'Physical Assets' });
+    await within(panel).findByRole('heading', { name: 'Asset summary' });
+    expect(within(panel).getByRole('note')).toHaveTextContent('Illustrative data — not officially posted.');
+    expect(within(panel).queryByRole('heading', { name: 'Official asset summary' })).not.toBeInTheDocument();
+    expect(within(panel).queryByText(/sample|demo/iu)).not.toBeInTheDocument();
+    const metric = title => within(panel).getByRole('heading', { name: title, level: 3 }).closest('.buh-metric');
+    expect(within(metric('Total Assets')).getByText('1')).toBeVisible();
+    expect(within(metric('Assigned Assets')).getByText('1')).toBeVisible();
+    expect(metric('Total Procurement Cost')).toHaveTextContent('68,000.00');
+    expect(within(panel).getByRole('heading', { name: 'Asset Category Distribution' })).toBeVisible();
+    expect(within(panel).getByRole('heading', { name: 'Employee-wise Asset Allocation' })).toBeVisible();
+});
+
+it('shows official assets instead of illustrative hardware when official assets exist', async () => {
+    const browser = userEvent.setup();
+    openDashboard(() => { const report = assetReport({ official: [officialAsset] }); report.sample.summary = illustrativeSummary; return report; });
+    const panel = await openAssetsTab(browser);
+    expect(within(panel).queryByText(/Illustrative data/u)).not.toBeInTheDocument();
     expect(within(panel).queryByText(/68,000/u)).not.toBeInTheDocument();
 });
 

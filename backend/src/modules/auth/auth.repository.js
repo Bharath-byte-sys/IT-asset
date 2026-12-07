@@ -243,6 +243,20 @@ function createAuthRepository(database) {
                 return true;
             });
         },
+        async replaceVerifiedPermanentPassword(userId, expectedPasswordHash, newPasswordHash, identity) {
+            return database().transaction(async (transaction) => {
+                const account = await lockActiveAccount(transaction, userId);
+                if (!account || account.user.password_hash !== expectedPasswordHash || account.user.password_change_required
+                    || !matchesLocalIdentity(account, identity)) {
+                    return false;
+                }
+                const updated = await transaction('users').where('id', userId)
+                    .whereNull('temporary_password_expires_at').update(replacementPassword(newPasswordHash));
+                if (updated !== 1) return false;
+                await revokeUserSessions(transaction, userId);
+                return true;
+            });
+        },
         async issuePasswordReset(email, tokenHash) {
             return database().transaction(async (transaction) => {
                 const candidate = await transaction('users as u')

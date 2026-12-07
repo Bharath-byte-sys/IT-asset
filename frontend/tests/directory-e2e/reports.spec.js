@@ -270,7 +270,7 @@ test('BUH sees scoped approved-currency values, active subscriptions, and a mean
     await expect(page.getByRole('group', { name: 'Monthly Expenditure Trend chart' }).getByText('2026-10')).toBeVisible();
     const comparison = page.getByRole('table', { name: 'Current vs Previous Month by Category' });
     await expect(comparison.getByRole('row').filter({ hasText: 'Engineering software' }).getByRole('cell'))
-        .toHaveText(['Engineering software', 'INR', '1,200.00', '1,000.00', '200.00', '20.00%']);
+        .toHaveText(['Engineering software', 'INR', '1,200.00', '1,000.00', '200.00']);
     // Dashboard-only view: no Draft, posted-count or subscription-wise duplicates of the PRD figures.
     for (const removed of ['Active Subscriptions With Posted Cost', 'Draft Subscriptions', 'Subscription-wise Expenditure'])
         await expect(page.getByRole('heading', { name: removed, exact: true })).toHaveCount(0);

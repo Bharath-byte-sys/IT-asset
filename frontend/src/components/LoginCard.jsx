@@ -5,7 +5,7 @@ import { InputField } from "./InputField.jsx";
 import { PasswordField } from "./PasswordField.jsx";
 import { AuthFeedback } from "./AuthFeedback.jsx";
 import { useAuthFormFocus } from "./useAuthFormFocus.js";
-import { ForgotPasswordDialog } from "../modules/auth/ForgotPasswordDialog.jsx";
+import { ChangePasswordDialog } from "../modules/auth/ChangePasswordDialog.jsx";
 import { validateEmail, validatePassword } from "../modules/auth/validation.js";
 import { useAuth } from "../modules/auth/AuthContext.jsx";
 import { authMode } from "../services/auth.service.js";
@@ -19,7 +19,7 @@ export function LoginCard() {
     const [busy, setBusy] = useState(false);
     const [feedback, setFeedback] = useState(notice);
     const [failed, setFailed] = useState(false);
-    const [recoveryEmail, setRecoveryEmail] = useState(null);
+    const [changeEmail, setChangeEmail] = useState(null);
     const submissionPending = useRef(false);
     const emailRef = useRef(null);
     const passwordRef = useRef(null);
@@ -67,6 +67,14 @@ export function LoginCard() {
         setFeedback('');
         setFailed(false);
     }
+    function passwordChanged(email, message) {
+        emailRef.current.value = email;
+        passwordRef.current.value = '';
+        setErrors({});
+        setFailed(false);
+        setFeedback(message);
+        setChangeEmail(null);
+    }
     return (<>
       <section className="login-card" aria-labelledby="login-title">
         <span className="login-emblem" aria-hidden="true"><LockKeyhole size={27} strokeWidth={1.6}/></span>
@@ -74,8 +82,9 @@ export function LoginCard() {
         <form onSubmit={submit} noValidate aria-busy={busy}>
           <InputField id="official-email" ref={emailRef} label="Official Email" icon={<Mail size={18}/>} type="email" inputMode="email" autoComplete="username" autoCapitalize="none" spellCheck={false} placeholder="Enter your official email" required disabled={busy} error={errors.email} onInput={() => clearFieldFeedback('email')}/>
           <PasswordField id="password" ref={passwordRef} label="Password" placeholder="Enter your password" autoComplete="current-password" required disabled={busy} error={errors.password} onInput={() => clearFieldFeedback('password')}/>
-          <div className="forgot-row">
-            <button className="text-button" type="button" disabled={busy} aria-haspopup="dialog" onClick={() => setRecoveryEmail(emailRef.current.value)}>Forgot password?</button>
+          <div className="login-password-actions">
+            <button className="text-button" type="button" disabled={busy} aria-haspopup="dialog"
+                onClick={() => setChangeEmail(emailRef.current.value)}>Change password</button>
           </div>
           <button className="primary-button login-button" type="submit" disabled={busy} aria-label="Login">
             {busy && <span className="spinner" aria-hidden="true"/>}
@@ -89,6 +98,7 @@ export function LoginCard() {
         {preview && <p className="preview-notice"><Info size={15} aria-hidden="true"/>
           <span>Frontend preview. Use sample information.</span></p>}
       </section>
-      {recoveryEmail !== null && <ForgotPasswordDialog initialEmail={recoveryEmail} onClose={() => setRecoveryEmail(null)}/>}
+      {changeEmail !== null && <ChangePasswordDialog initialEmail={changeEmail}
+          onClose={() => setChangeEmail(null)} onChanged={passwordChanged}/>}
     </>);
 }

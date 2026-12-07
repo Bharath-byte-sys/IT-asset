@@ -11,7 +11,6 @@ import { DashboardNotice, ScopeFilterBar, departmentOptions } from './BuhDashboa
 
 const defaultFilters = { divisionId: '', departmentId: '' };
 const missing = '—';
-const notRecorded = 'Not recorded';
 const notAvailable = 'Not available';
 const statusLabels = {
     ordered: 'Ordered', received: 'Received', in_stock: 'In stock', available: 'Available', assigned: 'Assigned',
@@ -28,13 +27,6 @@ const monthLabel = month => {
         ? new Date(Date.UTC(year, value - 1, 1)).toLocaleString('en', { month: 'short', year: 'numeric', timeZone: 'UTC' })
         : month;
 };
-
-function warrantyText(asset) {
-    if (!asset.warrantyEndDate) return notRecorded;
-    if (asset.warrantyStatus === 'expired') return asset.warrantyEndDate + ' (expired)';
-    if (asset.warrantyStatus === 'expiring') return asset.warrantyEndDate + ' (expiring soon)';
-    return asset.warrantyEndDate;
-}
 
 function netBookText(nbv) {
     return nbv?.status === 'available' && nbv.amounts.length ? moneyList(nbv.amounts) : notAvailable;
@@ -122,7 +114,8 @@ const inventoryCells = row => <>
 </>;
 const inventoryColumns = ['Asset category', 'Total', 'Assigned', 'Available', 'Under repair', 'Total purchase value', 'Net book value'];
 
-function OfficialAssets({ data, showDivisions }) {
+// Illustrative SAMPLE / TEST hardware uses the same cards, charts and reports, computed separately by the API.
+function OfficialAssets({ data, showDivisions, illustrative = false }) {
     const { kpis, charts, reports } = data.official;
     const nbv = kpis.netBookValue;
     const empty = 'No official assets are recorded for this selection.';
@@ -130,9 +123,9 @@ function OfficialAssets({ data, showDivisions }) {
     const hasOfficialRows = [...Object.values(charts), ...Object.values(reports)].some(rows => rows.length > 0);
     return <>
         <section aria-labelledby="buh-asset-summary-heading" className="buh-report-section">
-            <h2 id="buh-asset-summary-heading">Official asset summary</h2>
-            <p>Official company assets owned by your authorized organization scope, as of {data.asOf}.
-                SAMPLE / TEST hardware is not included in these figures.</p>
+            <h2 id="buh-asset-summary-heading">{illustrative ? 'Asset summary' : 'Official asset summary'}</h2>
+            {illustrative ? <p className="buh-read-only-note" role="note">Illustrative data — not officially posted. As of {data.asOf}.</p>
+                : <p>Official company assets owned by your authorized organization scope, as of {data.asOf}.</p>}
             <div className="buh-summary-grid">
                 <Metric title="Total Assets"><CountValue value={kpis.totalAssets}/></Metric>
                 <Metric title="Assigned Assets"><CountValue value={kpis.assignedAssets}/></Metric>
@@ -202,7 +195,7 @@ function OfficialAssets({ data, showDivisions }) {
                 columns={['BUH', ...inventoryColumns]}
                 renderRow={(row, index) => <tr key={index}><td>{text(row.buhName)}</td>{inventoryCells(row)}</tr>}/>}
             <ReportTable title="Hardware Procurement Expenditure" rows={reports.procurement}
-                description="Recorded purchase cost of official assets, excluding tax."
+                description={(illustrative ? 'Recorded purchase cost' : 'Recorded purchase cost of official assets') + ', excluding tax.'}
                 empty="No official hardware procurement is recorded for this selection."
                 columns={['Purchase date', 'Asset ID', 'Asset', 'Category', 'Model', 'Department', 'Purchase cost']}
                 renderRow={row => <tr key={row.assetCode}>
@@ -214,38 +207,11 @@ function OfficialAssets({ data, showDivisions }) {
     </>;
 }
 
-function SampleAssets({ sample }) {
-    const heading = useId();
-    const { counts, assets } = sample;
-    return <section className="dashboard-card buh-sample" aria-labelledby={heading}>
-        <div className="buh-sample-banner" role="note">
-            <strong>SAMPLE / TEST DATA</strong>
-            <span>Fictional hardware used for testing. These are not company assets and are excluded from every
-                official count, cost, net book value and report on this page. Assignments are TEST assignments,
-                not genuine custody.</span>
-        </div>
-        <h2 id={heading}>Sample / test assets in scope</h2>
-        <dl className="buh-sample-counts">
-            <div><dt>Sample assets</dt><dd>{counts.totalAssets}</dd></div>
-            <div><dt>TEST assigned</dt><dd>{counts.assignedAssets}</dd></div>
-            <div><dt>Available</dt><dd>{counts.availableAssets}</dd></div>
-            <div><dt>Under repair</dt><dd>{counts.underRepairAssets}</dd></div>
-        </dl>
-        <details>
-        <summary>Show sample asset list ({assets.length.toLocaleString()})</summary>
-        <AdminDataTable headingId={heading} className="buh-asset-table" paginationKey={assets}
-            columns={['Asset ID', 'Category', 'Model', 'Serial number', 'Status', 'Department', 'TEST holder', 'Warranty expiry']}>
-            {assets.map(asset => <tr key={asset.id}>
-                <td>{asset.assetCode} <span className="buh-sample-badge">SAMPLE</span></td>
-                <td>{text(asset.categoryName)}</td>
-                <td>{text([asset.manufacturerName, asset.modelName].filter(Boolean).join(' '))}</td>
-                <td>{text(asset.serialNumber)}</td><td>{statusLabel(asset.status)}</td><td>{text(asset.departmentName)}</td>
-                <td>{asset.assignment ? text(asset.assignment.employeeName) + ' (TEST)' : missing}</td>
-                <td>{warrantyText(asset)}</td>
-            </tr>)}
-        </AdminDataTable>
-        </details>
-    </section>;
+// One view: official assets when any exist in scope; otherwise the separately computed illustrative summary.
+function assetPresentation(data) {
+    const summary = data.sample?.summary;
+    if (data.official.kpis.totalAssets > 0 || !summary || !data.sample.assets?.length) return { data };
+    return { illustrative: true, data: { ...data, official: summary } };
 }
 
 export function BuhPhysicalAssets({ scope, handleSessionError, loseAccess }) {
@@ -305,9 +271,6 @@ export function BuhPhysicalAssets({ scope, handleSessionError, loseAccess }) {
             setReport({ status: 'loading' });
             setAttempt(current => current + 1);
         }}/>}
-        {report.status === 'ready' && <>
-            <OfficialAssets data={report.data} showDivisions={hasDivisionAccess}/>
-            {report.data.sample.assets.length > 0 && <SampleAssets sample={report.data.sample}/>}
-        </>}
+        {report.status === 'ready' && <OfficialAssets showDivisions={hasDivisionAccess} {...assetPresentation(report.data)}/>}
     </>;
 }

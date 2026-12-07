@@ -9,10 +9,14 @@ import { SubscriptionEditor } from '../records/SubscriptionEditor.jsx';
 import { displayedValue, domainValues, statusLabel, subscriptionBillingOptions } from '../records/subscriptionPresentation.js';
 import './domains.css';
 
-const columns = [
+const detailFields = [
     'Domain ID', 'Domain Name', 'Vendor', 'Billing Cycle', 'BUH', 'Division', 'Department',
-    'Finance Terms', 'Available Cost', 'Renewal Date', 'Status', 'Actions',
+    'Finance Terms', 'Monthly Equivalent Cost', 'Renewal Date',
 ];
+const detailOnlyFields = new Set(['Domain ID', 'BUH', 'Division', 'Finance Terms']);
+const tableFields = detailFields.flatMap((label, index) => detailOnlyFields.has(label) ? [] : [{ label, index }]);
+const columns = [...tableFields.map(field => field.label), 'Status', 'Actions'];
+const detailColumns = [...detailFields, 'Status'];
 const statuses = ['draft', 'pending_approval', 'active', 'suspended', 'expired', 'cancelled', 'archived']
     .map(value => [value, statusLabel(value)]);
 const initialQuery = { q: '', vendorId: '', billingCycle: '', status: '', page: 1, pageSize: DEFAULT_PAGE_SIZE };
@@ -169,8 +173,9 @@ export function DomainsPage({ workspace }) {
                         || (item.status === 'active' && !isDemo && data?.actions?.editActive === true);
                     const purchaseReady = item.status === 'draft' && !isDemo;
                     const imported = item.importedPurchase === true;
+                    const values = domainValues(item);
                     return <tr key={item.id}>
-                        {domainValues(item).map((value, index) => <td key={columns[index]}>{displayedValue(value)}</td>)}
+                        {tableFields.map(({ label, index }) => <td key={label}>{values[index] ?? 'Not set'}</td>)}
                         <td><span className="admin-records-status-badge">{displayedValue(status)}</span></td>
                         <td><RecordActions name={name} canEdit={editable} showEdit={editable}
                             onView={event => openDialog('view', event.currentTarget, item)}
@@ -195,7 +200,7 @@ export function DomainsPage({ workspace }) {
                 <p className="admin-records-empty-title">{loading ? 'Loading domains\u2026' : 'No domains found.'}</p>
             </div>}
 
-            {dialog?.mode === 'view' && <SubscriptionDetailDialog domain record={dialog.record} columns={columns}
+            {dialog?.mode === 'view' && <SubscriptionDetailDialog domain record={dialog.record} columns={detailColumns}
                 onClose={closeDialog} onLifecycleChanged={refresh} onEditDraft={item => openDialog('edit', dialog.trigger, item)}
                 handleSessionError={handleSessionError} workspace={workspace}/>}
             {dialog && dialog.mode !== 'view' && <SubscriptionEditor domain record={dialog.record} onClose={closeDialog}

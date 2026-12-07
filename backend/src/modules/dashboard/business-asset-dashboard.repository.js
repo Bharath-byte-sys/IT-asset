@@ -221,57 +221,61 @@ async function loadBusinessPhysicalAssets(db, grants, filters = {}, { hideEmploy
     buh: [{ id: 'buhId', name: 'buhName' }],
   };
   const withWarranty = asset => ({ ...asset, warrantyStatus: warrantyState(asset) });
+  // One summary builder, so OFFICIAL and illustrative SAMPLE figures are computed identically but never combined.
+  const summarize = (group, maintenance) => ({
+    kpis: {
+      ...statusCounts(group),
+      warrantyExpiringSoon: group.filter(asset => warrantyState(asset) === 'expiring').length,
+      warrantyNotRecorded: group.filter(asset => warrantyState(asset) === 'not_recorded').length,
+      procurementCost: moneyTotals(group.map(asset => ({ currency: asset.currency, amount: asset.purchaseCost }))),
+      netBookValue: netBookValue(group),
+    },
+    charts: {
+      categories: countBy(group, 'categoryId', 'categoryName'),
+      departments: countBy(group, 'departmentId', 'departmentName'),
+      divisions: countBy(group, 'divisionId', 'divisionName'),
+      monthlyProcurement: monthly(group, asset => asset.purchaseDate?.slice(0, 7), (month, group) =>
+        moneyTotals(group.map(asset => ({ currency: asset.currency, amount: asset.purchaseCost })))
+          .map(total => ({ month, ...total }))),
+      acquisitionTrend: monthly(group, asset => asset.purchaseDate?.slice(0, 7), (month, group) => [{ month, count: group.length }]),
+      warrantyExpiryTrend: monthly(group, asset => {
+        const month = asset.warrantyEndDate?.slice(0, 7);
+        return month && month >= today.slice(0, 7) && month <= lastTrendMonth ? month : null;
+      }, (month, group) => [{ month, count: group.length }]),
+      maintenanceExpenditure: maintenance.map(row => ({ month: row.month, currency: row.currency, amount: money(row.amount) })),
+    },
+    reports: {
+      employeeAllocation: group.filter(asset => asset.assignment)
+        .map(({ assignment, assetCode, modelName, manufacturerName, serialNumber, categoryName }) => ({
+          ...assignment, assetCode, modelName, manufacturerName, serialNumber, categoryName,
+        }))
+        .sort((a, b) => String(a.employeeName ?? '').localeCompare(String(b.employeeName ?? '')) || a.assetCode.localeCompare(b.assetCode)),
+      departmentInventory: inventory(group, levels.department),
+      divisionInventory: inventory(group, levels.division),
+      buhInventory: inventory(group, levels.buh),
+      procurement: group.filter(asset => asset.purchaseDate)
+        .map(({ assetCode, assetName, categoryName, manufacturerName, modelName, purchaseDate, currency, purchaseCost,
+          departmentName, divisionName }) => ({
+          assetCode, assetName, categoryName, manufacturerName, modelName, purchaseDate, currency, purchaseCost,
+          departmentName, divisionName,
+        }))
+        .sort((a, b) => b.purchaseDate.localeCompare(a.purchaseDate) || a.assetCode.localeCompare(b.assetCode)),
+      assets: group.map(withWarranty),
+    },
+  });
 
   return {
     status: official.length ? 'ready' : 'empty',
     asOf: today,
     warrantyWarningDays: WARRANTY_WARNING_DAYS,
-    official: {
-      kpis: {
-        ...statusCounts(official),
-        warrantyExpiringSoon: official.filter(asset => warrantyState(asset) === 'expiring').length,
-        warrantyNotRecorded: official.filter(asset => warrantyState(asset) === 'not_recorded').length,
-        procurementCost: moneyTotals(official.map(asset => ({ currency: asset.currency, amount: asset.purchaseCost }))),
-        netBookValue: netBookValue(official),
-      },
-      charts: {
-        categories: countBy(official, 'categoryId', 'categoryName'),
-        departments: countBy(official, 'departmentId', 'departmentName'),
-        divisions: countBy(official, 'divisionId', 'divisionName'),
-        monthlyProcurement: monthly(official, asset => asset.purchaseDate?.slice(0, 7), (month, group) =>
-          moneyTotals(group.map(asset => ({ currency: asset.currency, amount: asset.purchaseCost })))
-            .map(total => ({ month, ...total }))),
-        acquisitionTrend: monthly(official, asset => asset.purchaseDate?.slice(0, 7), (month, group) => [{ month, count: group.length }]),
-        warrantyExpiryTrend: monthly(official, asset => {
-          const month = asset.warrantyEndDate?.slice(0, 7);
-          return month && month >= today.slice(0, 7) && month <= lastTrendMonth ? month : null;
-        }, (month, group) => [{ month, count: group.length }]),
-        maintenanceExpenditure: maintenanceRows.map(row => ({ month: row.month, currency: row.currency, amount: money(row.amount) })),
-      },
-      reports: {
-        employeeAllocation: official.filter(asset => asset.assignment)
-          .map(({ assignment, assetCode, modelName, manufacturerName, serialNumber, categoryName }) => ({
-            ...assignment, assetCode, modelName, manufacturerName, serialNumber, categoryName,
-          }))
-          .sort((a, b) => String(a.employeeName ?? '').localeCompare(String(b.employeeName ?? '')) || a.assetCode.localeCompare(b.assetCode)),
-        departmentInventory: inventory(official, levels.department),
-        divisionInventory: inventory(official, levels.division),
-        buhInventory: inventory(official, levels.buh),
-        procurement: official.filter(asset => asset.purchaseDate)
-          .map(({ assetCode, assetName, categoryName, manufacturerName, modelName, purchaseDate, currency, purchaseCost,
-            departmentName, divisionName }) => ({
-            assetCode, assetName, categoryName, manufacturerName, modelName, purchaseDate, currency, purchaseCost,
-            departmentName, divisionName,
-          }))
-          .sort((a, b) => b.purchaseDate.localeCompare(a.purchaseDate) || a.assetCode.localeCompare(b.assetCode)),
-        assets: official.map(withWarranty),
-      },
-    },
+    official: summarize(official, maintenanceRows),
     // Fictional hardware is listed apart and never summed into official figures.
     sample: {
       label: 'SAMPLE / TEST',
       counts: statusCounts(sample),
       assets: sample.map(withWarranty),
+      // Illustrative figures for the same cards and charts; maintenance spend is official-only.
+      summary: summarize(sample, []),
     },
   };
 }

@@ -235,7 +235,9 @@ const readyReport = {
         vendors: [{ id: '91', name: 'Fixture Publisher', currency: 'USD', amount: '50.00' }],
         subscriptions: [{ id: '20', name: 'Fixture subscription', currency: 'INR', amount: '1200.00' }],
         categoryComparison: [{ id: '15', name: 'Engineering software', currency: 'INR', currentAmount: '1200.00',
-            previousAmount: '1000.00', varianceAmount: '200.00', variancePercentage: '20.00' }],
+            previousAmount: '1000.00', varianceAmount: '200.00', variancePercentage: '20.00' },
+        { id: '15', name: 'Engineering software', currency: 'USD', currentAmount: '50.00',
+            previousAmount: null, varianceAmount: null, variancePercentage: null }],
         postedActiveSubscriptions: { count: 1, month: '2026-11' },
     },
     activeSubscriptions: { status: 'ready', count: 1, draftCount: 4, items: [{ id: '21', subscriptionName: 'Fixture subscription',
@@ -264,9 +266,11 @@ it('renders the PRD KPIs, five charts and the category comparison from posted am
     expect(within(monthly).getByRole('heading', { name: 'USD' })).toBeInTheDocument();
     const table = screen.getByRole('table', { name: 'Current vs Previous Month by Category' });
     expect(within(table).getAllByRole('columnheader').map(cell => cell.textContent))
-        .toEqual(['Category', 'Currency', 'Current Month Cost', 'Previous Month Cost', 'Variance', 'Variance %']);
-    expect(within(within(table).getByRole('row', { name: /Engineering software/u })).getAllByRole('cell').map(cell => cell.textContent))
-        .toEqual(['Engineering software', 'INR', '1,200.00', '1,000.00', '200.00', '20.00%']);
+        .toEqual(['Category', 'Currency', 'Current Month Cost', 'Previous Month Cost', 'Variance']);
+    const categoryCells = currency => within(within(table).getByRole('row', { name: new RegExp('Engineering software ' + currency) }))
+        .getAllByRole('cell').map(cell => cell.textContent);
+    expect(categoryCells('INR')).toEqual(['Engineering software', 'INR', '1,200.00', '1,000.00', '200.00']);
+    expect(categoryCells('USD')).toEqual(['Engineering software', 'USD', '50.00', 'Not available', 'Not available']);
     expect(screen.queryByRole('heading', { name: 'Subscription-wise Expenditure' })).not.toBeInTheDocument();
     expect(screen.queryByRole('heading', { name: 'Draft Subscriptions' })).not.toBeInTheDocument();
     expect(screen.getByRole('table', { name: 'Active subscriptions in scope' })).toHaveTextContent('Fixture subscription');
@@ -293,28 +297,53 @@ const emptyOfficial = {
     categories: [], vendors: [], subscriptions: [], categoryComparison: [], postedActiveSubscriptions: { count: 0, month: '2026-12' },
 };
 
-it('shows DEMO / PROJECTED figures in their own labelled section, separate from the empty official ledger', async () => {
-    const demo = {
-        ...emptyOfficial, status: 'ready', source: 'demo', label: 'DEMO / PROJECTED',
-        notice: 'Demonstration and projected figures — not approved, invoiced or actual company expenditure.',
-        periods: { currentMonth: '2026-11', previousMonth: '2026-10', yearStart: '2026-01' },
-        currentMonth: [{ currency: 'INR', amount: '26543.14' }], previousMonth: [{ currency: 'INR', amount: '26543.14' }],
-        yearToDate: [{ currency: 'INR', amount: '273295.54' }], monthly: [{ currency: 'INR', month: '2026-11', amount: '26543.14' }],
-        departments: [{ id: 8, name: 'Fixture Department', currency: 'INR', amount: '26543.14' }],
-        vendors: [{ id: 7, name: 'Fixture Vendor', currency: 'INR', amount: '26543.14' }],
-        categories: [{ id: 2, name: 'Fixture Category', currency: 'INR', amount: '26543.14' }],
-    };
-    openDashboard({ getReport: () => ({
-        reporting: { currency: null, financialYearStartMonth: null, basis: 'calendar' },
-        expenditure: emptyOfficial, activeSubscriptions: { status: 'empty', items: [], draftCount: 0 }, demoExpenditure: demo,
-    }) });
+const illustrative = {
+    ...emptyOfficial, status: 'ready', source: 'sample', label: 'SAMPLE',
+    notice: 'Fictional sample figures — not approved, invoiced or actual company expenditure, and excluded from official totals.',
+    periods: { currentMonth: '2026-11', previousMonth: '2026-10', yearStart: '2026-01' },
+    currentMonth: [{ currency: 'INR', amount: '39033.33' }], yearToDate: [{ currency: 'INR', amount: '39033.33' }],
+    monthly: [{ currency: 'INR', month: '2026-11', amount: '39033.33' }],
+    departments: [{ id: 8, name: 'Fixture Department', currency: 'INR', amount: '39033.33' }],
+    vendors: [{ id: 7, name: 'Fixture Vendor', currency: 'INR', amount: '39033.33' }],
+    categories: [{ id: 2, name: 'Fixture Category', currency: 'INR', amount: '39033.33' }],
+    subscriptions: [{ id: 40, name: 'Fixture Subscription', currency: 'INR', amount: '39033.33' }],
+};
+const reportWith = (expenditure, demoExpenditure) => () => ({
+    reporting: { currency: null, financialYearStartMonth: null, basis: 'calendar' },
+    expenditure, activeSubscriptions: { status: 'empty', items: [] }, ...(demoExpenditure && { demoExpenditure }),
+});
+
+it('shows illustrative figures in the existing cards with one notice and their actual period', async () => {
+    openDashboard({ getReport: reportWith(emptyOfficial, illustrative) });
+    const note = await screen.findByRole('note');
+    expect(note).toHaveTextContent('Illustrative data — not officially posted. Figures for November 2026.');
+    expect(screen.queryByRole('combobox', { name: 'Data' })).not.toBeInTheDocument();
+    expect(screen.queryByText('No approved expenditure posted')).not.toBeInTheDocument();
+    expect(screen.queryByText(/sample|demo/iu)).not.toBeInTheDocument();
+    // November amounts are labelled with their own month, never as the current (December) month.
+    const month = screen.getByRole('heading', { name: 'Month Expenditure' }).closest('.buh-metric');
+    expect(month).toHaveTextContent('2026-11');
+    expect(month).toHaveTextContent('39,033.33');
+    expect(screen.queryByRole('heading', { name: 'Current Month Expenditure' })).not.toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Year-to-Date Expenditure' }).closest('.buh-metric')).toHaveTextContent('39,033.33');
+    expect(screen.getByRole('heading', { name: 'Active Subscriptions' }).closest('.buh-metric')).toHaveTextContent('1');
+    expect(screen.getByRole('heading', { name: 'Department-wise Expenditure' })).toBeVisible();
+});
+
+it('shows genuine official postings instead of illustrative figures, never both', async () => {
+    const official = { ...emptyOfficial, status: 'ready', currentMonth: [{ currency: 'USD', amount: '120.00' }],
+        yearToDate: [{ currency: 'USD', amount: '120.00' }], monthly: [{ currency: 'USD', month: '2026-12', amount: '120.00' }] };
+    openDashboard({ getReport: reportWith(official, illustrative) });
+    const card = (await screen.findByRole('heading', { name: 'Current Month Expenditure' })).closest('.buh-metric');
+    expect(card).toHaveTextContent('120.00');
+    expect(screen.queryByText(/39,033/u)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Illustrative data/u)).not.toBeInTheDocument();
+});
+
+it('keeps the official empty state when no illustrative figures exist for the selection', async () => {
+    openDashboard({ getReport: reportWith(emptyOfficial) });
     expect(await screen.findByText('No approved expenditure posted')).toBeVisible();
-    const section = screen.getByRole('region', { name: 'DEMO / PROJECTED expenditure' });
-    expect(within(section).getByRole('note')).toHaveTextContent('not approved, invoiced or actual company expenditure');
-    expect(within(section).getByRole('heading', { name: 'Demo Year-to-Date Expenditure' }).closest('.buh-metric'))
-        .toHaveTextContent('2,73,295.54');
-    const official = screen.getByRole('heading', { name: 'Year-to-Date Expenditure' }).closest('.buh-metric');
-    expect(official).not.toHaveTextContent('2,73,295.54');
+    expect(screen.queryByText(/Illustrative data/u)).not.toBeInTheDocument();
 });
 
 it('rejects a demonstration payload that is not labelled as demo data', async () => {

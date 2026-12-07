@@ -134,7 +134,16 @@ async function useCatalogResponses(page, productFailure, canEdit = true) {
                     categoryName: state.categories.find(category => category.id === item.categoryId)?.categoryName,
                     defaultLicenseTypeName: licenseTypes.find(type => type.id === item.defaultLicenseTypeId)?.name };
             if (method === 'GET') {
-                return route.fulfill({ json: id ? { item: present(existing), actions } : { items: rows.map(present), actions } });
+                if (!id) return route.fulfill({ json: { items: rows.map(present), actions } });
+                const item = present(existing);
+                if (categoriesRequest && state.categoryDetailFailure) return route.fulfill({
+                    status: 503, json: { error: { message: 'Category temporarily unavailable.' } },
+                });
+                if (categoriesRequest && !state.omitCategoryProducts) {
+                    item.products = state.products.filter(product => product.categoryId === item.id)
+                        .map(({ id, productName }) => ({ id, productName }));
+                }
+                return route.fulfill({ json: { item, actions } });
             }
             expect(canEdit).toBe(true);
             expect(request.headers()['x-csrf-token']).toBe('synthetic-catalog-token');
@@ -309,6 +318,67 @@ test('catalog pages display API records with related names, vendor pagination, s
     await page.reload();
     await expect(categoryTable.getByRole('cell', { name: categories[0].categoryName, exact: true })).toBeVisible();
     expect(new Set(calls)).toEqual(new Set(['/vendors', '/vendors/1', '/vendors/2', '/products', '/product-categories']));
+});
+
+test('category view toggles the matching products and count inside the dialog', async ({ page }) => {
+    const state = await useCatalogResponses(page, null, false);
+    state.categories.push({ id: 3, categoryName: 'Fixture Empty', status: 'active' });
+    state.products.push({ id: 3, categoryId: 2, productName: 'Synthetic Equipment Accessory', status: 'active' });
+    await page.goto(home + 'product-categories');
+
+    const view = page.getByRole('dialog', { name: 'View Category' });
+    const toggle = view.getByRole('button', { name: 'View products', exact: true });
+    const count = view.locator('dt:has-text("Number of Products") + dd > span');
+    const names = view.getByRole('listitem');
+    for (const [category, expectedNames] of [
+        [categories[1], [products[1].productName, 'Synthetic Equipment Accessory']],
+        [categories[0], [products[0].productName]],
+        [state.categories[2], []],
+    ]) {
+        await page.getByRole('button', { name: 'View ' + category.categoryName, exact: true }).click();
+        await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+        await expect(count).toHaveText(String(expectedNames.length));
+        await expect(names).toHaveCount(0);
+        await toggle.click();
+        await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+        if (expectedNames.length) await expect(names).toHaveText(expectedNames);
+        else await expect(view.getByText('No products', { exact: true })).toBeVisible();
+        await expect(page.getByRole('dialog')).toHaveCount(1);
+        await toggle.click();
+        await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+        await expect(names).toHaveCount(0);
+        await expect(view.getByText('No products', { exact: true })).toBeHidden();
+        await view.getByRole('button', { name: 'Close', exact: true }).click();
+    }
+    expect(state.calls.filter(path => /^\/product-categories\/\d+$/.test(path))).toEqual([
+        '/product-categories/2', '/product-categories/1', '/product-categories/3',
+    ]);
+    expect(state.writes).toHaveLength(0);
+});
+
+test('category view reports missing product data and HTTP errors separately from an empty category', async ({ page }) => {
+    const state = await useCatalogResponses(page, null, false);
+    state.omitCategoryProducts = true;
+    await page.goto(home + 'product-categories');
+    await page.getByRole('button', { name: 'View Synthetic Equipment', exact: true }).click();
+
+    const view = page.getByRole('dialog', { name: 'View Category' });
+    const alert = view.getByRole('alert');
+    const retry = view.getByRole('button', { name: 'Retry', exact: true });
+    await expect(alert).toHaveText('The API did not return a complete product list. Try again.');
+    await expect(view.getByText('No products', { exact: true })).toHaveCount(0);
+
+    state.omitCategoryProducts = false;
+    state.categoryDetailFailure = true;
+    await retry.click();
+    await expect(alert).toHaveText('Category temporarily unavailable.');
+    await expect(view.getByText('No products', { exact: true })).toHaveCount(0);
+
+    state.categoryDetailFailure = false;
+    await retry.click();
+    await view.getByRole('button', { name: 'View products', exact: true }).click();
+    await expect(view.getByRole('listitem')).toHaveText([products[1].productName]);
+    await expect(alert).toHaveCount(0);
 });
 
 test('category and product forms refresh counts, retain inactive assignments, and protect domain classification', async ({ page }) => {

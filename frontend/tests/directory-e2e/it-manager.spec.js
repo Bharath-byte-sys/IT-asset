@@ -121,7 +121,10 @@ async function setup(page, firstUser = manager, { extraGrants = [], domainPurcha
         if (path === '/products' && method === 'GET') return json({ items: [product] });
         const category = { id: 1, categoryName: 'Software', status: 'active', productCount: 1, isProtected: false };
         if (method === 'GET' && path === '/product-categories') return json({ items: [category], actions: { view: true, edit: false } });
-        if (method === 'GET' && path === '/product-categories/1') return json({ item: category, actions: { view: true, edit: false } });
+        if (method === 'GET' && path === '/product-categories/1') return json({
+            item: { ...category, products: [{ id: product.id, productName: product.productName }] },
+            actions: { view: true, edit: false },
+        });
         if (path.startsWith('/vendors') && method !== 'GET') {
             return json({ error: { code: 'FORBIDDEN', message: 'This operation is not permitted.' } }, 403);
         }
@@ -374,8 +377,15 @@ test('Manager browses all 17 non-domain and 31 domain fixture records and saves 
     await expect(register.getByText(sourceEntry.identifier, { exact: true })).toBeVisible();
     await page.getByRole('button', { name: 'View Fixture Subscription 01' }).click();
     const detail = page.getByRole('dialog', { name: 'Fixture Subscription 01' });
+    const source = detail.locator('summary', { hasText: /^Source entries \(1\)$/u });
+    await expect(source.locator('..')).toHaveJSProperty('open', false);
+    await expect(detail.getByText(sourceEntry.identifier, { exact: true })).toBeHidden();
+    await source.click();
     await expect(detail.getByText(sourceEntry.identifier, { exact: true })).toBeVisible();
-    await detail.getByRole('button', { name: 'Close', exact: true }).click();
+    await detail.getByRole('button', { name: 'Edit Draft', exact: true }).click();
+    await expect(page.getByRole('dialog', { name: 'Edit Subscription' }).getByLabel('Subscription name'))
+        .toHaveValue('Fixture Subscription 01');
+    await page.keyboard.press('Escape');
     await page.getByRole('button', { name: 'Clear search and filters' }).click();
 
     await page.getByRole('button', { name: 'Add Subscription' }).click();

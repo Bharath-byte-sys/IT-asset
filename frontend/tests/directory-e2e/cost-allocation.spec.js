@@ -56,7 +56,8 @@ async function chooseRecordedSubscription(page, label) {
 }
 
 async function allocationFixture(page, { role = 'admin', deny = false,
-    seatSnapshot = recordedSeatSnapshot, includeSavedSeatRule = false } = {}) {
+    seatSnapshot = recordedSeatSnapshot, includeSavedSeatRule = false, includePlanningAndSample = false,
+    includeRuleVersions = false } = {}) {
     const slug = { admin: 'admin', it_manager: 'it-manager', business_user: 'business-user' }[role];
     const user = { id: 'fixture-user', email: 'fixture@example.test', displayName: 'Fixture Operator', role };
     const requests = { catalogReads: 0, writes: [], preview: [], ledger: [], overview: [] };
@@ -64,6 +65,26 @@ async function allocationFixture(page, { role = 'admin', deny = false,
         targets: [{ departmentId: 11, percentage: null, amount: null }] }] };
     if (includeSavedSeatRule) rules[42] = [{ id: 403, method: 'seat_based', effectiveFrom: '2026-11-01',
         effectiveTo: null, targets: [] }];
+    if (includeRuleVersions) {
+        rules[42] = [
+            { id: 403, method: 'seat_based', effectiveFrom: '2026-11-01', effectiveTo: '2026-11-19', targets: [] },
+            { id: 404, method: 'seat_based', effectiveFrom: '2026-11-20', effectiveTo: null, targets: [] },
+        ];
+        rules[43] = [{ id: 405, method: 'seat_based', effectiveFrom: '2026-11-01', effectiveTo: null, targets: [] }];
+        rules[45] = [{ id: 406, method: 'equal', effectiveFrom: '2026-12-05', effectiveTo: null,
+            targets: [{ departmentId: 11 }] }];
+    }
+    const planning = { currency: 'INR', amount: '879.50', basis: 'imported_workbook', verified: false };
+    const sample = {
+        dataClass: 'sample', lineCount: 3, status: 'posted', month: '2026-11',
+        amounts: [
+            { currency: 'INR', amount: '70.00', bucket: 'allocated' },
+            { currency: 'INR', amount: '30.00', bucket: 'unused' },
+            { currency: 'USD', amount: '5.00', bucket: 'allocated' },
+        ],
+        departments: [{ id: 11, name: 'Engineering', currency: 'INR', amount: '70.00' },
+            { id: 13, name: 'Operations', currency: 'USD', amount: '5.00' }],
+    };
     await page.route('**/api/v1/**', async route => {
         const request = route.request();
         const url = new URL(request.url());
@@ -96,7 +117,17 @@ async function allocationFixture(page, { role = 'admin', deny = false,
                     postedAt: role !== 'admin' && item.id === 42 ? '2026-12-02T12:00:00.000Z' : null,
                     closedAt: role !== 'admin' && item.id === 42 ? '2026-12-03T12:00:00.000Z' : null,
                     estimate: item.id === 41 ? { currency: 'INR', amount: '10000.00' } : null,
+                    ...(includePlanningAndSample && item.id === 44 && { unverifiedEstimate: planning,
+                        sampleMonths: ['2026-11'], sample: month === '2026-11' ? sample : null }),
                     posted: role !== 'admin' && item.id === 42 ? [{ currency: 'INR', amount: '3920.00' }] : [],
+                    ...(includeRuleVersions && item.id === 42 && { estimate: { currency: 'INR', amount: '4000.00' },
+                        sample: month === '2026-11' ? { ...sample, lineCount: 1,
+                            amounts: [{ currency: 'USD', bucket: 'allocated', amount: '14.00' }], departments: [] } : null }),
+                    ...(includeRuleVersions && item.id === 43 && { sampleEstimate: { currency: 'INR', amount: '2500.00' },
+                        monthStatus: 'posted', legacy: true, posted: [{ currency: 'INR', amount: '9999.00' }] }),
+                    ...(includeRuleVersions && item.id === 45 && month === '2026-12' && { sample: {
+                        ...sample, month, lineCount: 0, amounts: [], departments: [],
+                    } }),
                     unallocated: [] })),
                 totals: { estimatedMonthly: [{ currency: 'INR', amount: '10000.00' }], posted: [], unallocated: [] },
             } });
@@ -136,6 +167,13 @@ async function allocationFixture(page, { role = 'admin', deny = false,
                 source: 'imported_workbook', currency: 'INR', amount: '21107.92', billingCycle: 'two_year',
                 monthlyEquivalent: '879.50', alternateAmounts: [{ currency: 'USD', amount: '9.15', billingCycle: 'monthly' }],
                 sourceCount: 1,
+            } }),
+            ...(includePlanningAndSample && id === 44 && { unverifiedEstimate: {
+                ...planning, label: 'UNVERIFIED / NOT POSTED', monthlyAmount: planning.amount,
+                allocation: { basis: 'rule', method: 'percentage', unattributedAmount: '79.50', lines: [
+                    { departmentId: engineering.id, departmentName: engineering.departmentName, divisionName: engineering.divisionName,
+                        buhName: engineering.buhName, amount: '800.00', percentage: '90.9607' },
+                ] },
             } }),
         } });
         return route.fulfill({ json: {
@@ -715,9 +753,8 @@ test('shows rule overview, filters, department preview panel, rule versioning, a
         .locator('xpath=following-sibling::dd[1]');
     await expect(summary.getByText('Active Rules', { exact: true })).toHaveCount(0);
     await expect(card('Estimated Monthly Cost')).toHaveText('INR 10,000.00');
-    await expect(card('Official Posted Cost')).toHaveText('No approved postings');
+    await expect(card('Official Posted Cost')).toHaveText('Not posted');
     await expect(summary).toContainText('No months posted for 2026-11');
-    await expect(summary).toContainText('1 sample subscription excluded');
 
     const table = page.getByRole('table', { name: /^Allocation Rules$/i });
     const row = table.getByRole('row', { name: /Fixture Fixed Subscription/ });
@@ -731,7 +768,7 @@ test('shows rule overview, filters, department preview panel, rule versioning, a
         'Fixed shared license-based', 'Fixed shared percentage', 'Fixed shared manual',
     ]);
     await methodFilter.selectOption('manual');
-    await expect(card('Estimated Monthly Cost')).toHaveText('No recorded estimate');
+    await expect(card('Estimated Monthly Cost')).toHaveText('Not available');
     await expect(row).toHaveCount(0);
     await methodFilter.selectOption('equal');
     await expect(card('Estimated Monthly Cost')).toHaveText('INR 10,000.00');
@@ -741,7 +778,7 @@ test('shows rule overview, filters, department preview panel, rule versioning, a
     await expect(page.getByText('No allocation rules match the selected filters.')).toBeVisible();
     await page.getByRole('button', { name: 'Clear filters' }).click();
     await page.getByLabel('Rule status').selectOption('scheduled');
-    await expect(card('Estimated Monthly Cost')).toHaveText('No recorded estimate');
+    await expect(card('Estimated Monthly Cost')).toHaveText('Not available');
     await page.getByLabel('Rule status').selectOption('');
     await expect(page.getByLabel('Division').getByRole('option', { name: 'Technology' })).toHaveCount(1);
     await page.getByRole('combobox', { name: 'Department', exact: true }).selectOption({ label: 'IT' });
@@ -837,4 +874,81 @@ test('captures the desktop Cost Allocation workspace with isolated browser fixtu
     await poolBreakdown.screenshot({ path: testInfo.outputPath('license-pool-breakdown.png'), animations: 'disabled' });
     await charts.screenshot({ path: testInfo.outputPath('organizational-expenditure.png'), animations: 'disabled' });
     expect(fixture.requests.writes).toEqual([]);
+});
+
+test('shows saved illustrative amounts by currency and automatically loads Draft planning splits', async ({ page }) => {
+    const fixture = await allocationFixture(page, { includePlanningAndSample: true });
+    await page.goto(fixture.url + '?month=2026-12');
+    const panel = page.getByRole('complementary', { name: 'Department Cost Breakdown' });
+    const sample = panel.getByRole('region', { name: 'Illustrative allocation' });
+    const summary = page.locator('dl[aria-label="Cost allocation summary"]');
+    const official = summary.getByText('Official Posted Cost', { exact: true }).locator('xpath=following-sibling::dd[1]');
+    await expect(official).toHaveText('Not posted');
+    await expect(sample).toHaveCount(0);
+    await panel.getByRole('button', { name: 'View 2026-11 illustrative allocations' }).click();
+    await expect(page.getByLabel('Allocation month')).toHaveValue('2026-11');
+    await expect(sample.getByRole('note')).toHaveText('Illustrative \u2014 not officially posted');
+    const total = sample.getByText('Illustrative total', { exact: true }).locator('xpath=following-sibling::dd[1]');
+    await expect(total.locator('.allocation-money-line')).toHaveText(['INR 100.00', 'USD 5.00']);
+    const unallocated = sample.getByText('Unallocated', { exact: true }).locator('xpath=following-sibling::dd[1]');
+    await expect(unallocated.locator('.allocation-money-line')).toHaveText(['INR 30.00', 'USD 0.00']);
+    await expect(sample.getByRole('list', { name: 'Illustrative department split in INR' })).toContainText('INR 70.00');
+    await expect(sample.getByRole('list', { name: 'Illustrative department split in USD' })).toContainText('USD 5.00');
+    await expect(official).toHaveText('Not posted');
+
+    await chooseRecordedSubscription(page, 'Fixture Imported Domain (Draft)');
+    await expect(panel.getByText('UNVERIFIED / NOT POSTED', { exact: true })).toBeVisible();
+    await expect(summary.getByText('UNVERIFIED monthly estimate', { exact: true })).toBeVisible();
+    await expect(summary.getByText('INR 879.50', { exact: true })).toBeVisible();
+    const split = panel.getByRole('list', { name: 'Estimated department split in INR' });
+    await expect(split).toContainText('Engineering / Technology / Business Services');
+    await expect(split).toContainText('INR 800.00');
+    await expect(panel.getByText('INR 79.50', { exact: true })).toBeVisible();
+    await expect(official).toHaveText('Not posted');
+    await expect(page.getByRole('region', { name: 'Monthly allocation preview' })).toHaveCount(0);
+    expect(fixture.requests.preview).toEqual([{ id: 44, month: '2026-11' }]);
+    expect(fixture.requests.writes).toHaveLength(0);
+});
+
+test('rule amounts respect effective periods, approved status, and one total per subscription-month', async ({ page }) => {
+    const fixture = await allocationFixture(page, { role: 'it_manager', includePlanningAndSample: true, includeRuleVersions: true });
+    await page.goto(fixture.url + '?month=2026-11');
+    const table = page.getByRole('table', { name: 'Allocation Rules', exact: true });
+    const rows = name => table.getByRole('row').filter({ hasText: name });
+    const estimated = row => row.getByRole('cell').nth(7);
+    const posted = row => row.getByRole('cell').nth(8);
+    const seat = rows('Fixture Seat Subscription');
+    const latest = seat.filter({ hasText: '2026-11-20' });
+    const earlier = seat.filter({ hasText: '2026-11-01' });
+    await expect(estimated(latest)).toHaveText('INR 4,000.00');
+    await expect(posted(latest).getByRole('group', { name: 'Official posted', exact: true })).toContainText('INR 3,920.00');
+    await expect(posted(latest).getByRole('group', { name: 'Illustrative posted', exact: true })).toContainText('USD 14.00');
+    await expect(estimated(earlier)).toHaveText('See monthly total on rule #404');
+    await expect(posted(earlier)).toHaveText('See monthly total on rule #404');
+    await expect(seat.getByText('INR 3,920.00', { exact: true })).toHaveCount(1);
+    await expect(seat.getByText('USD 14.00', { exact: true })).toHaveCount(1);
+
+    const sample = rows('Fixture Imported Domain');
+    await expect(sample.getByText('No saved rule', { exact: true })).toBeVisible();
+    await expect(estimated(sample)).toContainText('INR 879.50');
+    await expect(estimated(sample)).toContainText('UNVERIFIED');
+    await expect(posted(sample)).not.toContainText('No posting');
+    await expect(posted(sample).getByRole('group', { name: 'Official posted', exact: true })).toHaveCount(0);
+    await expect(posted(sample).getByRole('group', { name: 'Illustrative posted', exact: true })
+        .locator('.allocation-money-line')).toHaveText(['INR 100.00', 'USD 5.00']);
+    const demo = rows('Fixture Demo Subscription');
+    await expect(estimated(demo)).toContainText('INR 2,500.00');
+    await expect(estimated(demo)).toContainText('Illustrative estimate');
+    await expect(posted(demo)).toHaveText('Posted amount unavailable');
+    await expect(posted(demo)).not.toContainText('9,999.00');
+
+    const scheduled = rows('Fixture Unconfirmed Contract');
+    await expect(estimated(scheduled)).toHaveText('Outside selected period');
+    await expect(posted(scheduled)).toHaveText('Outside selected period');
+    await page.getByLabel('Allocation month').fill('2026-12');
+    await expect(estimated(scheduled)).toHaveText('Missing price');
+    await expect(posted(scheduled).getByRole('group', { name: 'Illustrative posted', exact: true }))
+        .toContainText('Posted amount unavailable');
+    await expect(posted(sample)).toHaveText('No posting');
+    expect(fixture.requests.writes).toHaveLength(0);
 });

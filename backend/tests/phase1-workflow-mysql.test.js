@@ -159,7 +159,7 @@ async function verifyCategoryAudit(db, admin) {
   await assert.rejects(catalog.updateProductCategory(category.id, { description: 'Should roll back' }, invalidAudit), rollback);
   await assert.rejects(catalog.updateProductCategoryStatus(category.id, { status: 'inactive' }, invalidAudit), rollback);
   assert.equal(await db('product_categories').where('category_name', 'Fixture rolled-back category').first('id'), undefined);
-  assert.deepEqual(await catalog.getProductCategory(category.id), edited);
+  assert.deepEqual(await catalog.getProductCategory(category.id), { ...edited, products: [] });
 
   const module = 'product_categories';
   const log = await auditLog.list({ module, sort: 'id', direction: 'asc' });
@@ -878,6 +878,101 @@ async function verifyReportPaging(db, { admin, North }) {
   }
 }
 
+async function verifySampleCleanup(db, { admin, North }) {
+  const migration = require('../database/migrations/20261208000001_add_financial_sample_data_class.cjs');
+  const anchors = migration.SAMPLE_CLEANUP_ANCHORS;
+  const officialPosting = await db('subscription_cost_allocation_months').whereNotNull('closed_at')
+    .first('subscription_id', 'period_month', 'posted_at', 'closed_at', 'id');
+  const subscription = officialPosting.subscription_id;
+  const term = await db('subscription_terms').where('subscription_id', subscription).first('id');
+  const history = await db('subscription_financial_history').where('subscription_term_id', term.id).first('id');
+  const ledger = await db('subscription_cost_allocations').where('posting_id', officialPosting.id).first('id');
+  const invoiceValues = { subscription_id: subscription, currency: 'USD', invoice_amount: '10.00' };
+  const historyValues = { currency: 'USD', total_amount: '10.00', effective_from: officialPosting.period_month };
+  const documentValues = { subscription_id: subscription, document_type: 'financial_adjustment',
+    original_filename: 'fixture.pdf', mime_type: 'application/pdf', file_size_bytes: 1,
+    sha256: 'a'.repeat(64), uploaded_by: admin.id };
+  const adjustmentValues = { subscription_id: subscription, effective_date: officialPosting.period_month,
+    reason: 'Fixture adjustment', original_values: '{}', corrected_values: '{}', created_by: admin.id };
+
+  const [officialInvoice] = await db('subscription_invoices').insert(invoiceValues);
+  const [officialDocument] = await db('subscription_documents').insert({ ...documentValues,
+    subscription_term_id: term.id, financial_history_id: history.id, storage_key: '10000000-0000-0000-0000-000000000001' });
+  const [officialAdjustment] = await db('subscription_financial_adjustments').insert({ ...adjustmentValues,
+    original_period_id: history.id, document_id: officialDocument, request_fingerprint: 'b'.repeat(64) });
+  const official = () => Promise.all(anchors.map(([table]) => db(table).where('data_class', 'official').orderBy('id')));
+  const before = await official();
+  const immutable = { sqlState: '45000' };
+  const originalDelete = async () => {
+    await assert.rejects(db('subscription_financial_history').where('id', history.id).delete(), immutable);
+    await assert.rejects(db('subscription_documents').where('id', officialDocument).delete(), immutable);
+    await assert.rejects(db('subscription_financial_adjustments').where('id', officialAdjustment).delete(), immutable);
+    await assert.rejects(db('subscription_cost_allocations').where('id', ledger.id).delete(), immutable);
+    await assert.rejects(db('subscription_cost_allocation_months').where('id', officialPosting.id).delete(), immutable);
+  };
+  await originalDelete();
+
+  const sample = { data_class: 'sample' };
+  await assert.rejects(db('subscription_invoices').insert({ ...invoiceValues, ...sample }), { code: 'ER_NO_REFERENCED_ROW_2' });
+  await db('app_settings').insert(anchors.map(([table, key]) => ({ setting_key: key,
+    setting_value: JSON.stringify({ purpose: 'phase1_sample_financial_cleanup', table }), revision: 1,
+    updated_by: admin.id, updated_at: db.fn.now(3) })));
+  await assert.rejects(db('subscription_invoices').where('id', officialInvoice)
+    .update({ sample_cleanup_setting: new Map(anchors).get('subscription_invoices') }),
+  { code: 'ER_NON_DEFAULT_VALUE_FOR_GENERATED_COLUMN' });
+  await assert.rejects(db('subscription_financial_history').insert({ ...historyValues, ...sample,
+    subscription_term_id: term.id }), immutable);
+  const [sampleTerm] = await db('subscription_terms').insert({ subscription_id: subscription,
+    billing_cycle: 'monthly', status: 'sample', ...sample });
+  const [sampleHistory] = await db('subscription_financial_history').insert({ ...historyValues, ...sample, subscription_term_id: sampleTerm });
+  const [sampleInvoice] = await db('subscription_invoices').insert({ ...invoiceValues, ...sample });
+  const [sampleDocument] = await db('subscription_documents').insert({ ...documentValues, ...sample,
+    subscription_term_id: sampleTerm, financial_history_id: sampleHistory, storage_key: '20000000-0000-0000-0000-000000000002' });
+  await db('subscription_financial_adjustments').insert({ ...adjustmentValues, ...sample,
+    original_period_id: sampleHistory, document_id: sampleDocument, request_fingerprint: 'c'.repeat(64) });
+  const monthValues = { subscription_id: subscription, period_month: officialPosting.period_month,
+    posted_by: admin.id, approval_reference: 'SAMPLE fixture' };
+  const samplePosting = await db.transaction(async trx => {
+    try {
+      await setClock(trx, '2027-03-01');
+      const [id] = await trx('subscription_cost_allocation_months').insert({ ...monthValues, ...sample });
+      await assert.rejects(trx('subscription_cost_allocation_months').insert({ ...monthValues, ...sample }), { code: 'ER_DUP_ENTRY' });
+      await trx('subscription_cost_allocations').insert({ subscription_id: subscription, period_month: officialPosting.period_month,
+        posting_id: id, financial_period_id: sampleHistory, buh_id: North.buhId, division_id: North.divisionId,
+        department_id: North.departmentId, bucket: 'allocated', currency: 'USD', amount: '10.00',
+        allocation_basis: 'percentage', finance_classification: 'department', ...sample });
+      await trx('subscription_cost_allocation_months').where('id', id).update({ posted_at: officialPosting.posted_at });
+      await trx('subscription_cost_allocations').where('posting_id', id).update({ is_locked: true });
+      await trx('subscription_cost_allocation_months').where('id', id)
+        .update({ closed_at: officialPosting.closed_at, closed_by: admin.id });
+      return id;
+    } finally {
+      await trx.raw('SET timestamp = DEFAULT');
+    }
+  });
+  assert.ok(sampleInvoice && samplePosting);
+  await assert.rejects(migration.down(db), /Remove SAMPLE financial records/);
+  const keys = new Map(anchors);
+  await assert.rejects(db('app_settings').where('setting_key', keys.get('subscription_terms')).delete(),
+    { code: 'ER_ROW_IS_REFERENCED_2' });
+  await assert.rejects(db('subscription_financial_history').where('id', sampleHistory).delete(), immutable);
+  const cleanup = async trx => {
+    for (const [, key] of anchors) assert.equal(await trx('app_settings').where('setting_key', key).delete(), 1);
+  };
+  await assert.rejects(db.transaction(async trx => {
+    await cleanup(trx);
+    throw new Error('Fixture cleanup rollback');
+  }), /Fixture cleanup rollback/);
+  for (const [table] of anchors) assert.ok(await db(table).where(sample).first('id'), table);
+  await db.transaction(cleanup);
+  for (const [table] of anchors) assert.equal(await db(table).where(sample).first('id'), undefined, table);
+  assert.deepEqual(await official(), before);
+  await originalDelete();
+  await migration.down(db);
+  assert.equal(await db.schema.hasColumn('subscription_financial_history', 'data_class'), false);
+  await originalDelete();
+}
+
 test('Phase 1 integration uses a temporary schema for the full workflow and last-seat requests', {
   skip: process.env.PHASE1_WORKFLOW_MYSQL_TEST !== '1',
 }, async t => {
@@ -910,6 +1005,8 @@ test('Phase 1 integration uses a temporary schema for the full workflow and last
       () => verifyCategoryAudit(db, fixture.admin));
     await t.test('bulk workbook allocation verifies boundaries, matches people, posts history, and protects the last seat',
       () => verifyBulkAllocation(db, fixture));
+    await t.test('cleanup cascades only SAMPLE data and preserves OFFICIAL triggers on rollback',
+      () => verifySampleCleanup(db, fixture));
   } finally {
     if (db) await db.destroy();
     if (created) await owner.raw('DROP DATABASE ??', [schema]);

@@ -51,36 +51,70 @@ function CurrentPath() {
 
 const syntheticResetToken = 'A'.repeat(43);
 
-describe('API password recovery', () => {
-    it('validates the official email and requests recovery with CSRF', async () => {
+describe('changing a known password from login', () => {
+    it('validates the form, handles an incorrect old password, and returns to login after success', async () => {
         const browser = userEvent.setup();
-        vi.spyOn(apiClient, 'get').mockImplementation(async (path) => {
-            if (path === '/auth/me')
-                throw new ApiError('Sign in is required.', 401, 'UNAUTHENTICATED');
-            if (path === '/auth/csrf')
-                return { data: { csrfToken: 'forgot-csrf' } };
+        const email = 'staff@example.test';
+        const oldPassword = 'Synthetic previous password';
+        const newPassword = 'Synthetic replacement password';
+        const message = 'Password changed. Sign in with your new password.';
+        vi.spyOn(apiClient, 'get').mockImplementation(async path => {
+            if (path === '/auth/me') throw new ApiError('Sign in is required.', 401, 'UNAUTHENTICATED');
+            if (path === '/auth/csrf') return { data: { csrfToken: 'credential-change-csrf' } };
             throw new Error('Unexpected request');
         });
-        const message = 'If your account is eligible and email recovery is available, you will receive a reset link. Otherwise, contact your IT operator.';
-        const post = vi.spyOn(apiClient, 'post').mockResolvedValue({ data: { message } });
-        openApp('/login');
-        await browser.click(await screen.findByRole('button', { name: 'Forgot password?' }));
-        const dialog = within(screen.getByRole('dialog'));
-        const email = dialog.getByLabelText('Official Email');
-        const submit = dialog.getByRole('button', { name: 'Request password reset' });
-        await browser.click(submit);
-        expect(dialog.getByText('Enter your official email.')).toBeVisible();
-        await browser.type(email, 'invalid');
-        await browser.click(submit);
-        expect(dialog.getByText('Enter a valid email address.')).toBeVisible();
-        expect(post).not.toHaveBeenCalled();
-        await browser.clear(email);
-        await browser.type(email, 'employee@example.test');
-        await browser.click(submit);
-        expect(await dialog.findByText(message)).toBeVisible();
-        expect(post).toHaveBeenCalledWith('/auth/forgot-password', { email: 'employee@example.test' }, { headers: { 'X-CSRF-Token': 'forgot-csrf' } });
-    });
+        const post = vi.spyOn(apiClient, 'post')
+            .mockRejectedValueOnce(new ApiError('Invalid email or password.', 401, 'INVALID_CREDENTIALS'))
+            .mockResolvedValueOnce({ data: { message } });
 
+        openApp('/login');
+        const loginEmail = await screen.findByLabelText('Official Email');
+        expect(screen.queryByText('Forgot password?')).not.toBeInTheDocument();
+        await browser.type(loginEmail, email);
+        await browser.click(screen.getByRole('button', { name: 'Change password' }));
+        const dialog = within(screen.getByRole('dialog', { name: 'Change password' }));
+        expect(dialog.getByLabelText('Official Email')).toHaveValue(email);
+        const old = dialog.getByLabelText('Old Password', { exact: true });
+        const next = dialog.getByLabelText('New Password', { exact: true });
+        const confirm = dialog.getByLabelText('Confirm New Password', { exact: true });
+        expect(old).toHaveAttribute('type', 'password');
+        expect(next).toHaveAttribute('type', 'password');
+        expect(confirm).toHaveAttribute('type', 'password');
+
+        const save = dialog.getByRole('button', { name: 'Change password' });
+        await browser.click(save);
+        expect(dialog.getByText('Enter your old password.')).toBeVisible();
+        await browser.type(old, 'Synthetic incorrect password');
+        await browser.type(next, newPassword);
+        await browser.type(confirm, 'Different password');
+        await browser.click(save);
+        expect(dialog.getByText('Passwords do not match.')).toBeVisible();
+        expect(post).not.toHaveBeenCalled();
+
+        await browser.clear(confirm);
+        await browser.type(confirm, newPassword);
+        await browser.click(save);
+        expect(await dialog.findByRole('alert')).toHaveTextContent('Invalid email or password.');
+        expect(old).toHaveValue('');
+        expect(post).toHaveBeenNthCalledWith(1, '/auth/change-password-with-credentials', {
+            email, oldPassword: 'Synthetic incorrect password', newPassword, confirmPassword: newPassword,
+        }, { headers: { 'X-CSRF-Token': 'credential-change-csrf' } });
+
+        await browser.type(old, oldPassword);
+        await browser.type(next, newPassword);
+        await browser.type(confirm, newPassword);
+        await browser.click(save);
+        expect(await screen.findByText(message)).toBeVisible();
+        expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+        expect(loginEmail).toHaveValue(email);
+        expect(screen.getByLabelText('Password', { exact: true })).toHaveValue('');
+        expect(post).toHaveBeenNthCalledWith(2, '/auth/change-password-with-credentials', {
+            email, oldPassword, newPassword, confirmPassword: newPassword,
+        }, { headers: { 'X-CSRF-Token': 'credential-change-csrf' } });
+    });
+});
+
+describe('API password recovery', () => {
     it('scrubs the recovery fragment, validates both password fields, and signs in to the Admin Dashboard after reset', async () => {
         const browser = userEvent.setup();
         const admin = account('admin');

@@ -125,10 +125,26 @@ function sharedValues(item) {
 }
 
 export function subscriptionValues(item) {
-    return [String(item.id), item.subscriptionName, item.vendorName, item.productName, ...sharedValues(item),
-        item.planName, item.ownerName, item.purchasedSeats, item.allocatedSeats, item.availableSeats];
+    const saved = value => typeof value === 'string' ? value.trim() || 'Not set' : value ?? 'Not set';
+    return [saved(item.id), item.subscriptionName, item.vendorName, item.productName, ...sharedValues(item),
+        ...[item.planName, item.ownerName, item.purchasedSeats, item.allocatedSeats, item.availableSeats].map(saved)];
+}
+
+export function monthlyEquivalentCostText(item) {
+    const { verifiedMonthlyCost, sourceMonthlyEstimate } = item;
+    const monthly = verifiedMonthlyCost ?? sourceMonthlyEstimate;
+    const amount = formatSubscriptionMoney(monthly?.currency, monthly?.amount, 'monthly');
+    if (!amount || cycleKey(item.billingCycle) === 'one_time') return 'Not set';
+    if (item.costStatus === 'sample' || item.isDemoLicense || item.isDemo) return amount + ' \u00b7 Sample';
+    if (verifiedMonthlyCost) return amount;
+    return amount + (sourceMonthlyEstimate.verified ? ' \u00b7 Planning estimate' : ' \u00b7 Unverified estimate');
 }
 
 export function domainValues(item) {
-    return [String(item.domainId ?? item.id), item.domainName ?? item.subscriptionName, item.vendorName, ...sharedValues(item)];
+    const [, buh, division, , financeTerms] = sharedValues(item);
+    return [
+        String(item.domainId ?? item.id), item.domainName ?? item.subscriptionName, item.vendorName,
+        subscriptionBillingLabel(item.billingCycle) ?? 'Not set', buh, division, item.departmentName ?? 'Not set',
+        financeTerms, monthlyEquivalentCostText(item), item.renewalDate ?? 'Not set',
+    ];
 }

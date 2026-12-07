@@ -310,6 +310,51 @@ test('vendor writes validate metadata and preserve repository contact and duplic
   await expectError(await write('/vendors/17/status', 'PATCH', { status: 'active', reason: 'Review complete' }), 404, 'VENDOR_NOT_FOUND');
 });
 
+test('category detail returns every matching product name and derives the count', async t => {
+  const compiler = knex({ client: 'mysql2' });
+  t.after(() => compiler.destroy());
+  const db = table => compiler(table);
+  db.raw = compiler.raw.bind(compiler);
+  db.transaction = (work, options) => {
+    assert.equal(options.readOnly, true);
+    return work(db);
+  };
+  const records = [
+    { id: 9, categoryId: 4, productName: 'Fixture equipment', status: 'inactive' },
+    { id: 7, categoryId: 4, productName: 'Fixture service', status: 'active' },
+    { id: 8, categoryId: 3, productName: 'Fixture software', status: 'active' },
+  ];
+  compiler.client.runner = query => ({ async run() {
+    const { sql, bindings } = query.toSQL();
+    const categoryId = bindings.at(-1);
+    if (sql.includes('from `product_categories` as `c`')) {
+      assert.match(sql, /where `c`\.`id` = \?/);
+      if (![3, 4, 5].includes(categoryId)) return [];
+      return [{ id: categoryId, categoryName: 'Fixture category', status: 'inactive', productCount: '0', isProtected: 0 }];
+    }
+    assert.equal(sql, 'select `id`, `product_name` as `productName` from `products` where `category_id` = ? order by `product_name` asc, `id` asc');
+    return records.filter(row => row.categoryId === categoryId).map(({ id, productName }) => ({ id, productName }));
+  } });
+  const { request, grant } = await api(t, createCatalogService(createCatalogRepository(() => db)));
+  const token = grant('it_manager', ['subscriptions.view']);
+  const view = id => request('/product-categories/' + id, { token });
+  for (const [id, products] of [
+    [4, [{ id: 9, productName: 'Fixture equipment' }, { id: 7, productName: 'Fixture service' }]],
+    [3, [{ id: 8, productName: 'Fixture software' }]],
+    [5, []],
+  ]) {
+    const response = await view(id);
+    assert.equal(response.status, 200);
+    const result = await response.json();
+    assert.equal(result.item.id, id);
+    assert.equal(result.item.productCount, products.length);
+    assert.deepEqual(result.item.products, products);
+    assert.deepEqual(result.actions, { view: true, edit: false });
+  }
+  await expectError(await view(6), 404, 'PRODUCT_CATEGORY_NOT_FOUND');
+  await expectError(await request('/product-categories/4', { token: grant('business_user', ['subscriptions.view']) }), 403, 'FORBIDDEN');
+});
+
 test('category writes validate input, save updates to the same ID, and return product counts', async t => {
   const categories = new Map([[1, {
     id: 1, categoryName: 'Domain Registration', description: null, status: 'active', productCount: 2, isProtected: true,

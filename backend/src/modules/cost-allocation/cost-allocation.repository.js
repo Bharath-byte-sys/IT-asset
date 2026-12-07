@@ -119,6 +119,21 @@ async function readMonthSummaries(db, subscriptionIds, month) {
   });
 }
 
+// All posted sample months for the portfolio, with saved lines for the requested month only.
+async function readSampleOverview(db, subscriptionIds, month) {
+  if (!sampleDataEnabled() || !subscriptionIds.length) return [];
+  return db(monthsTable + ' as m')
+    .leftJoin(ledgerTable + ' as l', join => join.on('l.posting_id', 'm.id')
+      .andOn('l.subscription_id', 'm.subscription_id').andOn('l.period_month', 'm.period_month')
+      .andOnVal('l.data_class', SAMPLE).andOnVal('m.period_month', monthStart(month)))
+    .where('m.data_class', SAMPLE).whereIn('m.subscription_id', subscriptionIds).whereNotNull('m.posted_at')
+    .select('m.subscription_id as subscriptionId', 'm.id as postingId', 'm.approval_reference as approvalReference',
+      'm.posted_at as postedAt', 'm.closed_at as closedAt', db.raw("DATE_FORMAT(m.period_month, '%Y-%m') AS month"),
+      'l.id as lineId', 'l.currency', 'l.bucket', 'l.amount', 'l.department_id as departmentId',
+      'l.department_name as departmentName')
+    .orderBy('m.period_month').orderBy('m.subscription_id').orderBy('l.id');
+}
+
 async function prepareRule(db, subscriptionId, input) {
   const { effectiveFrom, effectiveTo, supersedeCurrent } = input;
   const overlaps = db(rulesTable).where('subscription_id', subscriptionId)
@@ -290,6 +305,7 @@ function createCostAllocationRepository(database = getDatabase) {
     listRules: (id, db = database()) => listRules(db, id),
     listRuleSets: (ids, db = database()) => listRuleSets(db, ids),
     readMonthSummaries: (ids, month, db = database()) => readMonthSummaries(db, ids, month),
+    readSampleOverview: (ids, month, db = database()) => readSampleOverview(db, ids, month),
     addRule: (id, input, actor, { validate, ipAddress } = {}) =>
       database().transaction(db => addRule(db, id, input, actor, validate, ipAddress)),
     readMonth: (id, month, db) => db ? readMonth(db, id, month)

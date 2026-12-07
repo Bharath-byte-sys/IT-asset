@@ -736,8 +736,13 @@ function createSubscriptionRepository(database = getDatabase) {
     lookups: (kind, filters, options) => readLookups(database(), kind, filters, options),
     async get(id, options) {
       const db = database();
-      const item = await readItem(db, id, { ...options, includeSourceIdentifier: true });
-      if (!item || !readinessStatuses.has(item.status)) return item;
+      let item = await readItem(db, id, { ...options, includeSourceIdentifier: true });
+      if (!item) return null;
+      if (options?.nonDomainOnly) {
+        const seats = await registerSeatCounts(db, [item.id]);
+        item = { ...item, ...seats.get(item.id) };
+      }
+      if (!readinessStatuses.has(item.status)) return item;
       // Evidence is read only; the checklist never changes the Draft. The proposed price itself stays private to editors.
       const [invoices, documents, approval, policy, notes] = await Promise.all([
         officialOnly(db('subscription_invoices'), 'subscription_invoices').where('subscription_id', item.id).count('* as n').first(),

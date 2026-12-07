@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const { PassThrough, Writable } = require('node:stream');
 const { setImmediate: nextTurn } = require('node:timers/promises');
 const { test } = require('node:test');
-const { createBuhRecoveryTerminal, BuhRecoveryInputError } = require('../src/scripts/buh-recovery-terminal.js');
+const { createBuhRecoveryTerminal } = require('../src/scripts/buh-recovery-terminal.js');
 
 function openFixture(t) {
     const input = new PassThrough();
@@ -24,22 +24,43 @@ function openFixture(t) {
     return { input, controller, terminal, output: () => written };
 }
 
-test('the recovery terminal rejects an entire multiline bracketed paste before Enter can submit it', async t => {
+test('the recovery terminal discards a multiline paste and retries the same masked prompt', async t => {
     const { input, terminal, output } = openFixture(t);
     const pending = terminal.ask('Hidden input: ');
     let finished = false;
-    const rejection = assert.rejects(pending, error =>
-        error instanceof BuhRecoveryInputError && /line break/u.test(error.message)).then(() => { finished = true; });
+    void pending.then(() => { finished = true; });
     input.write('\x1b[200~Synthetic-first\r\nSynthetic-second');
     await nextTurn();
     assert.equal(finished, false);
-    input.write('\x1b[201~');
-    await rejection;
+    input.write('\x1b[201~\r');
+    await nextTurn();
+    assert.equal(finished, false);
+    assert.match(output(), /Paste rejected/u);
     assert.equal(output().includes('Synthetic'), false);
-
-    const next = terminal.ask('Hidden retry: ');
     input.write('synthetic clean entry\r');
-    assert.equal(await next, 'synthetic clean entry');
+    assert.equal(await pending, 'synthetic clean entry');
+    assert.equal(output().includes('synthetic clean entry'), false);
+});
+
+test('trailing Windows clipboard blank lines keep the single-line value masked and wait for Enter', async t => {
+    const { input, terminal, output } = openFixture(t);
+    let submitted = false;
+    const pending = terminal.ask('Hidden clipboard: ');
+    void pending.then(() => { submitted = true; });
+    input.write('\x1b[200~  Synthetic single line  \r\n\r\r\x1b[201~');
+    await nextTurn();
+    assert.equal(submitted, false);
+    input.write('\r');
+    assert.equal(await pending, '  Synthetic single line  ');
+    assert.equal(output().includes('Synthetic'), false);
+});
+
+test('an empty bracketed paste leaves manually entered characters intact', async t => {
+    const { input, terminal, output } = openFixture(t);
+    const pending = terminal.ask('Hidden manual entry: ');
+    input.write('synthetic-\x1b[200~\x1b[201~\x1b[200~\r\r\x1b[201~value\r');
+    assert.equal(await pending, 'synthetic-value');
+    assert.doesNotMatch(output(), /Paste rejected|synthetic/u);
 });
 
 test('single-line paste keeps exact spaces, punctuation and Unicode, and Backspace deletes one code point', async t => {

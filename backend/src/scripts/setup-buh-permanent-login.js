@@ -3,20 +3,55 @@
 // Keep database debug channels off while handling credentials.
 if (require.main === module) delete process.env.DEBUG;
 
+const { appendFileSync } = require('node:fs');
+const path = require('node:path');
 const { closeDatabase, getDatabase } = require('../config/database.js');
 const { loadEnvironment, getServerConfig } = require('../config/env.js');
 const { createAuthRepository, listRolePermissions } = require('../modules/auth/auth.repository.js');
-const { hashPassword } = require('../modules/auth/auth.password.js');
+const { hashPassword, verifyPassword } = require('../modules/auth/auth.password.js');
 const { AuthError, validatePermanentPassword } = require('../modules/auth/auth.service.js');
 const { BuhRecoveryInputError, createBuhRecoveryTerminal } = require('./buh-recovery-terminal.js');
 
 const mainOrigin = 'http://localhost:5173';
 const targets = new Map([
+    [3, { employeeId: 3, email: 'nithish.s@illuminei.com', buhId: 2 }],
+    [4, { employeeId: 67, email: 'pratistha.s@illuminei.com', buhId: 6 }],
+    [7, { employeeId: 59, email: 'sam.z@illuminei.com', buhId: 4 }],
+    [8, { employeeId: 87, email: 'saran.kannan@illuminei.com', buhId: 7 }],
     [5, { employeeId: 9, email: 'rahultholath.m@illuminei.com', buhId: 3 }],
     [6, { employeeId: 64, email: 'rathinavel.rr@illuminei.com', buhId: 5 }],
+    [9, { employeeId: 2, email: 'techteam@illuminei.com', buhId: 1 }],
 ]);
+const localRecoveryIds = new Set([3, 4, 7, 8, 9]);
+const targetIds = [...targets.keys()].sort((a, b) => a - b).join(', ');
 
 class RecoverySetupError extends Error {}
+class RecoveryCredentialMismatch extends RecoverySetupError {}
+
+function recordRecoveryFailure(userId, error) {
+    const run = process.env.ASSETCENTRAL_BUH_RECOVERY_RUN;
+    if (!targets.has(userId) || !/^buh-recovery-[0-9]{13}$/u.test(run ?? '') || !process.env.LOCALAPPDATA) return;
+    const login = /^(IT Admin|BUH verification) sign-in failed with HTTP ([0-9]{3})\.$/u.exec(error.message);
+    const statuses = [
+        [/^Use a private interactive terminal/u, 'terminal_required'],
+        [/^The IT Admin does not have settings management/u, 'admin_permission_missing'],
+        [/^Recovery cancelled/u, 'cancelled'],
+        [/^The passwords differ/u, 'password_confirmation_mismatch'],
+        [/^The main application is not reachable/u, 'main_api_unavailable'],
+        [/^Could not start CSRF|^Missing main-app CSRF/u, 'csrf_unavailable'],
+        [/^The selected .*BUH/u, 'target_identity_or_scope_mismatch'],
+        [/^Password saved for BUH user/u, 'saved_verification_failed'],
+    ];
+    const stage = error instanceof RecoveryCredentialMismatch ? 'password_mismatch'
+        : login ? login[1] === 'IT Admin' ? 'admin_sign_in_failed' : 'buh_sign_in_failed'
+            : error instanceof BuhRecoveryInputError ? 'invalid_local_input'
+                : statuses.find(([pattern]) => pattern.test(error.message))?.[1] ?? 'recovery_failed';
+    const result = { userId, stage, ...(login && { status: Number(login[2]) }) };
+    try {
+        appendFileSync(path.join(process.env.LOCALAPPDATA, 'ITAssetManagement', 'AuthDiagnostics', run + '.events.jsonl'),
+            JSON.stringify(result) + '\n', { mode: 0o600 });
+    } catch { /* The private terminal still reports the result if the local diagnostics file is unavailable. */ }
+}
 
 function requireTarget(userId, account) {
     const target = targets.get(userId);
@@ -30,7 +65,7 @@ function requireTarget(userId, account) {
 }
 
 async function loadRecoveryTarget(database, repository, userId) {
-    if (!targets.has(userId)) throw new RecoverySetupError('Select BUH user ID 5 or 6.');
+    if (!targets.has(userId)) throw new RecoverySetupError('Select one of these BUH user IDs: ' + targetIds + '.');
     const [account] = await repository.readPermanentSetupAccounts([userId]);
     const target = requireTarget(userId, account);
     await database.transaction(async trx => {
@@ -127,8 +162,12 @@ async function verifyRecoveredLogin(fetchRequest, account, password) {
         await session.verify();
         const response = await session.read('/dashboards/business-user/scope');
         if (!response.ok) throw new RecoverySetupError('BUH scope verification failed with HTTP ' + response.status + '.');
-        const scope = await response.json();
-        if (scope?.buh?.id !== target.buhId) throw new RecoverySetupError('The verification session returned an unexpected BUH.');
+        const { grants } = await response.json();
+        if (!Array.isArray(grants) || grants.length !== 1 || grants[0]?.level !== 'buh' || grants[0].id !== target.buhId) {
+            throw new RecoverySetupError('The verification session returned an unexpected BUH.');
+        }
+        const report = await session.read('/dashboards/business-user/report');
+        if (!report.ok) throw new RecoverySetupError('BUH dashboard verification failed with HTTP ' + report.status + '.');
     } finally {
         await session.logout();
     }
@@ -148,13 +187,31 @@ async function saveRecoveryPassword(repository, account, password, preservedUser
     return repository.setPermanentPasswords([{ account, passwordHash }], preservedUserIds);
 }
 
+function recoveryArguments(args) {
+    const local = args[0] === '--local-recovery';
+    const [selected, mode, ...extra] = local ? args.slice(1) : args;
+    const userId = Number(selected);
+    const allowed = local ? localRecoveryIds : targets;
+    if (!allowed.has(userId) || String(userId) !== selected || extra.length || (mode !== undefined && mode !== '--verify')) {
+        const choices = local ? [...localRecoveryIds].join(', ') : targetIds;
+        throw new RecoverySetupError('Select one BUH user ID: ' + choices + '. Optional: --verify.');
+    }
+    return { userId, verifyOnly: mode === '--verify' };
+}
+
+async function readReplacementPassword(terminal) {
+    for (;;) {
+        const password = await terminal.ask('Account holder: new password (input hidden): ');
+        const confirmation = await terminal.ask('Account holder: confirm password (input hidden): ');
+        if (password === confirmation) return password;
+        process.stdout.write('Passwords differ. Try again, or press Ctrl+C to cancel.\n');
+    }
+}
+
 async function main() {
     const { stdin, stdout } = process;
-    const userId = Number(process.argv[2]);
-    const verifyOnly = process.argv.length === 4 && process.argv[3] === '--verify';
-    if ((!verifyOnly && process.argv.length !== 3) || !/^[56]$/u.test(process.argv[2]) || !stdin.isTTY || !stdout.isTTY) {
-        throw new RecoverySetupError('Use a private interactive terminal with BUH user ID 5 or 6 and optional --verify.');
-    }
+    if (!stdin.isTTY || !stdout.isTTY) throw new RecoverySetupError('Use a private interactive terminal.');
+    const { userId, verifyOnly } = recoveryArguments(process.argv.slice(2));
     const environment = loadEnvironment();
     if (environment.NODE_ENV !== 'development' || environment.DB_NAME !== 'it_asset_management'
         || !['localhost', '127.0.0.1', '::1'].includes(environment.DB_HOST)
@@ -173,8 +230,11 @@ async function main() {
     try {
         if (verifyOnly) {
             const password = await terminal.ask('Account holder: current password for BUH user ' + userId + ' (input hidden): ');
+            if (!await verifyPassword(account.password_hash, password)) {
+                throw new RecoveryCredentialMismatch('The entered password does not match the saved credential.');
+            }
             await verifyRecoveredLogin(fetch, account, password);
-            stdout.write('Current password, session, and existing BUH scope verified. No password was changed.\n');
+            stdout.write('Current password, session, BUH scope, and dashboard access verified. No password was changed.\n');
             return;
         }
         const preserved = (await database('users').whereNot('id', userId).select('id')).map(row => row.id);
@@ -189,9 +249,7 @@ async function main() {
         await authorize();
         const approval = await terminal.ask('IT Admin: type the verified target user ID to authorize replacing only that account’s password: ');
         if (approval.trim() !== String(userId)) throw new RecoverySetupError('Recovery cancelled before saving.');
-        const password = await terminal.ask('Account holder: choose a new permanent password (input hidden): ');
-        const confirmation = await terminal.ask('Account holder: confirm the new password (input hidden): ');
-        if (password !== confirmation) throw new RecoverySetupError('The passwords differ. No password was saved.');
+        const password = await readReplacementPassword(terminal);
         await loadRecoveryTarget(database, repository, userId);
         const result = await saveRecoveryPassword(repository, account, password, preserved, authorize, controller.signal);
         try {
@@ -213,7 +271,9 @@ async function main() {
 
 if (require.main === module) {
     main().finally(closeDatabase).catch(error => {
-        process.exitCode = 1;
+        process.exitCode = error instanceof RecoveryCredentialMismatch ? 2 : 1;
+        const idIndex = process.argv[2] === '--local-recovery' ? 3 : 2;
+        recordRecoveryFailure(Number(process.argv[idIndex]), error);
         const safe = error instanceof RecoverySetupError || error instanceof AuthError || error instanceof BuhRecoveryInputError;
         const message = safe ? error.message : error.name === 'AbortError'
             ? 'Recovery cancelled.'
@@ -222,4 +282,4 @@ if (require.main === module) {
     });
 }
 
-module.exports = { authorizeMainAdmin, loadRecoveryTarget, saveRecoveryPassword, verifyRecoveredLogin };
+module.exports = { authorizeMainAdmin, loadRecoveryTarget, recoveryArguments, saveRecoveryPassword, verifyRecoveredLogin };

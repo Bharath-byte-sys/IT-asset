@@ -22,7 +22,7 @@ const liveService = {
     async changePassword(request) {
         await authApi.changePassword(request);
     },
-    forgotPassword: authApi.forgotPassword,
+    changePasswordWithCredentials: authApi.changePasswordWithCredentials,
     resetPassword: authApi.resetPassword,
 };
 const previewUnavailable = async () => {
@@ -33,6 +33,7 @@ const previewService = {
     async me() { return null; },
     logout: previewUnavailable,
     changePassword: previewUnavailable,
+    changePasswordWithCredentials: previewUnavailable,
     resetPassword: previewUnavailable,
 };
 export function createAuthService(mode = configuredMode()) {
@@ -48,7 +49,7 @@ export function createAuthService(mode = configuredMode()) {
         me: unavailable,
         logout: unavailable,
         changePassword: unavailable,
-        forgotPassword: unavailable,
+        changePasswordWithCredentials: unavailable,
         resetPassword: unavailable,
     };
 }

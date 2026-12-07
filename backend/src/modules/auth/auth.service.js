@@ -56,6 +56,13 @@ function validatePermanentPassword(password, employeeCode) {
     validateNewPassword(password);
     rejectEmployeeCode(password, employeeCode);
 }
+async function hashReplacementPassword(newPassword, { employeeCode, passwordHash }) {
+    validatePermanentPassword(newPassword, employeeCode);
+    if (await verifyPassword(passwordHash, newPassword)) {
+        throw new AuthError(400, 'WEAK_PASSWORD', 'Choose a password different from your current password.');
+    }
+    return hashPassword(newPassword);
+}
 function createAuthService(repository, {
     allowLocalTemporaryCredentials, isApprovedLocalAccount, allowDevelopmentPreview = false,
     deliverPasswordReset, now = () => new Date(),
@@ -188,15 +195,23 @@ function createAuthService(repository, {
                 throw new AuthError(400, 'PASSWORD_CHANGE_NOT_REQUIRED', 'This session does not require a password change.');
             }
             const { user, employeeCode, passwordHash } = session.account;
-            validatePermanentPassword(newPassword, employeeCode);
-            if (await verifyPassword(passwordHash, newPassword)) {
-                throw new AuthError(400, 'WEAK_PASSWORD', 'Choose a password different from your current password.');
-            }
-            const newHash = await hashPassword(newPassword);
+            const newHash = await hashReplacementPassword(newPassword, session.account);
             const local = credential.mode === 'recovery' ? localIdentity(session.account) : undefined;
             const changed = await repository.completePasswordChange(user.id, credential.tokenHash, passwordHash, newHash, now(), employeeCode, local);
             if (!changed)
                 throw invalidSession();
+        },
+        async changePasswordWithCredentials(email, oldPassword, newPassword) {
+            if (!isPasswordInput(oldPassword)) throw invalidCredentials();
+            const account = await repository.findAccountByEmail(email.trim().toLowerCase());
+            const matches = await verifyPassword(account?.passwordHash ?? DUMMY_PASSWORD_HASH, oldPassword);
+            if (!account || !matches || account.mustChangePassword || !isUsableAccount(account, now())
+                || matchesEmployeeCode(oldPassword, account.employeeCode)) {
+                throw invalidCredentials();
+            }
+            const newHash = await hashReplacementPassword(newPassword, account);
+            const changed = await repository.replaceVerifiedPermanentPassword(account.user.id, account.passwordHash, newHash, localIdentity(account));
+            if (!changed) throw invalidCredentials();
         },
         requestPasswordReset: deliverPasswordReset && (async (email) => {
             const token = newAuthToken();

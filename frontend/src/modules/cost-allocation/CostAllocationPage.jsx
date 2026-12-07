@@ -5,7 +5,8 @@ import { costAllocationApi } from '../../api/cost-allocation.api.js';
 import { useRecordSessionError } from '../admin/records/AdminRecordsPage.jsx';
 import { AllocationFilters, emptyAllocationFilters, validAllocationMonth } from './AllocationFilters.jsx';
 import {
-    AllocationPreviewPanel, AllocationRulesTable, AllocationSummary, OfficialLedger, ruleDepartmentIds, ruleStatus,
+    AllocationPreviewPanel, AllocationRulesTable, AllocationSummary, OfficialLedger, ruleDepartmentIds, ruleStatus, savedMonthPostings,
+    summarizeSampleAllocations,
 } from './AllocationOverview.jsx';
 import { AllocationRuleDialog } from './AllocationRuleDialog.jsx';
 import {
@@ -68,9 +69,7 @@ export function CostAllocationPage() {
     const configurable = item => configureAllowed && Boolean(item) && !item.isDemo && item.status !== 'archived'
         && !item.historical && availableMethods(item).length > 0;
     const canConfigure = configurable(subscription);
-    const selectedQuery = query?.id === subscriptionId && query?.month === month ? query : null;
-    const preview = selectedQuery && previewResult?.query === selectedQuery ? previewResult : null;
-    const previewPending = Boolean(selectedQuery && !preview);
+    const manualQuery = query?.id === subscriptionId && query?.month === month ? query : null;
     const canPreview = Boolean(subscription && validMonth);
     const ledgerQuery = useMemo(() => subscriptionId != null && validAllocationMonth(month)
         ? { id: subscriptionId, month } : null, [subscriptionId, month]);
@@ -86,6 +85,16 @@ export function CostAllocationPage() {
     const itemsBySubscription = useMemo(() => new Map((overview?.data?.items ?? [])
         .map(item => [String(item.subscriptionId), item])), [overview]);
 
+    const selectedOverview = itemsBySubscription.get(String(subscriptionId));
+    const hasPlanningEstimate = Boolean(selectedOverview?.unverifiedEstimate);
+    const automaticQuery = useMemo(() => canPreview && hasPlanningEstimate ? { id: subscriptionId, month } : null,
+        [canPreview, hasPlanningEstimate, subscriptionId, month, overviewAttempt]);
+    const selectedQuery = manualQuery ?? automaticQuery;
+    const preview = selectedQuery && previewResult?.query === selectedQuery ? previewResult : null;
+    const previewPending = Boolean(manualQuery && !preview);
+    const missingEstimate = Boolean(selectedOverview && !hasPlanningEstimate &&
+        ['draft', 'pending_approval'].includes(subscription?.status));
+
     const departmentMatches = ids => {
         const { buhId, divisionId, departmentId } = filters;
         if (!buhId && !divisionId && !departmentId) return true;
@@ -99,18 +108,33 @@ export function CostAllocationPage() {
     const subscriptionMatches = item => (!subscription || item.id === subscription.id)
         && (!filters.vendorId || String(item.vendorId) === filters.vendorId)
         && departmentMatches([item.departmentId, ...(rulesBySubscription.get(String(item.id)) ?? [])
-            .flatMap(rule => ruleDepartmentIds(rule, item))].filter(id => id != null));
+            .flatMap(rule => ruleDepartmentIds(rule, item)), ...(itemsBySubscription.get(String(item.id))?.sample?.departments ?? [])
+            .map(department => department.id)].filter(id => id != null));
     const scopedSubscriptions = subscriptions.filter(subscriptionMatches);
-    const ruleRows = scopedSubscriptions.flatMap(item => (rulesBySubscription.get(String(item.id)) ?? [])
+    const savedRuleRows = scopedSubscriptions.flatMap(item => (rulesBySubscription.get(String(item.id)) ?? [])
         .map(rule => ({ rule, subscription: item, item: itemsBySubscription.get(String(item.id)) })))
         .filter(({ rule, subscription: item }) => (!filters.method || rule.method === filters.method)
             && (!filters.status || ruleStatus(rule, month) === filters.status)
             && departmentMatches(ruleDepartmentIds(rule, item)))
         .sort((x, y) => subscriptionLabel(x.subscription).localeCompare(subscriptionLabel(y.subscription))
             || y.rule.effectiveFrom.localeCompare(x.rule.effectiveFrom));
-    const filteredRuleSubscriptions = new Set(ruleRows.map(row => row.subscription.id));
+    const filteredRuleSubscriptions = new Set(savedRuleRows.map(row => row.subscription.id));
+    const inPeriodRuleSubscriptions = new Set(savedRuleRows.filter(row => ruleStatus(row.rule, month) === 'active')
+        .map(row => row.subscription.id));
     const monthRows = scopedSubscriptions.filter(item => (!filters.method && !filters.status) || filteredRuleSubscriptions.has(item.id))
         .map(item => ({ subscription: item, item: itemsBySubscription.get(String(item.id)) }));
+    // A saved subscription-month can have an estimate or posting even when no rule row represents it.
+    const subscriptionRows = filters.method || filters.status ? [] : monthRows.flatMap(row => {
+        const id = row.subscription.id;
+        const hasRule = rulesBySubscription.has(String(id));
+        const { illustrative, officialRecord } = savedMonthPostings(row.item, month);
+        if (hasRule && (inPeriodRuleSubscriptions.has(id) || (!illustrative && !officialRecord))) return [];
+        return [{ ...row, rule: null, ruleLabel: hasRule ? 'No matching rule in period' : 'No saved rule' }];
+    }).sort((x, y) => subscriptionLabel(x.subscription).localeCompare(subscriptionLabel(y.subscription)));
+    const ruleRows = [...savedRuleRows, ...subscriptionRows];
+    const overviewItems = monthRows.flatMap(({ item }) => item ? [item] : []);
+    const sample = summarizeSampleAllocations(overviewItems);
+    const sampleMonth = overviewItems.flatMap(item => item.sampleMonths ?? []).filter(value => value !== month).sort().at(-1);
     const estimateMissingCount = monthRows.filter(({ subscription, item }) =>
         subscription.status === 'active' && item && !item.isDemo && item.estimate == null).length;
     const hasOpenRule = item => (rulesBySubscription.get(String(item.id)) ?? []).some(rule => rule.effectiveTo == null);
@@ -231,6 +255,8 @@ export function CostAllocationPage() {
     const missingRuleAction = pricingGuidance ?? (canConfigure ? 'Choose Configure Allocation to save an effective-dated rule for this subscription.'
         : configureAllowed ? 'Complete the subscription setup before saving a rule.'
             : 'Ask an IT Admin with settings access to configure the allocation rule.');
+    const noRulesMessage = subscription && !selectedRules.length ? 'No saved allocation rules for this subscription.'
+        : 'No allocation rules match the selected filters.';
 
     return <div className="cost-allocation-page">
         {!catalog && <p className="allocation-status" role="status">Loading eligible subscriptions&hellip;</p>}
@@ -251,7 +277,7 @@ export function CostAllocationPage() {
             {overview?.error && <AllocationRequestError error={overview.error} subject="the cost allocation overview"
                 retry={() => setOverviewAttempt(value => value + 1)}/>}
             {overview?.data && <AllocationSummary month={month} asOf={overview.data.asOf}
-                items={monthRows.map(row => row.item).filter(Boolean)} estimateMissingCount={estimateMissingCount}/>}
+                items={overviewItems} estimateMissingCount={estimateMissingCount}/>}
             <div className="allocation-workspace">
                 <section className="admin-records-card allocation-panel allocation-rules-panel" aria-labelledby={rulesHeading}
                     aria-busy={overviewLoading || undefined}>
@@ -268,6 +294,9 @@ export function CostAllocationPage() {
                     {overviewLoading && <p className="allocation-status" role="status">Loading allocation rules&hellip;</p>}
                     {overview?.data && selectedRules.length > 0 && !hasActiveRule &&
                         <p className="allocation-card-body">No saved allocation rule is in effect for {month}. {missingRuleAction}</p>}
+                    {overview?.data && !savedRuleRows.length && ruleRows.length > 0 && <div className="allocation-card-body">
+                        <p>{noRulesMessage}</p>{subscription && !selectedRules.length && <p>{missingRuleAction}</p>}
+                    </div>}
                     {overview?.data && <AllocationRulesTable headingId={rulesHeading} rows={ruleRows} month={month}
                         departments={departments} onPreview={previewSubscription}
                         canEdit={(rule, item) => configurable(item) && rule.effectiveTo == null}
@@ -275,20 +304,22 @@ export function CostAllocationPage() {
                             editTrigger.current = button;
                             setEditor({ subscriptionId: item.id, rule });
                         }}
-                        emptyMessage={subscription && !selectedRules.length ? 'No saved allocation rules for this subscription.'
-                            : 'No allocation rules match the selected filters.'}
+                        emptyMessage={noRulesMessage}
                         emptyAction={subscription && !selectedRules.length ? missingRuleAction
                             : 'Review the filters or selected subscription.'}/>}
                 </section>
-                <AllocationPreviewPanel preview={selectedQuery ? preview ?? {} : null} subscription={subscription} month={month}/>
+                <AllocationPreviewPanel preview={selectedQuery ? preview ?? {} : null} subscription={subscription} month={month}
+                    sample={sample} sampleMonth={sampleMonth} onMonthChange={changeMonth} missingEstimate={missingEstimate}
+                    onRetry={manualQuery ? undefined : () => previewSubscription(subscription)}/>
             </div>
-            {preview?.data?.importedEstimate && <ImportedCostEstimate estimate={preview.data.importedEstimate}/>}
-            {preview?.data?.unverifiedEstimate && !preview.data.isDemo &&
-                <UnverifiedAllocationPreview estimate={preview.data.unverifiedEstimate}/>}
-            {preview?.data && subscription.status === 'draft' && subscription.importedPurchase && !preview.data.importedEstimate &&
-                <p className="allocation-status">No imported cost estimate is available. Confirm the billing cycle and matching contract amount.</p>}
-            {selectedQuery && <CostAllocationResults preview={preview} subscription={subscription}
-                retry={() => setQuery({ ...selectedQuery })}/>}
+            {manualQuery && <>
+                {preview?.data?.importedEstimate && <ImportedCostEstimate estimate={preview.data.importedEstimate}/>}
+                {preview?.data?.unverifiedEstimate && !preview.data.isDemo &&
+                    <UnverifiedAllocationPreview estimate={preview.data.unverifiedEstimate}/>}
+                {preview?.data && subscription.status === 'draft' && subscription.importedPurchase && !preview.data.importedEstimate &&
+                    <p className="allocation-status">No imported cost estimate is available. Confirm the billing cycle and matching contract amount.</p>}
+                <CostAllocationResults preview={preview} subscription={subscription} retry={() => setQuery({ ...manualQuery })}/>
+            </>}
             <OfficialLedger headingId={monthHeading} month={validMonth ? month : null}
                 rows={overview?.data ? monthRows : null} selected={Boolean(subscription)}>
                 <LedgerDetails query={ledgerQuery} revision={overviewAttempt} canManage={configureAllowed}

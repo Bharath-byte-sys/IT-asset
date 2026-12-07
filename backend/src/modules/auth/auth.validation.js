@@ -32,6 +32,16 @@ function validateForgotPassword(input) {
 function validateChangePassword(input) {
     return stringValue(fields(input).newPassword, 512);
 }
+function validateCredentialPasswordChange(input) {
+    const body = fields(input);
+    const email = validateEmail(body.email);
+    const oldPassword = stringValue(body.oldPassword, 512);
+    const newPassword = stringValue(body.newPassword, 512);
+    const confirmPassword = stringValue(body.confirmPassword, 512);
+    if (newPassword !== confirmPassword)
+        throw new AuthError(400, 'PASSWORD_CONFIRMATION_MISMATCH', 'The new passwords do not match.');
+    return { email, oldPassword, newPassword };
+}
 function validateResetPassword(input) {
     const body = fields(input);
     const token = stringValue(body.token, 43);
@@ -43,6 +53,7 @@ function validateResetPassword(input) {
 module.exports = {
   validateLoginInput,
   validateChangePassword,
+  validateCredentialPasswordChange,
   validateForgotPassword,
   validateResetPassword,
 };

@@ -312,12 +312,13 @@ test('system and saved themes apply from first paint and across authentication s
     await checkPublic(page, 'Welcome back', '.login-card', 'light');
     await themeToggle(page).click();
     await checkPublic(page, 'Welcome back', '.login-card');
-    const forgot = page.getByRole('button', { name: 'Forgot password?' });
-    await forgot.click();
-    await checkSurface(page.getByRole('dialog', { name: 'Forgot password?' }), 'dark');
-    await checkSurface(page.getByRole('dialog', { name: 'Forgot password?' }).getByLabel('Official Email', { exact: true }), 'dark');
+    const changePassword = page.getByRole('button', { name: 'Change password', exact: true });
+    await changePassword.click();
+    const passwordDialog = page.getByRole('dialog', { name: 'Change password' });
+    await checkSurface(passwordDialog, 'dark');
+    await checkSurface(passwordDialog.getByLabel('Official Email', { exact: true }), 'dark');
     await page.keyboard.press('Escape');
-    await expect(forgot).toBeFocused();
+    await expect(changePassword).toBeFocused();
     fixture.state.changeRequired = true;
     await signIn(page);
     await expect(page).toHaveURL(/\/change-password$/);

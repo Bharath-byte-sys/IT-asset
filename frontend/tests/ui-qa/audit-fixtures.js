@@ -97,10 +97,6 @@ export async function useSyntheticApi(page, baseURL = 'http://127.0.0.1:5176') {
             state.changeRequired = false;
             return respond(200, { message: 'Password changed.' });
         }
-        if (path === '/auth/forgot-password' && method === 'POST') {
-            expect(request.postDataJSON()).toMatchObject({ email: sampleEmail });
-            return respond(202, { message: 'Contact the local operator for password recovery.' });
-        }
         if (method === 'GET' && ['/subscriptions/catalog', '/subscriptions/domains', '/subscriptions/domains/catalog'].includes(path)) {
             if (state.role !== 'admin' || state.changeRequired) return failure(403, 'FORBIDDEN', 'This operation is not permitted.');
             if (path.endsWith('/catalog') && url.searchParams.has('kind')) {

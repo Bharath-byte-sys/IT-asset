@@ -24,7 +24,13 @@ export const productCategoryApi = {
     },
     async get(id, signal) {
         const { data } = await apiClient.get(categoryPath(id), { signal });
-        return categoryResponse(data, id);
+        const detail = categoryResponse(data, id);
+        const { products, productCount } = detail.item;
+        if (!Array.isArray(products) || productCount !== products.length
+            || products.some(product => product?.id == null || typeof product.productName !== 'string')) {
+            throw new Error('The API did not return a complete product list. Try again.');
+        }
+        return detail;
     },
     create: fields => save('post', collection, fields),
     update: (id, fields) => save('put', categoryPath(id), fields, id),

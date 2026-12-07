@@ -4,11 +4,14 @@ const assert = require('node:assert/strict');
 const { once } = require('node:events');
 const test = require('node:test');
 const express = require('express');
+const knex = require('knex');
 const { errorHandler } = require('../src/middleware/errorHandler.js');
 const { newAuthToken } = require('../src/modules/auth/auth.service.js');
 const { createCostAllocationRoutes } = require('../src/modules/cost-allocation/cost-allocation.routes.js');
 const { createCostAllocationService } = require('../src/modules/cost-allocation/cost-allocation.service.js');
 const { readRule } = require('../src/modules/cost-allocation/cost-allocation.validation.js');
+const { sampleDataEnabled, setFinancialDataClass } = require('../src/modules/finance/financial-data-class.js');
+const { packDraftNotes } = require('../src/modules/subscriptions/subscription-draft.validation.js');
 
 const origin = 'http://127.0.0.1:5173';
 const base = '/api/v1/cost-allocation';
@@ -108,6 +111,96 @@ test('cost allocation permissions and CSRF separate reading, configuration, and 
 
   assert.equal((await request('/demo/catalog', 0)).status, 404);
   assert.equal((await request('/subscriptions/48/demo-preview', 0, { body: {} })).status, 404);
+});
+
+test('cost allocation overview keeps sample postings and draft estimates outside official totals', async t => {
+  const compiler = knex({ client: 'mysql2' });
+  const database = table => compiler(table);
+  database.raw = (...args) => compiler.raw(...args);
+  database.transaction = async (work, options) => {
+    assert.deepEqual(options, { readOnly: true });
+    return work(database);
+  };
+  const previouslyEnabled = sampleDataEnabled();
+  setFinancialDataClass(true);
+  t.after(() => { setFinancialDataClass(previouslyEnabled); return compiler.destroy(); });
+  const proposed = { pricingModel: 'fixed', fixedPrice: '4.20', currency: 'USD', verified: true };
+  const subscriptions = [
+    { id: 11, status: 'draft', billingCycle: 'monthly', internalNotes: packDraftNotes({ purchaseDraft: proposed }, null, {
+      workbookSources: [{ sourceKey: 'fixture-source', values: { Renewal: 'Monthly', 'Monthly INR Amount': 48.72 } }],
+    }) },
+    { id: 12, status: 'draft', billingCycle: 'monthly', internalNotes: packDraftNotes({ purchaseDraft: proposed }, null) },
+    { id: 13, status: 'active', billingCycle: 'yearly', isDemo: 1 },
+    { id: 14, status: 'draft', billingCycle: 'one_time' },
+  ];
+  const samplePeriod = (subscriptionId, fields = {}) => ({
+    subscriptionId, isCurrentTerm: 0, billingCycle: 'monthly', currency: 'INR', monthlyEquivalent: '2.50',
+    effectiveFrom: '2026-10-01', serviceStart: '2026-10-01', ...fields,
+  });
+  const controls = [
+    { subscriptionId: 12, month: '2026-10', postingId: 2, postedAt: '2026-11-01' },
+    { subscriptionId: 11, month: '2026-11', postingId: 3, postedAt: '2026-12-01', closedAt: '2026-12-02' },
+  ];
+  let sampleReads = 0;
+  compiler.client.runner = query => ({ async run() {
+    const { sql, bindings } = query.toSQL();
+    if (sql.startsWith('SELECT DATE_FORMAT(UTC_DATE()')) return [[{ today: '2026-12-07' }]];
+    if (sql.includes('from `subscriptions` as `s`')) return subscriptions;
+    if (sql.includes('from `subscription_financial_history` as `f`')) {
+      if (bindings[0] === 'official') {
+        assert.equal(bindings[1], 13);
+        return [{ ...samplePeriod(13), isCurrentTerm: 1, billingCycle: 'yearly',
+          monthlyEquivalent: null, totalAmount: '226560.00', taxAmount: '34560.00' }];
+      }
+      assert.deepEqual(bindings, ['sample', 11, 12, 13, 14, 'sample']);
+      return [samplePeriod(11), samplePeriod(12), samplePeriod(12, { effectiveFrom: '2026-10-15' }),
+        samplePeriod(14, { billingCycle: 'one_time' })];
+    }
+    if (sql.includes('from `subscription_cost_allocation_months` as `m`')) {
+      sampleReads++;
+      assert.match(sql, /`l`\.`posting_id` = `m`\.`id` and `l`\.`subscription_id` = `m`\.`subscription_id` and `l`\.`period_month` = `m`\.`period_month`/u);
+      assert.match(sql, /`l`\.`data_class` = \? and `m`\.`period_month` = \? where `m`\.`data_class` = \?/u);
+      assert.ok(sql.includes('`m`.`posted_at` is not null'));
+      assert.deepEqual(bindings, ['sample', sampleReads === 1 ? '2026-11-01' : '2026-12-01', 'sample', 11, 12, 13, 14]);
+      if (sampleReads !== 1) return controls;
+      return [controls[0], ...['0.01', '1.99'].map((amount, index) => ({
+        ...controls[1], lineId: index + 1, amount, currency: 'INR', bucket: 'allocated', departmentId: 4, departmentName: 'Engineering',
+      }))];
+    }
+    assert.match(sql, /^select /u);
+    if (sql.includes('subscription_cost_allocations') || sql.includes('subscription_cost_allocation_months')) {
+      assert.equal(bindings[0], 'official');
+    }
+    return [];
+  } });
+  const service = createCostAllocationService({ database: () => database });
+  const november = await service.overview({ month: '2026-11' });
+  const december = await service.overview({ month: '2026-12' });
+  const item = (overview, id) => overview.items.find(row => row.subscriptionId === id);
+  assert.equal(sampleReads, 2);
+  for (const overview of [november, december]) {
+    assert.deepEqual(overview.sampleMonths, ['2026-10', '2026-11']);
+    assert.deepEqual(overview.totals, { estimatedMonthly: [], posted: [], unallocated: [] });
+    assert.ok(overview.items.every(row => row.isOfficial === false && row.estimate === null));
+    assert.deepEqual(item(overview, 11).sampleMonths, ['2026-11']);
+    assert.deepEqual(item(overview, 12).sampleMonths, ['2026-10']);
+    assert.deepEqual(item(overview, 11).unverifiedEstimate, { currency: 'INR', amount: '48.72', basis: 'imported_workbook', verified: false });
+    assert.deepEqual(item(overview, 12).unverifiedEstimate, { currency: 'USD', amount: '4.20', basis: 'draft_price', verified: true });
+    assert.deepEqual(item(overview, 11).sampleEstimate, { currency: 'INR', amount: '2.50' });
+    assert.equal(item(overview, 12).sampleEstimate, null);
+    assert.deepEqual(item(overview, 13).sampleEstimate, { currency: 'INR', amount: '16000.00' });
+    assert.equal(item(overview, 13).sampleEstimateIssue, null);
+    assert.equal(item(overview, 14).sampleEstimate, null);
+    assert.equal(item(overview, 14).sampleEstimateIssue, 'ONE_TIME_PURCHASE');
+  }
+  const totals = [{ currency: 'INR', amount: '2.00' }];
+  assert.deepEqual(november.sample, { dataClass: 'sample', month: '2026-11', subscriptionMonthCount: 1, lineCount: 2, totals });
+  assert.equal(item(november, 11).sample.status, 'closed');
+  assert.deepEqual(item(november, 11).sample.amounts, [{ ...totals[0], bucket: 'allocated' }]);
+  assert.deepEqual(item(november, 11).sample.departments, [{ ...totals[0], id: 4, name: 'Engineering' }]);
+  assert.equal(item(november, 12).sample, null);
+  assert.deepEqual(december.sample, { dataClass: 'sample', month: '2026-12', subscriptionMonthCount: 0, lineCount: 0, totals: [] });
+  assert.ok(december.items.every(row => row.sample === null));
 });
 
 test('rule validation rejects duplicate departments, inexact percentage shares, and invalid manual periods', () => {

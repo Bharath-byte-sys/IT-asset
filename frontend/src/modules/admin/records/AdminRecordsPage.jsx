@@ -218,7 +218,7 @@ export function RecordActions({ name, canEdit, onView, onEdit, showEdit = true, 
     </div>;
 }
 
-function RecordRow({ columns, visibleIndexes, record, searchTerm, nameIndex, canEdit, onView, onEdit, showEdit }) {
+function RecordRow({ columns, visibleIndexes, sourceColumnIndexes, record, searchTerm, nameIndex, canEdit, onView, onEdit, showEdit }) {
     const { values, entries, autoExpand } = record;
     const name = values[nameIndex];
     const accountListId = useId();
@@ -242,7 +242,10 @@ function RecordRow({ columns, visibleIndexes, record, searchTerm, nameIndex, can
                 onEdit={event => onEdit(event.currentTarget, record.item)}/></td>
         </tr>
         {expanded && <tr className="subscription-source-row">
-            <td colSpan={visibleIndexes.length + 1}><SubscriptionSourceEntries id={accountListId} entries={entries}/></td>
+            <td colSpan={visibleIndexes.length + 1}>
+                <SubscriptionSourceEntries id={accountListId} entries={entries}
+                    subscriptionFields={sourceColumnIndexes.map(index => [columns[index], values[index]])}/>
+            </td>
         </tr>}
     </>;
 }
@@ -274,6 +277,7 @@ function RecordsPanel({ definition, loading, records, actions, error, retry, han
     const visibleIndexes = columns.flatMap((column, index) =>
         column !== 'Actions' && (!optionalColumns.includes(column) || shownOptional.includes(column)) ? [index] : []);
     const tableColumns = [...visibleIndexes.map(index => columns[index]), ...columns.filter(column => column === 'Actions')];
+    const sourceColumnIndexes = visibleIndexes.filter(index => optionalColumns.includes(columns[index]));
     const connected = records !== undefined;
     const managerCatalog = workspace === 'manager' && !draftEditor;
     const canEditProducts = productEditor && !managerCatalog && actions?.edit === true;
@@ -403,7 +407,7 @@ function RecordsPanel({ definition, loading, records, actions, error, retry, han
                 && (isDraft ? actions?.edit === true : status === 'active' && !isDemo && actions?.editActive === true)));
             // Opening purchase, submission and activation are actions inside Add/Edit Subscription (Design §7.4).
             return <RecordRow key={record.id} columns={columns} visibleIndexes={visibleIndexes} record={record}
-                nameIndex={nameIndex} searchTerm={searchTerm} onView={showAction} onEdit={showEditor}
+                sourceColumnIndexes={sourceColumnIndexes} nameIndex={nameIndex} searchTerm={searchTerm} onView={showAction} onEdit={showEditor}
                 showEdit={productEditor || draftEditor ? canEdit : !managerCatalog} canEdit={canEdit}/>;
         })}
       </AdminDataTable>

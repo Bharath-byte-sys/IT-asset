@@ -79,10 +79,6 @@
   font-weight: 400;
 }
 
-.admin-data-table.domains-table {
-  min-inline-size: 86rem;
-}
-
 .domains-table :is(th, td) {
   vertical-align: middle;
   white-space: nowrap;

@@ -6,6 +6,7 @@ const { AuthError } = require('../auth/auth.service.js');
 const { calculateRecordedRecurringCosts, sumMoney } = require('../finance/cost-calculation.service.js');
 const { loadCostAllocationPreview, readDepartments } = require('../finance/cost-allocation-preview.repository.js');
 const { sourceMonthlyEstimate } = require('../finance/source-monthly-estimate.js');
+const { SAMPLE, sampleDataEnabled } = require('../finance/financial-data-class.js');
 const { splitUnverifiedEstimate } = require('../finance/unverified-estimate-allocation.js');
 const { currentPeriod, demoCondition, periodRows, subscriptionScope } = require('../finance/financial-read.service.js');
 const { hasDashboardFixturePrice } = require('../finance/dashboard-fixture-finance.js');
@@ -60,6 +61,15 @@ function purchaseEvidence({ internalNotes, category, billingCycle, ...row }, { i
   return { ...result, importedEstimate: {
     source: 'imported_workbook', billingCycle, currency, amount, monthlyEquivalent, alternateAmounts, sourceCount,
   } };
+}
+
+// The displayed workbook amount takes priority over a saved draft or source price.
+function displayedPlanningEstimate({ importedEstimate, unverifiedEstimate }) {
+  const shown = importedEstimate
+    ? { currency: importedEstimate.currency, amount: importedEstimate.monthlyEquivalent, basis: 'imported_workbook',
+      verified: false, billingCycle: importedEstimate.billingCycle ?? null }
+    : unverifiedEstimate;
+  return /^\d+(?:\.\d{1,2})?$/u.test(shown?.amount ?? '') ? shown : null;
 }
 
 // Labelled planning preview: the unverified monthly estimate split by the saved rule or the owning department.
@@ -195,15 +205,64 @@ function moneyTotals(entries) {
   return [...byCurrency.keys()].sort().map(currency => ({ currency, amount: sumMoney(byCurrency.get(currency)) }));
 }
 
+function sampleOverview(rows, month) {
+  const available = new Set();
+  const bySubscription = new Map();
+  for (const { subscriptionId, month: recordedMonth, postingId, approvalReference, postedAt, closedAt, lineId, ...line } of rows) {
+    available.add(recordedMonth);
+    const id = Number(subscriptionId);
+    if (!bySubscription.has(id)) bySubscription.set(id, { months: new Set(), posting: null, lines: [] });
+    const item = bySubscription.get(id);
+    item.months.add(recordedMonth);
+    if (recordedMonth !== month) continue;
+    item.posting ??= { dataClass: SAMPLE, month, status: closedAt ? 'closed' : 'posted',
+      postingId, approvalReference, postedAt, closedAt };
+    if (lineId != null) item.lines.push(line);
+  }
+  const selected = [...bySubscription.values()].filter(item => item.posting);
+  const allLines = selected.flatMap(item => item.lines);
+  const byId = new Map();
+  for (const [id, { months, posting, lines }] of bySubscription) {
+    const amounts = [...new Set(lines.map(line => line.bucket))].sort().flatMap(bucket =>
+      moneyTotals(lines.filter(line => line.bucket === bucket)).map(amount => ({ ...amount, bucket })));
+    byId.set(id, {
+      sampleMonths: [...months].sort(),
+      sample: posting && { ...posting, lineCount: lines.length, amounts, departments: attributionRollups(lines).departments },
+    });
+  }
+  return {
+    byId, sampleMonths: [...available].sort(),
+    sample: { dataClass: SAMPLE, month, subscriptionMonthCount: selected.length,
+      lineCount: allLines.length, totals: moneyTotals(allLines) },
+  };
+}
+
 function hasOfficialPosting(posting, isDemo, lines) {
   const reference = posting?.approvalReference?.trim();
   return Boolean(!isDemo && posting?.postedAt && reference && !reference.startsWith(fixtureApprovalPrefix)
     && lines.some(line => line.currency != null));
 }
 
+function groupFinancialPeriods(periods) {
+  const bySubscription = new Map();
+  for (const period of periods) {
+    const id = Number(period.subscriptionId);
+    if (!bySubscription.has(id)) bySubscription.set(id, []);
+    bySubscription.get(id).push(period);
+  }
+  return bySubscription;
+}
+
+function recordedMonthlyEstimate(period) {
+  const recurring = period && calculateRecordedRecurringCosts(period);
+  const currency = period?.currency?.trim().toUpperCase();
+  return recurring && /^[A-Z]{3}$/u.test(currency ?? '')
+    ? { currency, amount: recurring.monthlyEquivalentCost } : null;
+}
+
 // Keep recorded monthly equivalents separate from amounts recognized in an approved posting.
 async function readOverview(db, repository, month) {
-  const subscriptions = await subscriptionRows(db)
+  const subscriptions = await planningRows(db)
     .select('s.id', 's.status', db.raw('?? AS isDemo', [demoCondition(db)]));
   const ids = subscriptions.map(row => Number(row.id));
   const isDemo = new Map(subscriptions.map(row => [Number(row.id), Boolean(Number(row.isDemo))]));
@@ -212,24 +271,29 @@ async function readOverview(db, repository, month) {
   const asOf = month < currentMonth ? lastDay(month) : month === currentMonth ? today : month + '-01';
   const currentTermOnly = month >= currentMonth;
   const termStatuses = currentTermOnly ? ['current'] : ['current', 'superseded'];
-  const estimatedIds = subscriptions.filter(row => !isDemo.get(Number(row.id)) && (row.status === 'active'
-    || (month < currentMonth && ['suspended', 'expired', 'cancelled', 'archived'].includes(row.status))))
+  const pricedIds = subscriptions.filter(row => row.status === 'active'
+    || (month < currentMonth && ['suspended', 'expired', 'cancelled', 'archived'].includes(row.status)))
     .map(row => Number(row.id));
-  const estimatedIdSet = new Set(estimatedIds);
-  const [rules, months, periods] = await Promise.all([
+  const estimatedIdSet = new Set(pricedIds.filter(id => !isDemo.get(id)));
+  const [rules, months, periods, sampleRows, samplePeriods] = await Promise.all([
     repository.listRuleSets(ids, db), repository.readMonthSummaries(ids, month, db),
-    estimatedIds.length ? periodRows(db, estimatedIds).whereIn(db.raw('TRIM(t.status)'), termStatuses) : [],
+    pricedIds.length ? periodRows(db, pricedIds).whereIn(db.raw('TRIM(t.status)'), termStatuses) : [],
+    repository.readSampleOverview?.(ids, month, db) ?? [],
+    sampleDataEnabled() && ids.length
+      ? periodRows(db, ids, SAMPLE).where('t.data_class', SAMPLE).whereRaw("TRIM(t.status) = 'sample'") : [],
   ]);
-  const periodsBySubscription = new Map();
-  for (const period of periods) {
-    const id = Number(period.subscriptionId);
-    if (!periodsBySubscription.has(id)) periodsBySubscription.set(id, []);
-    periodsBySubscription.get(id).push(period);
-  }
+  const { byId: samplesBySubscription, sample, sampleMonths } = sampleOverview(sampleRows, month);
+  const periodsBySubscription = groupFinancialPeriods(periods);
+  const samplePeriodsBySubscription = groupFinancialPeriods(samplePeriods);
   const monthById = new Map(months.map(row => [row.subscriptionId, row]));
-  const items = subscriptions.map(({ id: subscriptionId, status: subscriptionStatus }) => {
-    const id = Number(subscriptionId);
-    const sample = isDemo.get(id);
+  const items = subscriptions.map(subscription => {
+    const id = Number(subscription.id);
+    const subscriptionStatus = subscription.status;
+    const isSample = isDemo.get(id);
+    const planning = displayedPlanningEstimate(purchaseEvidence(subscription, { includeEstimate: true }));
+    const unverifiedEstimate = planning && {
+      currency: planning.currency, amount: planning.amount, basis: planning.basis, verified: planning.verified === true,
+    };
     const monthRecord = monthById.get(id);
     const { status = 'unposted', approvalReference = null, postedAt = null, closedAt = null,
       legacy = false, amounts = [] } = monthRecord ?? {};
@@ -237,26 +301,29 @@ async function readOverview(db, repository, month) {
     const applicable = subscriptionStatus === 'active' ? candidates
       : candidates.filter(period => period.serviceEnd != null || period.effectiveTo != null);
     const period = currentPeriod(applicable, asOf, { currentTermOnly });
-    const recurring = period && calculateRecordedRecurringCosts(period);
-    const currency = period?.currency?.trim().toUpperCase();
-    const estimate = recurring && /^[A-Z]{3}$/u.test(currency ?? '')
-      ? { currency, amount: recurring.monthlyEquivalentCost } : null;
-    const estimateIssue = estimate ? null : sample ? 'SAMPLE_SUBSCRIPTION'
+    const estimate = isSample ? null : recordedMonthlyEstimate(period);
+    // Legacy demo prices are tagged by their subscription or history marker. New SAMPLE periods are explicitly classified.
+    const samplePeriod = (isSample ? period : null)
+      ?? currentPeriod(samplePeriodsBySubscription.get(id) ?? [], asOf, { currentTermOnly: false });
+    const sampleEstimate = recordedMonthlyEstimate(samplePeriod);
+    const sampleEstimateIssue = samplePeriod?.billingCycle === 'one_time' ? 'ONE_TIME_PURCHASE' : null;
+    const estimateIssue = estimate ? null : isSample ? 'SAMPLE_SUBSCRIPTION'
       : ['draft', 'pending_approval'].includes(subscriptionStatus) ? 'PURCHASE_UNVERIFIED'
         : !period ? 'NO_APPLICABLE_FINANCIAL_PERIOD' : period.billingCycle === 'one_time' ? 'ONE_TIME_PURCHASE'
           : 'INCOMPLETE_FINANCIAL_PERIOD';
-    const isOfficial = hasOfficialPosting(monthRecord, sample, amounts);
+    const isOfficial = hasOfficialPosting(monthRecord, isSample, amounts);
     const posted = isOfficial ? moneyTotals(amounts) : [];
     const unallocated = posted.map(({ currency }) => ({
       currency, amount: sumMoney(amounts.filter(row => row.currency === currency && row.bucket !== 'allocated').map(row => row.amount)),
     }));
     return {
-      subscriptionId: id, isDemo: sample, isOfficial, legacy, monthStatus: status, approvalReference, postedAt, closedAt,
-      estimate, estimateIssue, posted, unallocated,
+      subscriptionId: id, isDemo: isSample, isOfficial, legacy, monthStatus: status, approvalReference, postedAt, closedAt,
+      estimate, estimateIssue, posted, unallocated, unverifiedEstimate, sampleEstimate, sampleEstimateIssue,
+      ...(samplesBySubscription.get(id) ?? { sampleMonths: [], sample: null }),
     };
   });
   return {
-    month, asOf, rules, items,
+    month, asOf, rules, items, sample, sampleMonths,
     totals: {
       estimatedMonthly: moneyTotals(items.flatMap(row => row.estimate ? [row.estimate] : [])),
       posted: moneyTotals(items.flatMap(row => row.posted)),
@@ -383,13 +450,8 @@ function createCostAllocationService({
         const { importedEstimate, unverifiedEstimate, isDemo, departmentId } = await readSubscription(trx, id, { includeEstimate: true });
         const rules = await rulesFor(trx, id);
         const preview = await calculator(trx, id, month, rules);
-        // Split the same monthly figure the page shows: the imported workbook estimate when present, else the draft's own.
-        const shown = importedEstimate
-          ? { currency: importedEstimate.currency, amount: importedEstimate.monthlyEquivalent, basis: 'imported_workbook',
-            verified: false, billingCycle: importedEstimate.billingCycle ?? null }
-          : unverifiedEstimate;
-        const estimatePreview = shown && /^\d+(?:\.\d{1,2})?$/u.test(shown.amount ?? '')
-          && await unverifiedEstimatePreview(trx, shown, { month, rules, owningDepartmentId: departmentId });
+        const shown = displayedPlanningEstimate({ importedEstimate, unverifiedEstimate });
+        const estimatePreview = shown && await unverifiedEstimatePreview(trx, shown, { month, rules, owningDepartmentId: departmentId });
         return { ...preview, isDemo, ...(importedEstimate && { importedEstimate }),
           ...(estimatePreview && { unverifiedEstimate: estimatePreview }), assumptions: previewAssumptions,
           rollups: attributionRollups(preview.lines), postingStatus: 'approval_required' };

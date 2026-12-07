@@ -17,8 +17,8 @@ export const authApi = {
     changePassword(request) {
         return mutate('/auth/change-password', request);
     },
-    forgotPassword(request) {
-        return mutate('/auth/forgot-password', request);
+    changePasswordWithCredentials(request) {
+        return mutate('/auth/change-password-with-credentials', request);
     },
     resetPassword(request) {
         return mutate('/auth/reset-password', request);

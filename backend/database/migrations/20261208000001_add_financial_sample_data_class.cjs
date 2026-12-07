@@ -1,5 +1,7 @@
 'use strict';
 
+exports.config = { transaction: false }; // MySQL commits each DDL statement.
+
 // Phase 1: separates fictional SAMPLE financial records from genuine company transactions in the existing tables
 // (no new tables). Every existing row stays 'official'. Database guards:
 //  - data_class is 'official' or 'sample' and never changes after insert;
@@ -16,6 +18,15 @@ const short = {
   subscription_cost_allocation_months: 'sub_cost_month', subscription_cost_allocations: 'sub_cost_alloc',
 };
 const IMMUTABLE = new Set(['subscription_documents', 'subscription_financial_adjustments']);
+
+// One dedicated parent row per table permits cleanup in foreign-key dependency order. InnoDB does
+// not execute child triggers for cascading deletes. The stored generated key is always NULL for
+// OFFICIAL data and cannot be manually set. Existing child delete triggers stay in force.
+const cleanupAnchors = [
+  'subscription_cost_allocations', 'subscription_cost_allocation_months', 'subscription_financial_adjustments',
+  'subscription_documents', 'subscription_invoices', 'subscription_financial_history', 'subscription_terms',
+].map(table => Object.freeze([table, 'phase1_sample_cleanup_' + short[table]]));
+exports.SAMPLE_CLEANUP_ANCHORS = Object.freeze(cleanupAnchors);
 
 const monthInsert = sampleAware => `
   CREATE TRIGGER trg_sub_cost_month_insert BEFORE INSERT ON subscription_cost_allocation_months FOR EACH ROW
@@ -105,6 +116,32 @@ const ledgerProtectUpdate = sampleAware => `
     END IF;
   END`;
 
+const ruleProtectUpdate = sampleAware => `
+  CREATE TRIGGER trg_sub_cost_rules_protect_update BEFORE UPDATE ON subscription_cost_allocation_rules FOR EACH ROW
+  BEGIN
+    IF NOT (NEW.rule_set_id <=> OLD.rule_set_id)
+      OR (OLD.rule_set_id IS NOT NULL AND (
+        OLD.effective_to IS NOT NULL OR NEW.effective_to IS NULL
+        OR NOT (NEW.id <=> OLD.id)
+        OR NOT (NEW.subscription_id <=> OLD.subscription_id)
+        OR NOT (NEW.department_id <=> OLD.department_id)
+        OR NOT (NEW.effective_from <=> OLD.effective_from)
+        OR NOT (NEW.allocation_percentage <=> OLD.allocation_percentage)
+        OR NOT (NEW.manual_amount <=> OLD.manual_amount)
+        OR NOT (NEW.manual_currency <=> OLD.manual_currency)
+        OR NOT (NEW.created_by <=> OLD.created_by)
+        OR NOT (NEW.created_at <=> OLD.created_at)
+        OR NOT (CAST(NEW.finance_classification AS BINARY) <=> CAST(OLD.finance_classification AS BINARY))
+        OR NOT (CAST(NEW.allocation_method AS BINARY) <=> CAST(OLD.allocation_method AS BINARY))
+        OR EXISTS (SELECT id FROM subscription_cost_allocations
+          WHERE subscription_id = OLD.subscription_id AND LAST_DAY(period_month) > NEW.effective_to
+          ${sampleAware ? "AND data_class = 'official'" : ''})
+      ))
+    THEN
+      SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Saved allocation rules can only close before unposted dates';
+    END IF;
+  END`;
+
 const classGuards = [
   ['subscription_financial_history', `IF NOT EXISTS (SELECT 1 FROM subscription_terms WHERE id = NEW.subscription_term_id AND data_class = NEW.data_class) THEN
       SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'A financial period must match the data class of its term'; END IF;`],
@@ -119,9 +156,13 @@ const classGuards = [
 ];
 
 exports.up = async function up(knex) {
-  for (const table of TABLES) {
+  for (const [table, key] of cleanupAnchors) {
     await knex.raw(`ALTER TABLE ?? ADD COLUMN data_class VARCHAR(20) NOT NULL DEFAULT 'official',
-      ADD CONSTRAINT ?? CHECK (data_class IN ('official', 'sample'))`, [table, 'chk_' + short[table] + '_data_class']);
+      ADD CONSTRAINT ?? CHECK (data_class IN ('official', 'sample')),
+      ADD COLUMN sample_cleanup_setting VARCHAR(80) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_as_ci
+        GENERATED ALWAYS AS (CASE WHEN data_class = 'sample' THEN ? ELSE NULL END) STORED,
+      ADD CONSTRAINT ?? FOREIGN KEY (sample_cleanup_setting) REFERENCES app_settings (setting_key) ON DELETE CASCADE`,
+    [table, 'chk_' + short[table] + '_data_class', key, 'fk_' + short[table] + '_sample_cleanup']);
   }
   await knex.raw(`ALTER TABLE subscription_terms ADD CONSTRAINT chk_sub_terms_sample_status
     CHECK ((data_class = 'sample') = (TRIM(status) = 'sample'))`);
@@ -130,7 +171,8 @@ exports.up = async function up(knex) {
   await knex.raw('ALTER TABLE subscription_cost_allocations ADD INDEX idx_sub_cost_alloc_class_month (data_class, period_month)');
 
   for (const [name, body] of [['trg_sub_cost_month_insert', monthInsert(true)], ['trg_sub_cost_ledger_insert', ledgerInsert(true)],
-    ['trg_sub_cost_ledger_protect_update', ledgerProtectUpdate(true)]]) {
+    ['trg_sub_cost_ledger_protect_update', ledgerProtectUpdate(true)],
+    ['trg_sub_cost_rules_protect_update', ruleProtectUpdate(true)]]) {
     await knex.raw('DROP TRIGGER IF EXISTS ' + name);
     await knex.raw(body);
   }
@@ -144,12 +186,19 @@ exports.up = async function up(knex) {
 };
 
 exports.down = async function down(knex) {
-  const [[{ n }]] = await knex.raw("SELECT COUNT(*) AS n FROM subscription_terms WHERE data_class <> 'official'");
-  if (Number(n)) throw new Error('Remove SAMPLE financial records before reverting the data class migration.');
+  for (const table of TABLES) {
+    if (await knex(table).where('data_class', 'sample').first('id')) {
+      throw new Error('Remove SAMPLE financial records from ' + table + ' before reverting the data class migration.');
+    }
+  }
+  if (await knex('app_settings').whereIn('setting_key', cleanupAnchors.map(([, key]) => key)).first('setting_key')) {
+    throw new Error('Remove SAMPLE cleanup anchors before reverting the data class migration.');
+  }
   for (const table of TABLES.filter(name => !IMMUTABLE.has(name))) await knex.raw(`DROP TRIGGER IF EXISTS trg_${short[table]}_data_class_fixed`);
   for (const [table] of classGuards) await knex.raw(`DROP TRIGGER IF EXISTS trg_${short[table]}_data_class_match`);
   for (const [name, body] of [['trg_sub_cost_month_insert', monthInsert(false)], ['trg_sub_cost_ledger_insert', ledgerInsert(false)],
-    ['trg_sub_cost_ledger_protect_update', ledgerProtectUpdate(false)]]) {
+    ['trg_sub_cost_ledger_protect_update', ledgerProtectUpdate(false)],
+    ['trg_sub_cost_rules_protect_update', ruleProtectUpdate(false)]]) {
     await knex.raw('DROP TRIGGER IF EXISTS ' + name);
     await knex.raw(body);
   }
@@ -158,6 +207,7 @@ exports.down = async function down(knex) {
     ADD UNIQUE KEY uq_sub_cost_month (subscription_id, period_month)`);
   await knex.raw('ALTER TABLE subscription_terms DROP CHECK chk_sub_terms_sample_status');
   for (const table of TABLES) {
-    await knex.raw('ALTER TABLE ?? DROP CHECK ??, DROP COLUMN data_class', [table, 'chk_' + short[table] + '_data_class']);
+    await knex.raw('ALTER TABLE ?? DROP FOREIGN KEY ??, DROP COLUMN sample_cleanup_setting, DROP CHECK ??, DROP COLUMN data_class',
+      [table, 'fk_' + short[table] + '_sample_cleanup', 'chk_' + short[table] + '_data_class']);
   }
 };

@@ -2,7 +2,7 @@
 
 const { AuthError, newAuthToken } = require("./auth.service.js");
 const { cookieSettings, readSessionCookie } = require("./auth.http.js");
-const { validateChangePassword, validateForgotPassword, validateLoginInput, validateResetPassword } = require("./auth.validation.js");
+const { validateChangePassword, validateCredentialPasswordChange, validateForgotPassword, validateLoginInput, validateResetPassword } = require("./auth.validation.js");
 function sessionResponse({ user, passwordChangeRequired, developmentEmployeeCodeLogin }, employeeCodePasswordsEnabled) {
     return { user, passwordChangeRequired, ...(developmentEmployeeCodeLogin ? { developmentPreview: true } : {}), ...(employeeCodePasswordsEnabled ? { employeeCodesHidden: true } : {}) };
 }
@@ -47,6 +47,12 @@ function createAuthController({ service, secureCookies, cookieNamespace, allowLo
         response.clearCookie(cookies.session, cookies.options);
         response.json({ message: 'Password changed. Sign in with your new password.' });
     };
+    const changePasswordWithCredentials = async (request, response) => {
+        const { email, oldPassword, newPassword } = validateCredentialPasswordChange(request.body);
+        await service.changePasswordWithCredentials(email, oldPassword, newPassword);
+        response.clearCookie(cookies.session, cookies.options);
+        response.json({ message: 'Password changed. Sign in with your new password.' });
+    };
     const forgotPassword = (request, response) => {
         const email = validateForgotPassword(request.body);
         response.status(202).json({
@@ -67,7 +73,7 @@ function createAuthController({ service, secureCookies, cookieNamespace, allowLo
         response.clearCookie(cookies.session, cookies.options);
         response.json({ message: 'Password reset. Sign in with your new password.' });
     };
-    return { csrf, login, me, logout, changePassword, forgotPassword, resetPassword };
+    return { csrf, login, me, logout, changePassword, changePasswordWithCredentials, forgotPassword, resetPassword };
 }
 
 module.exports = {
