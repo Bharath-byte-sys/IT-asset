@@ -150,7 +150,12 @@ async function useContractFixture(page, role) {
 test('Admin reviews cancellation impact, preserves seats until revocation, and archives when eligible', async ({ page }) => {
     const state = await useContractFixture(page, 'admin');
     const details = page.getByRole('dialog', { name: 'Fixture Contract' });
-    await details.getByRole('tab', { name: 'Lifecycle' }).click();
+    await expect(details.getByRole('tab')).toHaveText([
+        'Overview', 'Renewals & Lifecycle', 'Financial History', 'Invoices', 'Documents', 'Approval History',
+    ]);
+    await details.getByRole('tab', { name: 'Renewals & Lifecycle', exact: true }).click();
+    await expect(details.getByRole('link', { name: 'Open renewal history', exact: true }))
+        .toHaveAttribute('href', '/dashboard/admin/subscriptions/renewals?q=Fixture%20Contract');
     await details.getByRole('button', { name: 'Suspend', exact: true }).click();
     await details.getByLabel('Reason', { exact: true }).fill('Service access paused for review');
     await details.getByRole('button', { name: 'Confirm suspend' }).click();
@@ -195,7 +200,7 @@ test('Manager can upload, view and download contract and invoice documents witho
     await page.addInitScript(() => window.localStorage.setItem('it_asset_internal_theme', 'dark'));
     const state = await useContractFixture(page, 'it_manager');
     const details = page.getByRole('dialog', { name: 'Fixture Contract' });
-    await details.getByRole('tab', { name: 'Lifecycle' }).click();
+    await details.getByRole('tab', { name: 'Renewals & Lifecycle', exact: true }).click();
     await expect(details.getByText('Assigned licenses')).toBeVisible();
     await expect(details.getByRole('button', { name: 'Suspend' })).toHaveCount(0);
     await details.getByRole('tab', { name: 'Documents' }).click();
@@ -227,7 +232,7 @@ test('Manager can upload, view and download contract and invoice documents witho
     await expect(details.getByRole('button', { name: 'Download Invoice.pdf' })).toBeVisible();
     expect(state.documents.at(-1)).toMatchObject({ documentType: 'invoice', relatedRecordId: 912 });
     await expect(details.getByRole('button', { name: 'Mark invoice paid' })).toHaveCount(0);
-    await details.getByRole('tab', { name: 'Adjustments' }).click();
+    await details.getByRole('tab', { name: 'Financial History', exact: true }).click();
     await expect(details.getByText('No financial adjustments recorded.')).toBeVisible();
     await expect(details.getByText('An authorized administrator can record a pending financial adjustment.')).toBeVisible();
     await expect(details.getByRole('button', { name: 'Record adjustment' })).toHaveCount(0);
@@ -238,10 +243,12 @@ test('Admin records a documented adjustment without posting official expenditure
     const details = page.getByRole('dialog', { name: 'Fixture Contract' });
     const approval = details.getByRole('region', { name: 'Approval & History' });
     await expect(approval).toBeHidden();
-    await details.getByText('Additional Details', { exact: true }).click();
+    await details.getByRole('tab', { name: 'Approval History', exact: true }).click();
     await expect(approval.getByText('USD 40.00', { exact: true })).toBeVisible();
     await expect(approval.getByText('Finance approver', { exact: true })).toBeVisible();
-    await details.getByRole('tab', { name: 'Adjustments' }).click();
+    await expect(approval.getByRole('link', { name: 'Request #4', exact: true }))
+        .toHaveAttribute('href', '/dashboard/admin/subscriptions/approval-requests?requestId=4');
+    await details.getByRole('tab', { name: 'Financial History', exact: true }).click();
     await expect(details.getByText(/Official correction approval and posting are unavailable/u)).toBeVisible();
     await details.getByRole('button', { name: 'Record adjustment' }).click();
     await details.getByRole('combobox', { name: 'Original financial period', exact: true }).selectOption(String(period.id));
@@ -261,6 +268,9 @@ test('Admin records a documented adjustment without posting official expenditure
     expect(state.writes[0].payload).toMatchObject({
         originalPeriodId: period.id, documentId: String(supportingDocument.id), unitPrice: '22.00', quantity: 2,
     });
+    await details.getByRole('button', { name: 'Open supporting document', exact: true }).click();
+    await expect(details.getByRole('tab', { name: 'Documents', exact: true })).toHaveAttribute('aria-selected', 'true');
+    await expect(details.getByRole('button', { name: 'Download Correction Evidence.pdf', exact: true })).toBeVisible();
 });
 
 async function useContractDatabase(page) {
@@ -291,9 +301,10 @@ async function useContractDatabase(page) {
         }
         const read = /^\/subscriptions(?:\/catalog|\/\d+(?:\/(?:financial|financial-adjustments|documents(?:\/\d+(?:\/download)?)?))?)?$/u.test(path);
         const write = /^\/subscriptions(?:\/\d+\/(?:documents|financial-adjustments))?$/u.test(path);
-        if (!(method === 'GET' && read) && !(method === 'POST' && write)) return route.fulfill({ status: 404, json: {} });
+        const editDraft = method === 'PATCH' && /^\/subscriptions\/\d+$/u.test(path);
+        if (!(method === 'GET' && read) && !(method === 'POST' && write) && !editDraft) return route.fulfill({ status: 404, json: {} });
         const headers = { Origin: process.env.CONTRACT_FINANCE_BROWSER_ORIGIN, Cookie: 'iam_session=' + session };
-        if (method === 'POST') {
+        if (method !== 'GET') {
             const incoming = request.headers();
             expect(incoming['x-csrf-token']).toBe(csrf);
             headers.Cookie += '; iam_csrf=' + csrf;
@@ -302,7 +313,7 @@ async function useContractDatabase(page) {
             if (incoming['x-document-filename']) headers['X-Document-Filename'] = incoming['x-document-filename'];
         }
         const result = await fetch(new URL(url.pathname + url.search, target), {
-            method, headers, body: method === 'POST' ? request.postDataBuffer() : undefined, redirect: 'error',
+            method, headers, body: method === 'GET' ? undefined : request.postDataBuffer(), redirect: 'error',
         });
         return route.fulfill({ status: result.status, contentType: result.headers.get('content-type') ?? 'application/json',
             body: Buffer.from(await result.arrayBuffer()) });
@@ -323,17 +334,21 @@ test('Financial input persists through isolated MySQL and appears after reload',
     await add.getByRole('combobox', { name: 'Billing cycle', exact: true }).selectOption('monthly');
     await add.getByRole('combobox', { name: 'Currency', exact: true }).selectOption('USD');
     await add.getByLabel('Monthly amount', { exact: true }).fill('39.00');
-    await add.getByText('Subscription configuration', { exact: true }).click();
-    await add.getByLabel('Plan name').fill('Browser Standard');
-    await add.getByLabel('Subscription start date').fill('2025-01-01');
-    await add.getByLabel('Billing start date').fill('2025-01-01');
-    await add.getByRole('button', { name: 'Save as Draft' }).click();
+    await add.getByRole('button', { name: 'Save', exact: true }).click();
     await expect(add).toHaveCount(0);
 
     const bytes = Buffer.from('Item,Amount\nFixture software,39.00\n');
     await page.getByRole('button', { name: 'View Browser financial draft', exact: true }).click();
     const draft = page.getByRole('dialog', { name: 'Browser financial draft' });
-    await expect(draft.getByRole('definition').filter({ hasText: /^Browser Standard$/u })).toBeVisible();
+    await expect(draft.getByText('Draft', { exact: true })).toBeVisible();
+    await draft.getByRole('button', { name: 'Edit Draft', exact: true }).click();
+    const edit = page.getByRole('dialog', { name: 'Edit Subscription' });
+    await edit.getByLabel('Plan name').fill('Browser Standard');
+    await edit.getByLabel('Subscription start date').fill('2025-01-01');
+    await edit.getByLabel('Billing start date').fill('2025-01-01');
+    await edit.getByRole('button', { name: 'Save as Draft' }).click();
+    await expect(edit).toHaveCount(0);
+    await page.getByRole('button', { name: 'View Browser financial draft', exact: true }).click();
     const readiness = draft.locator('summary', { hasText: /^Purchase readiness \u00b7 \d+ of \d+ complete$/u });
     await expect(readiness.locator('..')).toHaveJSProperty('open', false);
     await readiness.click();
@@ -357,7 +372,7 @@ test('Financial input persists through isolated MySQL and appears after reload',
     const active = 'Fixture commercial subscription';
     await page.getByRole('button', { name: 'View ' + active, exact: true }).click();
     const details = page.getByRole('dialog', { name: active });
-    await details.getByRole('tab', { name: 'Adjustments' }).click();
+    await details.getByRole('tab', { name: 'Financial History', exact: true }).click();
     await details.getByRole('button', { name: 'Record adjustment', exact: true }).click();
     await details.getByRole('combobox', { name: 'Original financial period', exact: true }).selectOption({ index: 1 });
     await details.getByRole('button', { name: 'Manage supporting documents' }).click();
@@ -375,7 +390,7 @@ test('Financial input persists through isolated MySQL and appears after reload',
 
     await page.reload();
     await page.getByRole('button', { name: 'View ' + active, exact: true }).click();
-    await details.getByRole('tab', { name: 'Adjustments' }).click();
+    await details.getByRole('tab', { name: 'Financial History', exact: true }).click();
     const saved = details.locator('details', { hasText: reason });
     await saved.getByText(/Adjustment #\d+.*2025-01-15.*Pending accounting policy/u).click();
     await expect(saved.getByText(reason, { exact: true })).toBeVisible();

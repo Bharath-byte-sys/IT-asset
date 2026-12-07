@@ -260,6 +260,10 @@
   background: var(--ui-subtle, var(--ui-canvas));
 }
 
+.admin-records-table.subscription-register-table td.subscription-record-group-content {
+  white-space: normal;
+}
+
 .subscription-source-entries {
   display: grid;
   gap: 6px;

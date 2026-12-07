@@ -62,8 +62,9 @@ function FinancialChanges({ previous, next, display }) {
         if (key === 'pricingModel') return { per_seat: 'Per seat', fixed: 'Fixed price' }[value] ?? display.missing;
         return key === 'taxPercentage' ? value + '%' : String(value);
     }
-    const changes = priceHistoryFields.map(([key, label, format]) =>
-        [label, render(previous, key, format), render(next, key, format)])
+    const changes = priceHistoryFields
+        .filter(([key]) => !display.hideSubscriptionFields || key !== 'planName')
+        .map(([key, label, format]) => [label, render(previous, key, format), render(next, key, format)])
         .filter(([, before, after]) => before !== after);
     if (!changes.length) return null;
     return <section aria-label="Previous and new financial values">
@@ -92,19 +93,23 @@ function PostedHistory({ history, currentId, onOpenPeriodDocuments, display, tit
                 ['Financial period ID', period.id],
                 ...(period.termId != null ? [['Contract term ID', period.termId]] : []),
                 ['Currency', period.currency],
-                ['Plan', period.planName],
+                ...(!display.hideSubscriptionFields ? [['Plan', period.planName]] : []),
                 ['Billing cycle', display.billingLabel(period.billingCycle)],
                 ['Pricing model', { per_seat: 'Per seat', fixed: 'Fixed price' }[period.pricingModel]],
                 ...(period.billingMonths != null ? [['Billing months', period.billingMonths]] : []),
-                ['Service start', period.serviceStart],
-                ...(period.serviceEnd != null ? [['Service end', period.serviceEnd]] : []),
+                ...(!display.hideSubscriptionFields ? [
+                    ['Service start', period.serviceStart],
+                    ...(period.serviceEnd != null ? [['Service end', period.serviceEnd]] : []),
+                ] : []),
                 ['Purchased quantity', period.quantity],
                 recordedPrice(period, display),
                 ['Discount', display.money(period.currency, period.discountAmount) ?? display.missing],
                 ['Tax percentage', period.taxPercentage != null ? period.taxPercentage + '%' : null],
                 ['Tax amount', display.money(period.currency, period.taxAmount) ?? display.missing],
-                ...(period.purchaseOrderNumber ? [['Purchase order number', period.purchaseOrderNumber]] : []),
-                ...(period.maximumAllowedUsers != null ? [['Maximum allowed users', period.maximumAllowedUsers]] : []),
+                ...(!display.hideSubscriptionFields ? [
+                    ...(period.purchaseOrderNumber ? [['Purchase order number', period.purchaseOrderNumber]] : []),
+                    ...(period.maximumAllowedUsers != null ? [['Maximum allowed users', period.maximumAllowedUsers]] : []),
+                ] : []),
                 ['Posted total', display.money(period.currency, period.totalAmount, period.billingCycle, period.billingMonths) ?? display.missing],
                 ...(period.exchangeRate && period.exchangeCurrency ? [['Recorded exchange rate',
                     '1 ' + period.currency + ' = ' + period.exchangeRate + ' ' + period.exchangeCurrency]] : []),
@@ -204,7 +209,7 @@ function LoadedFinancialDetails({ data, subscriptionId, poolId, subscriptionStat
             ['Actual invoice expenditure', invoiceTotals.length
                 ? <ul className="financial-details-invoices">{invoiceTotals.map(invoice =>
                     <li key={invoice.currency}>{display.money(invoice.currency, invoice.amount) ?? display.missing}</li>
-                )}</ul> : 'No invoices recorded. Use the subscription Invoices tab to review or record a saved invoice.'],
+                )}</ul> : 'No invoices recorded.'],
             ['Forecast renewal cost', renewalForecast
                 ? (display.money(renewalForecast.currency, renewalForecast.amount) ?? display.missing)
                 : current?.billingCycle === 'one_time' ? 'One-time purchases do not renew.'
@@ -219,7 +224,7 @@ function LoadedFinancialDetails({ data, subscriptionId, poolId, subscriptionStat
             <h3>Current posted financial period</h3>
             <DetailList values={[
                 ['Currency', current.currency],
-                ['Plan', current.planName],
+                ...(!display.hideSubscriptionFields ? [['Plan', current.planName]] : []),
                 ['Billing cycle', display.billingLabel(current.billingCycle)],
                 ['Effective from', current.effectiveFrom],
                 ['Effective to', current.effectiveTo ?? 'Open-ended'],
@@ -275,7 +280,7 @@ function RequestedFinancialDetails({ subscriptionId, poolId, subscriptionStatus,
 
 export function FinancialDetails({
     subscriptionId, poolId, subscriptionStatus, handleSessionError, label = 'Financial details', showHistory = true, showRecognitionPreview = true,
-    onOpenPeriodDocuments, subscriptionCurrency = false,
+    onOpenPeriodDocuments, subscriptionCurrency = false, hideSubscriptionFields = false,
 }) {
     const id = useId();
     const [expanded, setExpanded] = useState(false);
@@ -288,7 +293,7 @@ export function FinancialDetails({
             {expanded && <RequestedFinancialDetails key={poolId ?? subscriptionId}
                 subscriptionId={subscriptionId} poolId={poolId} subscriptionStatus={subscriptionStatus} handleSessionError={handleSessionError}
                 showHistory={showHistory} showRecognitionPreview={showRecognitionPreview} onOpenPeriodDocuments={onOpenPeriodDocuments}
-                display={subscriptionCurrency ? subscriptionDisplay : sharedDisplay}/>}
+                display={{ ...(subscriptionCurrency ? subscriptionDisplay : sharedDisplay), hideSubscriptionFields }}/>}
         </div>
     </section>;
 }

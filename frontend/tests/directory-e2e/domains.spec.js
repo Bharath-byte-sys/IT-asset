@@ -20,6 +20,23 @@ const products = vendors.map((vendor, index) => ({
 const columns = ['Domain Name', 'Vendor', 'Billing Cycle', 'Department', 'Monthly Equivalent Cost',
     'Renewal Date', 'Status', 'Actions'];
 const nextRenewal = new Date(Date.now() + 7 * 86400_000).toISOString().slice(0, 10);
+
+const employeeBuh = { id: 5, name: 'Rathinavel', status: 'Active' };
+const employeeDivisions = [
+    { id: 3, divisionName: 'Power Engineering (L)', buh: employeeBuh, status: 'active' },
+    { id: 4, divisionName: 'Other fixture division', buh: employeeBuh, status: 'active' },
+];
+const employeeDepartments = [
+    { id: 32, departmentName: 'Research & Development (L)', division: employeeDivisions[0], buh: employeeBuh, status: 'active' },
+    { id: 33, departmentName: 'Operations fixture', division: employeeDivisions[0], buh: employeeBuh, status: 'active' },
+    { id: 34, departmentName: 'Other fixture department', division: employeeDivisions[1], buh: employeeBuh, status: 'active' },
+];
+const employeeChoices = [
+    { id: 101, fullName: 'Research Fixture', employeeCode: 'EMP-101', buhId: 5, divisionId: 3, departmentId: 32 },
+    { id: 102, fullName: 'Operations Fixture', employeeCode: 'EMP-102', buhId: 5, divisionId: 3, departmentId: 33 },
+    { id: 103, fullName: 'Other Division Fixture', employeeCode: 'EMP-103', buhId: 5, divisionId: 4, departmentId: 34 },
+    { id: 104, fullName: 'Other BUH Fixture', employeeCode: 'EMP-104', buhId: 7, divisionId: 8, departmentId: 19 },
+];
 const longDomain = 'g-d-01-deliberately-long-domain-name-for-mobile-overflow.example';
 
 function domainRow(index, vendor, product, options = {}) {
@@ -27,7 +44,7 @@ function domainRow(index, vendor, product, options = {}) {
     return {
         id: index, domainId: index, subscriptionName: name, domainName: name, sourceIdentifier: name,
         vendorId: vendor.id, vendorName: vendor.vendorName, productId: product.id, productName: product.productName,
-        categoryName: product.categoryName,
+        categoryName: product.categoryName, productCategoryName: product.categoryName, internalNotes: 'Saved domain note',
         subscriptionReferenceId: null, renewalDate: options.renewalDate ?? null, revision: 'domain-test-' + index,
         expenseClassification: 'COS', sourceCost: { currency: 'USD', monthlyAmount: '12.50' }, cost: options.cost ?? null,
         sourceMonthlyEstimate: options.status === 'active' || options.missingEstimate ? null
@@ -114,8 +131,17 @@ async function useDomainResponses(page) {
                 { id: 81, vendorId: 61, productName: 'Software licence', status: 'active' },
             ] });
         }
+        if (endpoint === '/org/buh') return send({ items: [employeeBuh] });
+        if (endpoint === '/org/divisions') return send({ items: employeeDivisions });
+        if (endpoint === '/org/departments') return send({ items: employeeDepartments });
         if (endpoint === root + '/catalog' && method === 'GET') {
             state.catalogs++;
+            const scope = url.searchParams.get('scopeType');
+            const scopeId = Number(url.searchParams.get('scopeId'));
+            const q = (url.searchParams.get('q') ?? '').toLowerCase();
+            const owners = employeeChoices.filter(item => (!scope || scope === 'organization' || item[scope + 'Id'] === scopeId)
+                && [item.fullName, item.employeeCode].some(value => value.toLowerCase().includes(q)));
+            if (url.searchParams.get('kind') === 'owners') return send({ items: owners, pagination: { page: 1, hasNext: false } });
             return send(catalogChoices(url.searchParams, { vendors, products }));
         }
         if (endpoint === root && method === 'GET') {
@@ -125,10 +151,28 @@ async function useDomainResponses(page) {
             return send({ ...directory(records(), query), actions });
         }
         if (endpoint === '/subscriptions/123/financial' && method === 'GET') {
-            return send({ subscriptionId: 123, history: [], invoiceTotals: [], current: {
+            const period = {
+                id: 123, effectiveFrom: '2026-12-01', serviceStart: '2026-12-02', serviceEnd: '2028-12-01',
+                planName: 'Registrar fixture plan', purchaseOrderNumber: 'DOMAIN-PO-123', maximumAllowedUsers: 3,
                 billingCycle: 'two_year', pricingModel: 'fixed', currency: 'INR', fixedPrice: '21107.92',
                 totalAmount: '21107.92', contractualRecurringCost: '21107.92', discountAmount: 0,
-            } });
+            };
+            return send({ subscriptionId: 123, history: [period], invoiceTotals: [], current: period });
+        }
+        if (endpoint === '/subscriptions/123/approval-history') return send({ items: [{
+            id: 24, requestType: 'renewal', status: 'approved', requestedAmount: '21107.92', currency: 'INR',
+            decisionActorName: 'Domain approver', history: [],
+        }] });
+        if (endpoint === '/subscriptions/123/financial-adjustments') {
+            return send({ items: [], actions: { record: false } });
+        }
+        if (endpoint === '/subscriptions/123/documents') return send({ items: [], actions: { upload: false } });
+        if (endpoint === '/renewals') {
+            expect(url.searchParams.get('q')).toBe('g-d-24.example');
+            return send({ items: [{
+                termId: 124, subscriptionId: 123, subscriptionName: 'g-d-24.example', vendorName: 'GoDaddy',
+                renewalDate: nextRenewal, renewalStatus: 'renewed',
+            }], summary: {}, pagination: { page: 1, pageSize: 15, total: 1, totalPages: 1 } });
         }
         if (endpoint === '/subscriptions/123/invoices' && method === 'GET') {
             return send({ items: [{ id: 12, invoiceNumber: 'DOMAIN-INVOICE-123', invoiceDate: '2026-12-02',
@@ -158,16 +202,27 @@ async function useDomainResponses(page) {
         if ((endpoint === root && method === 'POST') || (id && method === 'PATCH')) {
             expect(request.headers()['x-csrf-token']).toBe('domains-test-csrf');
             const draft = request.postDataJSON();
-            const vendor = vendors.find(vendor => vendor.id === draft.vendorId);
-            const product = products.find(item => item.id === draft.productId && item.vendorId === draft.vendorId);
+            const product = products.find(item => item.id === draft.productId && (draft.vendorId == null || item.vendorId === draft.vendorId));
+            const vendor = vendors.find(item => item.id === product?.vendorId);
             expect(vendor).toBeTruthy();
             expect(product).toBeTruthy();
             expect(method === 'POST' || current?.status === 'draft').toBe(true);
+            if (method === 'POST' && state.domains.some(item => item.subscriptionName === draft.subscriptionName
+                && item.vendorId === vendor.id && item.productId === draft.productId
+                && item.scopeType === draft.scopeType && item.scopeId === draft.scopeId)) {
+                return send({ error: { code: 'SUBSCRIPTION_ALREADY_EXISTS', message: 'Open the existing record.' } }, 409);
+            }
             state.writes.push({ method, id, draft });
+            const department = draft.scopeType === 'department' ? employeeDepartments.find(row => row.id === draft.scopeId) : null;
+            const owner = employeeChoices.find(employee => employee.id === draft.ownerEmployeeId);
             const item = {
-                ...domainRow(id ?? 301, vendor, product, { name: draft.subscriptionName, billingCycle: draft.billingCycle }),
+                ...domainRow(id ?? 301, vendor, product, { name: draft.subscriptionName, missingEstimate: !draft.sourceCost?.monthlyAmount }),
+                billingCycle: draft.billingCycle,
                 ...(!current ? {} : { sourceIdentifier: current.sourceIdentifier }),
                 scopeId: draft.scopeId, scopeType: draft.scopeType, sourceCost: draft.sourceCost,
+                ...(department && { departmentId: department.id, departmentName: department.departmentName,
+                    divisionId: department.division.id, buhId: department.buh.id }),
+                ...(owner && { ownerEmployeeId: owner.id, ownerName: owner.fullName }),
             };
             state.domains = [...state.domains.filter(row => row.id !== item.id), item];
             return send({ item }, method === 'POST' ? 201 : 200);
@@ -248,6 +303,17 @@ test('Domains uses category data, summary counts, server filters and pagination 
     await table.getByRole('button', { name: 'View g-d-24.example', exact: true }).click();
     const contract = page.getByRole('dialog', { name: 'g-d-24.example', exact: true });
     await expect(contract.getByText('Domain ID', { exact: true }).locator('xpath=following-sibling::dd')).toHaveText('123');
+    for (const [label, value] of [['Vendor', 'GoDaddy'], ['Product', 'Domain Registration'], ['Billing Cycle', '2 years'],
+        ['Monthly Equivalent Cost', '\u20b9879.50 / month'], ['Renewal Date', nextRenewal], ['Status', 'Active']]) {
+        await expect(contract.getByText(label, { exact: true }).locator('xpath=following-sibling::dd')).toHaveText(value);
+    }
+    const displayedLabels = (await contract.locator('dt, summary').allTextContents()).map(label => label.toLowerCase());
+    for (const label of ['Additional Details', 'Plan', 'Plan Name', 'Subscription Owner', 'Product Category',
+        'Subscription Description', 'Subscription Reference ID', 'External Vendor Account ID', 'Responsible IT Manager',
+        'Billing Start Date', 'Subscription Start Date', 'Subscription End Date', 'Auto Renewal',
+        'Renewal Notice Period (days)', 'Maximum Allowed Users', 'Purchase Order Number', 'Vendor Portal URL', 'Internal Notes']) {
+        expect(displayedLabels).not.toContain(label.toLowerCase());
+    }
     await expect(contract.getByText('BUH', { exact: true })).toBeVisible();
     await expect(contract.locator('dt', { hasText: /^Division$/ })).toBeVisible();
     await expect(contract.getByText('Finance Terms', { exact: true }).locator('xpath=following-sibling::dd')).toHaveText('COS');
@@ -256,18 +322,29 @@ test('Domains uses category data, summary counts, server filters and pagination 
     const original = contract.getByRole('table', { name: 'Source entries (1)', exact: true });
     await expect(original.getByText('\u20b921,107.92 / 2 years', { exact: true })).toBeVisible();
     await expect(original.getByText('\u20b910,553.96 / year', { exact: true })).toBeVisible();
-    await contract.getByRole('tab', { name: 'Financial History' }).click();
+    await expect(contract.getByRole('tab')).toHaveText(['Overview', 'Renewal History', 'Documents']);
     await contract.getByRole('button', { name: 'Financial details', exact: true }).click();
     const posted = contract.getByRole('region', { name: 'Current posted financial period' });
     await expect(posted.getByText('Total amount', { exact: true }).locator('xpath=following-sibling::dd'))
         .toHaveText('\u20b921,107.92 / 2 years');
     await expect(posted.getByText('Discount', { exact: true }).locator('xpath=following-sibling::dd')).toHaveText('\u20b90.00');
     await expect(posted.getByText('Tax amount', { exact: true }).locator('xpath=following-sibling::dd')).toHaveText('\u2014');
-    await contract.getByRole('tab', { name: 'Invoices', exact: true }).click();
+    await contract.getByText('2026-12-01 onward', { exact: true }).click();
+    await expect(contract.getByText(/^(?:Plan|Service start|Service end|Purchase order number|Maximum allowed users)$/iu)).toHaveCount(0);
+    await expect(contract.getByText(/Registrar fixture plan|DOMAIN-PO-123/u)).toHaveCount(0);
+    await contract.getByText('Invoices', { exact: true }).click();
     const invoice = contract.getByRole('region', { name: 'Invoice DOMAIN-INVOICE-123' });
     await expect(invoice.getByText('\u20b921,107.92', { exact: true })).toBeVisible();
     await expect(invoice.getByText('Unpaid', { exact: true })).toBeVisible();
     await expect(contract.getByRole('button', { name: /Record invoice|Mark invoice paid/ })).toHaveCount(0);
+    await contract.getByText('Financial adjustments', { exact: true }).click();
+    await expect(contract.getByText('No financial adjustments recorded.')).toBeVisible();
+    await contract.getByRole('tab', { name: 'Renewal History', exact: true }).click();
+    await expect(contract.getByRole('link', { name: 'Request #24', exact: true }))
+        .toHaveAttribute('href', '/dashboard/admin/subscriptions/approval-requests?requestId=24');
+    await expect(contract.getByText('Domain approver', { exact: true })).toBeVisible();
+    await contract.getByRole('tab', { name: 'Documents', exact: true }).click();
+    await expect(contract.getByText('No documents have been uploaded.')).toBeVisible();
     await contract.getByRole('button', { name: 'Close details', exact: true }).click();
     await page.getByRole('combobox', { name: 'Status', exact: true }).selectOption({ label: 'Draft' });
     await expect(page.getByText('No domains found.', { exact: true })).toBeVisible();
@@ -305,25 +382,42 @@ test('Add, View and Edit use a domain-only catalog and scoped mutations while Al
     const add = page.getByRole('dialog', { name: 'Add Domain', exact: true });
     const vendor = add.getByRole('combobox', { name: 'Vendor', exact: true });
     const product = add.getByRole('combobox', { name: 'Product', exact: true });
-    await expect(product).toBeDisabled();
+    const save = add.getByRole('button', { name: 'Save Domain', exact: true });
+    await expect(product).toBeEnabled();
+    await expect(add.getByRole('combobox', { name: 'Employee Name', exact: true })).toBeDisabled();
+    await expect(add.getByText(/Additional details|Purchase and activation|Subscription configuration|Source cost information/iu)).toHaveCount(0);
+    await expect(add.getByRole('combobox', { name: /subscription owner|responsible IT manager/iu })).toHaveCount(0);
+    await expect(add.getByRole('combobox', { name: 'Billing cycle', exact: true })).toHaveValue('');
+    await expect(add.getByRole('combobox', { name: 'Organizational scope', exact: true })).toHaveValue('unassigned');
+    await expect(add.getByRole('combobox', { name: 'Currency', exact: true })).toHaveValue('');
+    await expect(add.getByLabel('Monthly amount', { exact: true })).toHaveValue('');
+    await save.click();
+    await expect(add.getByText('Enter a domain name.', { exact: true })).toBeVisible();
+    expect(state.writes).toHaveLength(0);
     await vendor.click();
     const vendorOptions = add.getByRole('listbox', { name: 'Vendor', exact: true });
     await expect(vendorOptions.getByRole('option', { name: 'Additional Registrar', exact: true })).toBeVisible();
     await expect(vendorOptions.getByRole('option', { name: 'WIX', exact: true })).toHaveCount(0);
-    await vendorOptions.getByRole('option', { name: 'Additional Registrar', exact: true }).click();
-    await chooseOption(add, 'Product', 'Domain Registration Plus');
+    await page.keyboard.press('Escape');
+    await product.click();
+    const productOptions = add.getByRole('listbox', { name: 'Product', exact: true });
+    await expect(productOptions.getByRole('option', { name: 'Domain Registration \u2014 GoDaddy', exact: true })).toBeVisible();
+    await expect(productOptions.getByRole('option', { name: 'Domain Registration \u2014 Hostinger PTE', exact: true })).toBeVisible();
+    await productOptions.getByRole('option', { name: 'Domain Registration Plus \u2014 Additional Registrar', exact: true }).click();
+    await expect(vendor).toHaveValue('');
     await add.getByLabel('Domain name', { exact: true }).fill('aa-new-domain.example');
-    await add.getByRole('combobox', { name: 'Billing cycle', exact: true }).selectOption({ label: 'Yearly' });
-    await add.getByRole('button', { name: 'Save Draft', exact: true }).click();
+    await save.click();
     await expect(add).toBeHidden();
-    expect(state.writes.at(-1)).toMatchObject({ method: 'POST', draft: {
-        subscriptionName: 'aa-new-domain.example', vendorId: 63, productId: 73, billingCycle: 'yearly', scopeType: 'unassigned',
+    expect(state.writes.at(-1)).toEqual({ method: 'POST', id: null, draft: {
+        subscriptionName: 'aa-new-domain.example', productId: 73, billingCycle: null, scopeType: 'unassigned',
+        scopeId: null, sourceCost: null,
     } });
     await expectCards(page, [32, 24, 7, 1]);
 
     const table = tableOf(page);
     const row = table.getByRole('row').filter({ hasText: 'aa-new-domain.example' });
     await expect(row.getByRole('cell', { name: 'Additional Registrar', exact: true })).toBeVisible();
+    await expect(row.getByRole('cell', { name: 'Draft', exact: true })).toBeVisible();
     const openView = row.getByRole('button', { name: 'View aa-new-domain.example', exact: true });
     await openView.click();
     const view = page.getByRole('dialog', { name: 'aa-new-domain.example', exact: true });
@@ -335,6 +429,9 @@ test('Add, View and Edit use a domain-only catalog and scoped mutations while Al
     const edit = page.getByRole('dialog', { name: 'Edit Domain', exact: true });
     await expect(edit.getByRole('combobox', { name: 'Vendor', exact: true })).toHaveValue('Additional Registrar');
     await expect(edit.getByRole('combobox', { name: 'Product', exact: true })).toHaveValue('Domain Registration Plus');
+    await expect(edit.getByRole('combobox', { name: 'Subscription owner', exact: true })).toBeVisible();
+    await expect(edit.getByLabel('Purchase order number', { exact: true })).toBeVisible();
+    await expect(edit.getByText('Additional details', { exact: true })).toBeVisible();
     await edit.getByLabel('Domain name', { exact: true }).fill('aa-renamed-domain.example');
     await edit.getByRole('button', { name: 'Save Draft', exact: true }).click();
     await expect(edit).toBeHidden();
@@ -346,12 +443,63 @@ test('Add, View and Edit use a domain-only catalog and scoped mutations while Al
     await page.reload();
     await expect(table.getByRole('cell', { name: 'aa-renamed-domain.example', exact: true })).toBeVisible();
     await expect(table.getByRole('cell', { name: 'aa-new-domain.example', exact: true })).toHaveCount(0);
+    await addButton.click();
+    await add.getByLabel('Domain name', { exact: true }).fill('aa-renamed-domain.example');
+    await chooseOption(add, 'Vendor', 'Additional Registrar');
+    await product.click();
+    await expect(productOptions.getByRole('option')).toHaveText(['Domain Registration Plus']);
+    await productOptions.getByRole('option', { name: 'Domain Registration Plus', exact: true }).click();
+    await save.click();
+    await expect(add.getByText('Open the existing record.', { exact: true })).toBeVisible();
+    await expect(add.getByLabel('Domain name', { exact: true })).toHaveAttribute('aria-invalid', 'true');
+    expect(state.writes).toHaveLength(2);
+    await add.getByRole('button', { name: 'Cancel', exact: true }).click();
     await page.goto(allUrl);
     const all = page.getByRole('table', { name: 'Subscription register', exact: true });
     await expect(all.locator('tbody tr')).toHaveCount(2);
     await expect(all.getByRole('cell', { name: 'Website fixture', exact: true })).toBeVisible();
     await expect(all.getByRole('cell', { name: 'Software fixture', exact: true })).toBeVisible();
     await expect(all.getByRole('cell', { name: 'aa-renamed-domain.example', exact: true })).toHaveCount(0);
+});
+
+
+test('Add Domain filters Employee Name by BUH, division and department and saves its owner', async ({ page }) => {
+    const state = await useDomainResponses(page);
+    await page.goto(domainsUrl);
+    await page.getByRole('button', { name: 'Add Domain', exact: true }).click();
+    const add = page.getByRole('dialog', { name: 'Add Domain', exact: true });
+    const label = 'Employee Name';
+    const employee = add.getByRole('combobox', { name: label, exact: true });
+    const employeeList = add.getByRole('listbox', { name: label, exact: true });
+    const options = employeeList.getByRole('option');
+    await expect(employee).toBeDisabled();
+    await add.getByRole('combobox', { name: 'Organizational scope', exact: true }).selectOption('department');
+    await add.getByRole('combobox', { name: 'BUH', exact: true }).selectOption({ label: 'Rathinavel' });
+    await employee.click();
+    await expect(options).toHaveText(['Research Fixture (EMP-101)', 'Operations Fixture (EMP-102)', 'Other Division Fixture (EMP-103)']);
+    await employeeList.getByRole('option', { name: 'Other Division Fixture (EMP-103)', exact: true }).click();
+    await add.getByRole('combobox', { name: 'Division', exact: true }).selectOption({ label: 'Power Engineering (L)' });
+    await expect(employee).toHaveValue('');
+    await employee.click();
+    await expect(options).toHaveText(['Research Fixture (EMP-101)', 'Operations Fixture (EMP-102)']);
+    await employeeList.getByRole('option', { name: 'Operations Fixture (EMP-102)', exact: true }).click();
+    await add.getByRole('combobox', { name: 'Department', exact: true }).selectOption({ label: 'Research & Development (L)' });
+    await expect(employee).toHaveValue('');
+    await employee.click();
+    await expect(options).toHaveText(['Research Fixture (EMP-101)']);
+    await chooseOption(add, label, 'Research Fixture (EMP-101)', 'EMP-101');
+    await chooseOption(add, 'Product', 'Domain Registration Plus \u2014 Additional Registrar', 'Domain Registration Plus');
+    const name = 'employee-scope-fixture.example';
+    await add.getByRole('textbox', { name: 'Domain name', exact: true }).fill(name);
+    await add.getByRole('button', { name: 'Save Domain', exact: true }).click();
+    await expect(add).toBeHidden();
+    expect(state.writes.at(-1).draft).toMatchObject({ productId: 73, scopeType: 'department', scopeId: 32, ownerEmployeeId: 101 });
+    expect(state.writes.at(-1).draft).not.toHaveProperty('vendorId');
+    await page.reload();
+    await page.getByRole('button', { name: 'Edit ' + name, exact: true }).click();
+    const edit = page.getByRole('dialog', { name: 'Edit Domain', exact: true });
+    await expect(edit.getByRole('combobox', { name: 'Subscription owner', exact: true })).toHaveValue('Research Fixture');
+    await expect(edit.getByRole('combobox', { name: 'Department', exact: true })).toHaveValue('32');
 });
 
 test('Admin cancels an active domain through the shared lifecycle transition', async ({ page }) => {
@@ -361,7 +509,7 @@ test('Admin cancels an active domain through the shared lifecycle transition', a
     await page.getByRole('button', { name: 'Search', exact: true }).click();
     await page.getByRole('button', { name: 'View g-d-24.example' }).click();
     const dialog = page.getByRole('dialog', { name: 'g-d-24.example' });
-    await dialog.getByRole('tab', { name: 'Lifecycle' }).click();
+    await dialog.getByRole('tab', { name: 'Renewal History', exact: true }).click();
     await dialog.getByRole('button', { name: 'Cancel domain', exact: true }).click();
     await dialog.getByRole('checkbox', { name: 'I reviewed the financial impact.' }).check();
     await dialog.getByRole('textbox', { name: 'Reason' }).fill('Retire an unused registration');
@@ -371,6 +519,11 @@ test('Admin cancels an active domain through the shared lifecycle transition', a
     await expect(tableOf(page).getByRole('cell', { name: 'Cancelled', exact: true })).toBeVisible();
     expect(state.writes).toEqual([{ method: 'POST', action: 'cancel', id: 123,
         body: { confirmed: true, reason: 'Retire an unused registration', cancellationDate: nextRenewal } }]);
+    await page.getByRole('button', { name: 'View g-d-24.example' }).click();
+    await dialog.getByRole('tab', { name: 'Renewal History', exact: true }).click();
+    await dialog.getByRole('link', { name: 'Open renewal history' }).click();
+    await expect(page.getByRole('searchbox', { name: 'Search renewals' })).toHaveValue('g-d-24.example');
+    await expect(page.getByRole('row', { name: /g-d-24\.example.*Renewed/u })).toBeVisible();
 });
 
 test('All Subscriptions paginates and filters the non-domain collection', async ({ page }) => {

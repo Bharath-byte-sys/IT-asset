@@ -4,7 +4,6 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 're
 import { useSearchParams } from 'react-router-dom';
 import { subscriptionApi } from '../../../api/subscription.api.js';
 import { vendorApi } from '../../../api/vendor.api.js';
-import { DEFAULT_PAGE_SIZE } from '../../../components/common/usePagination.js';
 import { useRecordSessionError } from '../../auth/use-record-session-error.js';
 import { dashboardDestination } from '../../dashboard/dashboard-destination.js';
 import { AdminDataTable } from "./AdminDataTable.jsx";
@@ -14,7 +13,9 @@ import { SubscriptionEditor } from './SubscriptionEditor.jsx';
 import { SubscriptionDetailDialog } from './SubscriptionDetailDialog.jsx';
 import { SubscriptionRegisterFilters } from './SubscriptionRegisterFilters.jsx';
 import { SubscriptionSourceEntries } from './SubscriptionSourceEntries.jsx';
+import { SubscriptionSourceEntryEditor } from './SubscriptionSourceEntryEditor.jsx';
 import { displayedValue, statusLabel, subscriptionBillingLabel, subscriptionValues } from './subscriptionPresentation.js';
+import { groupSubscriptionRecords, subscriptionGroupAmounts } from './subscriptionRecordGroups.js';
 import './records.css';
 
 function productBillingType(product) {
@@ -42,6 +43,28 @@ const registerOrders = [
 ];
 const defaultRegisterOrder = registerOrders[0][0];
 
+const registerRequestPageSize = 100;
+
+async function loadRegister(signal, filters, selection) {
+    const [sort, direction] = selection.order.split(':');
+    const status = selection.status.toLowerCase().replace(/ /gu, '_') || undefined;
+    const loadPage = page => subscriptionApi.listSubscriptions(signal, {
+        filters: { ...filters, ...selection.commercial, status },
+        register: { q: selection.q || undefined, sort, direction, page, pageSize: registerRequestPageSize },
+    });
+    const first = await loadPage(1);
+    const items = new Map(first.items.map(item => [String(item.id), item]));
+    let canEditSourceEntries = first.actions?.editSourceEntries === true;
+    for (let page = 2; page <= first.pagination?.totalPages; page++) {
+        const next = await loadPage(page);
+        for (const item of next.items) items.set(String(item.id), item);
+        canEditSourceEntries ||= next.actions?.editSourceEntries === true;
+        if (next.pagination?.page !== page) break;
+    }
+    return { items: [...items.values()], serverFiltered: Boolean(first.pagination), actions: canEditSourceEntries
+        ? { ...first.actions, editSourceEntries: true } : first.actions };
+}
+
 
 export { useRecordSessionError };
 
@@ -55,17 +78,13 @@ function SubscriptionRegister({ definition, workspace }) {
 
 function SubscriptionRegisterPage({ definition, workspace, filters, clearDashboard }) {
     const handleSessionError = useRecordSessionError();
-    const [selection, setSelection] = useState({ q: '', status: statusLabel(filters.status), page: 1, order: defaultRegisterOrder });
+    const [selection, setSelection] = useState({ q: '', status: statusLabel(filters.status), order: defaultRegisterOrder });
     const [result, setResult] = useState(null);
+    const [refreshCount, setRefreshCount] = useState(0);
 
     useEffect(() => {
         const controller = new AbortController();
-        const [sort, direction] = selection.order.split(':');
-        const status = selection.status.toLowerCase().replace(/ /gu, '_') || undefined;
-        void subscriptionApi.listSubscriptions(controller.signal, {
-            filters: { ...filters, ...selection.commercial, status }, register: { q: selection.q || undefined, sort, direction,
-                page: selection.page, pageSize: DEFAULT_PAGE_SIZE },
-        }).then(data => {
+        void loadRegister(controller.signal, filters, selection).then(data => {
             if (!controller.signal.aborted) setResult({ selection, data });
         }).catch(error => {
             if (!controller.signal.aborted && !handleSessionError(error)) {
@@ -73,7 +92,7 @@ function SubscriptionRegisterPage({ definition, workspace, filters, clearDashboa
             }
         });
         return () => controller.abort();
-    }, [filters, selection, handleSessionError]);
+    }, [filters, selection, handleSessionError, refreshCount]);
 
     const loading = result?.selection !== selection;
     const error = loading ? null : result?.error;
@@ -81,30 +100,31 @@ function SubscriptionRegisterPage({ definition, workspace, filters, clearDashboa
     const records = (loading || error ? [] : data?.items ?? []).map(item => ({
         item, id: item.id, values: [...subscriptionValues(item), statusLabel(item.status)],
     }));
-    const page = !loading && !error ? data?.pagination : null;
-    const serverPagination = page && {
-        page: page.page, totalPages: page.totalPages, totalRecords: page.total,
-        firstRecord: page.total ? (page.page - 1) * page.pageSize + 1 : 0,
-        lastRecord: Math.min(page.page * page.pageSize, page.total),
-        setPage: value => setSelection(current => ({ ...current, page: value })),
-    };
-
     function change(field, value) {
-        setSelection(current => current[field] === value ? current : { ...current, [field]: value, page: 1 });
+        setSelection(current => current[field] === value ? current : { ...current, [field]: value });
     }
     function refresh() {
-        setSelection(current => ({ ...current }));
+        setRefreshCount(value => value + 1);
+    }
+    function refreshSourceEntries(item) {
+        setResult(current => {
+            if (current?.selection !== selection || !current.data) return current;
+            const items = current.data.items.map(record => String(record.id) === String(item.id)
+                ? { ...record, sourceEntries: item.sourceEntries, revision: item.revision } : record);
+            return { ...current, data: { ...current.data, items } };
+        });
+        refresh();
     }
     function clear() {
         if (clearDashboard) clearDashboard();
-        else setSelection({ q: '', status: '', page: 1, order: defaultRegisterOrder });
+        else setSelection({ q: '', status: '', order: defaultRegisterOrder });
     }
 
     return <RecordsPanel definition={definition} loading={loading} records={records} actions={error ? undefined : data?.actions}
-        handleSessionError={handleSessionError} onDraftSaved={refresh} error={error} retry={refresh}
-        workspace={workspace} clearDashboard={clearDashboard} serverPagination={serverPagination}
-        register={{ selection, change, clear, filters, apply: commercial =>
-            setSelection(current => ({ ...current, commercial, page: 1 })) }}/>;
+        handleSessionError={handleSessionError} onDraftSaved={refresh} onSourceEntriesSaved={refreshSourceEntries} error={error} retry={refresh}
+        workspace={workspace} clearDashboard={clearDashboard}
+        register={{ selection, change, clear, filters, serverFiltered: data?.serverFiltered, apply: commercial =>
+            setSelection(current => ({ ...current, commercial })) }}/>;
 }
 
 function ConnectedRecordSelection({ definition, page, workspace }) {
@@ -218,20 +238,98 @@ export function RecordActions({ name, canEdit, onView, onEdit, showEdit = true, 
     </div>;
 }
 
-function RecordRow({ columns, visibleIndexes, sourceColumnIndexes, record, searchTerm, nameIndex, canEdit, onView, onEdit, showEdit }) {
+
+const groupedRecordColumns = ['Subscription ID', 'BUH', 'Division', 'Department', 'Subscription Cost', 'Status'];
+
+function recordCell(column, value) {
+    return column === 'Status'
+        ? <span className="admin-records-status-badge">{displayedValue(value)}</span>
+        : displayedValue(value);
+}
+
+function SubscriptionRecordGroup({ records, columns, visibleIndexes, nameIndex, canEditRecord, onView, onEdit }) {
+    const [expanded, setExpanded] = useState(false);
+    const tableId = useId();
+    const headingId = useId();
+    const { values } = records[0];
+    const name = values[nameIndex];
+    const heading = 'Subscription records (' + records.length + ')';
+    const { amounts, missing } = subscriptionGroupAmounts(records);
+
+    function summaryCell(column, index) {
+        if (column === 'Subscription Cost') return amounts.length ? <>
+            {amounts.map(amount => <div key={amount.key}>
+                {amount.equation}<strong>{amount.sum}</strong>
+                {amount.note && <small className="subscription-source-reference">{amount.note}</small>}
+            </div>)}
+            {missing > 0 && <small className="subscription-source-reference">Amount unavailable for {missing}</small>}
+        </> : 'Not available';
+        if (['Subscription Name', 'Vendor Name', 'Product Name'].includes(column)
+            || (['Billing Cycle', 'Status'].includes(column) && records.every(record => record.values[index] === values[index]))) {
+            return recordCell(column, values[index]);
+        }
+        return displayedValue(null);
+    }
+
+    return <>
+        <tr>
+            {visibleIndexes.map(index => <td key={columns[index]}>
+                {summaryCell(columns[index], index)}
+                {index === nameIndex && <button className="admin-records-button subscription-source-toggle" type="button"
+                    aria-expanded={expanded} aria-controls={expanded ? tableId : undefined} aria-label={heading + ' for ' + name}
+                    onClick={() => setExpanded(value => !value)}>
+                    <ChevronDown size={16} aria-hidden="true"/> {heading}
+                </button>}
+            </td>)}
+            <td/>
+        </tr>
+        {expanded && <tr className="subscription-source-row">
+            <td colSpan={visibleIndexes.length + 1} className="subscription-record-group-content">
+                <section id={tableId} aria-labelledby={headingId}>
+                    <h3 id={headingId} className="admin-sr-only">{heading}</h3>
+                    <table className="admin-data-table subscription-source-table" aria-labelledby={headingId}>
+                        <thead><tr>{[...groupedRecordColumns, 'Actions'].map(column => <th key={column} scope="col">{column}</th>)}</tr></thead>
+                        <tbody>{records.map(record => {
+                            const actionName = record.item.subscriptionName + ' (#' + record.id + ')';
+                            const canEdit = canEditRecord(record.item);
+                            return <tr key={record.id}>
+                                {groupedRecordColumns.map(column => <td key={column}>
+                                    {recordCell(column, record.values[columns.indexOf(column)])}
+                                </td>)}
+                                <td><RecordActions name={actionName} canEdit={canEdit} showEdit={canEdit}
+                                    onView={event => onView(actionName, event.currentTarget, record.values, record.item)}
+                                    onEdit={event => onEdit(event.currentTarget, record.item)}/></td>
+                            </tr>;
+                        })}</tbody>
+                    </table>
+                </section>
+            </td>
+        </tr>}
+    </>;
+}
+
+function RecordRow({ columns, visibleIndexes, sourceColumnIndexes, record, searchTerm, nameIndex, canEdit, onView, onEdit, showEdit,
+    canCorrectSourceEntries, onSourceEntriesSaved, handleSessionError, workspace }) {
     const { values, entries, autoExpand } = record;
     const name = values[nameIndex];
     const accountListId = useId();
     const [expansion, setExpansion] = useState(null);
+    const [sourceEdit, setSourceEdit] = useState(null);
+    const toggleRef = useRef(null);
     const expanded = entries.length > 0 && (expansion?.searchTerm === searchTerm ? expansion.expanded : autoExpand);
+
+    function closeSourceEditor() {
+        setSourceEdit(null);
+        requestAnimationFrame(() => (sourceEdit.trigger.isConnected ? sourceEdit.trigger : toggleRef.current)
+            ?.focus({ preventScroll: true }));
+    }
 
     return <>
         <tr>
             {values.map((value, index) => visibleIndexes.includes(index) && <td key={columns[index]}>
-                {columns[index] === 'Status'
-                    ? <span className="admin-records-status-badge">{displayedValue(value)}</span> : displayedValue(value)}
+                {recordCell(columns[index], value)}
                 {index === nameIndex && entries.length > 0 && <button className="admin-records-button subscription-source-toggle"
-                    type="button" aria-expanded={expanded} aria-controls={expanded ? accountListId : undefined}
+                    type="button" ref={toggleRef} aria-expanded={expanded} aria-controls={expanded ? accountListId : undefined}
                     aria-label={'Source entries (' + entries.length + ') for ' + name}
                     onClick={() => setExpansion({ searchTerm, expanded: !expanded })}>
                     <ChevronDown size={16} aria-hidden="true"/> Source entries ({entries.length})
@@ -244,14 +342,20 @@ function RecordRow({ columns, visibleIndexes, sourceColumnIndexes, record, searc
         {expanded && <tr className="subscription-source-row">
             <td colSpan={visibleIndexes.length + 1}>
                 <SubscriptionSourceEntries id={accountListId} entries={entries}
-                    subscriptionFields={sourceColumnIndexes.map(index => [columns[index], values[index]])}/>
+                    subscriptionFields={sourceColumnIndexes.map(index => [columns[index], values[index]])}
+                    onEdit={canCorrectSourceEntries ? (trigger, entry) => setSourceEdit({
+                        trigger, subscription: record.item, entries: entry ? [entry] : record.item.sourceEntries, bulk: !entry,
+                    }) : undefined}/>
+                {sourceEdit && <SubscriptionSourceEntryEditor subscription={sourceEdit.subscription} workspace={workspace}
+                    entries={sourceEdit.entries} bulk={sourceEdit.bulk} onClose={closeSourceEditor} handleSessionError={handleSessionError}
+                    onSaved={item => { closeSourceEditor(); onSourceEntriesSaved(item); }}/>}
             </td>
         </tr>}
     </>;
 }
 
 function RecordsPanel({ definition, loading, records, actions, error, retry, handleSessionError, onDraftSaved, workspace, productEditor,
-    clearDashboard, serverPagination, register }) {
+    clearDashboard, register, onSourceEntriesSaved }) {
     const [input, setInput] = useState('');
     const [localQuery, setQuery] = useState('');
     const [localFilter, setFilter] = useState('');
@@ -285,16 +389,17 @@ function RecordsPanel({ definition, loading, records, actions, error, retry, han
     const matchesSearch = value => value != null && String(value).toLowerCase().includes(searchTerm);
     const billingTypes = productEditor ? [...new Set(records?.map(record => productBillingType(record.item)))].sort() : [];
     const visibleRecords = records?.flatMap(record => {
-        if (!serverPagination && filter && record.values.at(-1) !== filter) return [];
+        if (!register?.serverFiltered && filter && record.values.at(-1) !== filter) return [];
         if (billingFilter && productBillingType(record.item) !== billingFilter) return [];
         const entries = record.item.sourceEntries ?? [];
         const matchingEntries = searchTerm ? entries.filter(entry => Object.values(entry).some(matchesSearch)) : [];
         if (!searchTerm || record.values.some(matchesSearch) || (productEditor && (matchesSearch(record.item.defaultBillingType) || String(record.item.id) === searchTerm.trim()))
-            || (serverPagination && !matchingEntries.length)) {
+            || (register?.serverFiltered && !matchingEntries.length)) {
             return [{ ...record, entries, autoExpand: matchingEntries.length > 0 }];
         }
         return matchingEntries.length > 0 ? [{ ...record, entries: matchingEntries, autoExpand: true }] : [];
     }) ?? [];
+    const groups = register ? groupSubscriptionRecords(visibleRecords) : new Map(visibleRecords.map(record => [record.id, [record]]));
     const hasCommercial = Object.values(register?.selection.commercial ?? {}).some(Boolean);
     const emptyTitle = loading ? 'Loading ' + subject + '\u2026'
         : !connected ? 'No data connected yet'
@@ -354,6 +459,10 @@ function RecordsPanel({ definition, loading, records, actions, error, retry, han
         }
         searchRef.current?.focus();
     }
+    function canEditRecord({ status, isDemo, isDemoLicense }) {
+        return Boolean(canEditProducts || (draftEditor && (status === 'draft' ? actions?.edit === true
+            : status === 'active' && isDemo !== true && isDemoLicense !== true && actions?.editActive === true)));
+    }
     return (<section className="admin-records-card" aria-labelledby={headingId}>
       <div className="admin-records-header">
         <div>
@@ -396,19 +505,23 @@ function RecordsPanel({ definition, loading, records, actions, error, retry, han
 
 
       {savedStatus && <p className="admin-records-save-status" role="status">{savedStatus}</p>}
-      <AdminDataTable headingId={headingId} columns={tableColumns} loading={loading} serverPagination={serverPagination}
-          paginationKey={JSON.stringify([query, filter, billingFilter])}
+      <AdminDataTable headingId={headingId} columns={tableColumns} loading={loading}
+          paginationKey={JSON.stringify([query, filter, billingFilter, register?.selection.order, register?.selection.commercial])}
           descriptionId={visibleRecords.length ? undefined : statusId} className={('admin-records-table ' + tableClassName).trim()} scrollClassName="admin-records-table-scroll">
-        {visibleRecords.map(record => {
-            const { status } = record.item;
-            const isDemo = record.item.isDemo === true || record.item.isDemoLicense === true;
-            const isDraft = status === 'draft';
-            const canEdit = Boolean(canEditProducts || (draftEditor
-                && (isDraft ? actions?.edit === true : status === 'active' && !isDemo && actions?.editActive === true)));
-            // Opening purchase, submission and activation are actions inside Add/Edit Subscription (Design §7.4).
+        {[...groups].map(([key, members]) => {
+            if (members.length > 1) return <SubscriptionRecordGroup key={key} records={members} columns={columns}
+                visibleIndexes={visibleIndexes} nameIndex={nameIndex} canEditRecord={canEditRecord} onView={showAction} onEdit={showEditor}/>;
+            const [record] = members;
+            const canEdit = canEditRecord(record.item);
             return <RecordRow key={record.id} columns={columns} visibleIndexes={visibleIndexes} record={record}
                 sourceColumnIndexes={sourceColumnIndexes} nameIndex={nameIndex} searchTerm={searchTerm} onView={showAction} onEdit={showEditor}
-                showEdit={productEditor || draftEditor ? canEdit : !managerCatalog} canEdit={canEdit}/>;
+                showEdit={productEditor || draftEditor ? canEdit : !managerCatalog} canEdit={canEdit}
+                canCorrectSourceEntries={Boolean(register && actions?.editSourceEntries === true
+                    && record.item.canCorrectSourceEntries === true)}
+                workspace={workspace} handleSessionError={handleSessionError} onSourceEntriesSaved={item => {
+                    onSourceEntriesSaved(item);
+                    setSavedStatus('Source entries saved.');
+                }}/>;
         })}
       </AdminDataTable>
       {error ? (
@@ -481,7 +594,8 @@ function RecordsPanel({ definition, loading, records, actions, error, retry, han
                       : 'Subscription submitted for approval.');
               } else {
                   onDraftSaved(item);
-                  setSavedStatus(item.status === 'active' ? 'Subscription details saved.' : 'Subscription draft saved.');
+                  setSavedStatus(!editor.record ? 'Subscription saved.'
+                      : item.status === 'active' ? 'Subscription details saved.' : 'Subscription draft saved.');
               }
               closeEditor();
           }}/>}

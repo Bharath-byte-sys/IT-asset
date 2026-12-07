@@ -60,10 +60,10 @@ async function seed(db, password) {
   const [category] = await db('product_categories').insert({ category_name: 'Fixture software' });
   const [product] = await db('products').insert({ vendor_id: vendor, category_id: category, product_name: 'Fixture product' });
   const [license] = await db('license_types').insert({ code: 'TMP-LIC', name: 'Fixture Named License', is_exclusive: false });
-  return { ...users, department, vendor, product, license };
+  return { ...users, buh, division, department, vendor, product, license };
 }
 
-test('approval settings and an independent purchase decision survive React reload in isolated MySQL', {
+test('a minimal browser draft and independent purchase approval survive reload in isolated MySQL', {
   skip: process.env.APPROVAL_UI_MYSQL_TEST !== '1',
   timeout: 150000,
 }, async t => {
@@ -166,17 +166,95 @@ test('approval settings and an independent purchase decision survive React reloa
     const today = new Date().toISOString().slice(0, 10);
     const renewal = new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10);
     const subscriptionName = 'Fixture Browser Subscription';
-    const { item: draft } = await post(manager, '/subscriptions', {
-      subscriptionName, vendorId: fixture.vendor, productId: fixture.product, billingCycle: 'monthly',
-      scopeType: 'department', scopeId: fixture.department, ownerEmployeeId: fixture.it_manager.employee,
-      responsibleManagerUserId: fixture.it_manager.id, planName: 'Fixture plan',
-      startDate: today, billingStartDate: today, renewalDate: renewal,
-    }, 201);
     const managerPage = await manager.newPage();
     await managerPage.goto('/dashboard/it-manager/subscriptions');
-    await managerPage.getByRole('button', { name: 'Edit ' + subscriptionName }).click();
+    async function choose(dialog, name, choice) {
+      await dialog.getByRole('combobox', { name, exact: true }).click();
+      await dialog.getByRole('listbox', { name, exact: true }).getByRole('option', { name: choice, exact: true }).click();
+    }
+
+    await managerPage.getByRole('button', { name: 'Add Subscription', exact: true }).click();
+    const add = managerPage.getByRole('dialog', { name: 'Add Subscription' });
+    await expect(add.getByText(/Additional details|Purchase and activation|Subscription configuration/iu)).toHaveCount(0);
+    await expect(add.getByRole('button', { name: /Submit for Approval|Save & Activate/u })).toHaveCount(0);
+    await expect(add.getByRole('combobox', { name: 'Subscription owner', exact: true })).toHaveCount(0);
+    await expect(add.getByRole('combobox', { name: 'Responsible IT manager', exact: true })).toHaveCount(0);
+    await add.getByLabel('Subscription name', { exact: true }).fill(subscriptionName);
+    await choose(add, 'Vendor', 'Fixture vendor');
+    await choose(add, 'Product', 'Fixture product');
+    await expect(add.getByRole('combobox', { name: 'Billing cycle', exact: true })).toHaveValue('');
+    await expect(add.getByRole('combobox', { name: 'Organizational scope', exact: true })).toHaveValue('unassigned');
+    await expect(add.getByRole('combobox', { name: 'Currency', exact: true })).toHaveValue('');
+    await expect(add.getByLabel('Monthly amount', { exact: true })).toHaveValue('');
+    await expect(add.getByRole('button', { name: 'Save', exact: true })).toBeEnabled();
+    const creation = managerPage.waitForResponse(response => response.request().method() === 'POST'
+      && new URL(response.url()).pathname === '/api/v1/subscriptions');
+    await add.getByRole('button', { name: 'Save', exact: true }).click();
+    const createdDraft = await creation;
+    assert.equal(createdDraft.status(), 201);
+    const { item: draft } = await createdDraft.json();
+    assert.equal(draft.status, 'draft');
+    assert.equal(draft.cost, null);
+    assert.equal(draft.sourceCost, null);
+    assert.equal(draft.billingCycle, null);
+    assert.equal(draft.purchaseDraft, undefined);
+    assert.deepEqual(await db('subscriptions').where('id', draft.id).first('status', 'vendor_id', 'product_id',
+      'buh_id', 'division_id', 'department_id', 'owner_employee_id', 'responsible_it_manager_user_id'), {
+      status: 'draft', vendor_id: fixture.vendor, product_id: fixture.product, buh_id: null, division_id: null,
+      department_id: null, owner_employee_id: null, responsible_it_manager_user_id: null,
+    });
+    const terms = await db('subscription_terms').where('subscription_id', draft.id)
+      .select('id', 'status', 'billing_cycle', 'plan_name', 'billing_start_date', 'start_date', 'end_date', 'renewal_date');
+    assert.equal(terms.length, 1);
+    const [{ id: draftTermId, ...termFields }] = terms;
+    assert.deepEqual(termFields, {
+      status: 'current', billing_cycle: null, plan_name: null, billing_start_date: null,
+      start_date: null, end_date: null, renewal_date: null,
+    });
+    const duplicate = await post(manager, '/subscriptions',
+      { subscriptionName, vendorId: fixture.vendor, productId: fixture.product }, 409);
+    assert.equal(duplicate.error.code, 'SUBSCRIPTION_ALREADY_EXISTS');
+    assert.deepEqual(await db('subscriptions').where('subscription_name', subscriptionName).pluck('id'), [draft.id]);
+    assert.equal(await db('subscription_financial_history as history')
+      .join('subscription_terms as term', 'term.id', 'history.subscription_term_id')
+      .where('term.subscription_id', draft.id).first('history.id'), undefined);
+    for (const table of ['subscription_license_pools', 'approval_requests']) {
+      assert.equal(await db(table).where('subscription_id', draft.id).first('id'), undefined);
+    }
+
+    await managerPage.getByRole('button', { name: 'View ' + subscriptionName }).click();
+    const view = managerPage.getByRole('dialog', { name: subscriptionName });
+    await expect(view.getByText('Fixture vendor', { exact: true })).toBeVisible();
+    await expect(view.getByText('Draft', { exact: true })).toBeVisible();
+    await view.getByRole('button', { name: 'Edit Draft', exact: true }).click();
     const editor = managerPage.getByRole('dialog', { name: 'Edit Subscription' });
-    await editor.getByText('Purchase and activation', { exact: true }).click();
+    for (const [name, value] of [['Billing cycle', 'monthly'], ['Organizational scope', 'department'],
+      ['BUH', String(fixture.buh)], ['Division', String(fixture.division)], ['Department', String(fixture.department)]]) {
+      await editor.getByRole('combobox', { name, exact: true }).selectOption(value);
+    }
+    await editor.getByText('Source cost information', { exact: true }).click();
+    await editor.getByRole('combobox', { name: 'Currency', exact: true }).selectOption('USD');
+    await choose(editor, 'Subscription owner', 'Fixture Manager');
+    await choose(editor, 'Responsible IT manager', 'Fixture Manager');
+    await editor.getByLabel('Plan name', { exact: true }).fill('Fixture plan');
+    await editor.getByLabel('Subscription start date', { exact: true }).fill(today);
+    await editor.getByLabel('Billing start date', { exact: true }).fill(today);
+    await editor.getByLabel('Renewal date', { exact: true }).fill(renewal);
+    await editor.getByRole('button', { name: 'Save as Draft', exact: true }).click();
+    await expect(editor).toHaveCount(0);
+    await managerPage.reload();
+    await managerPage.getByRole('button', { name: 'Edit ' + subscriptionName }).click();
+    await expect(editor.getByLabel('Plan name', { exact: true })).toHaveValue('Fixture plan');
+    await expect(editor.getByRole('combobox', { name: 'Billing cycle', exact: true })).toHaveValue('monthly');
+    await expect(editor.getByRole('combobox', { name: 'Department', exact: true })).toHaveValue(String(fixture.department));
+    await expect(editor.getByRole('combobox', { name: 'Subscription owner', exact: true })).toHaveValue('Fixture Manager');
+    assert.deepEqual(await db('subscription_terms').where('subscription_id', draft.id).select('id', 'billing_cycle'),
+      [{ id: draftTermId, billing_cycle: 'monthly' }]);
+    await expect(editor.getByRole('combobox', { name: 'Responsible IT manager', exact: true })).toHaveValue('Fixture Manager');
+    await editor.getByText('Source cost information', { exact: true }).click();
+    await expect(editor.getByRole('combobox', { name: 'Currency', exact: true })).toHaveValue('USD');
+    await expect(editor.getByLabel('Monthly amount', { exact: true })).toHaveValue('');
+    await expect(editor.getByRole('group', { name: 'Purchase and activation', exact: true })).toBeVisible();
     await editor.getByRole('combobox', { name: 'License type', exact: true }).selectOption(String(fixture.license));
     await editor.getByLabel('Purchased quantity').fill('2');
     await editor.getByLabel('Unit price', { exact: true }).fill('10.00');

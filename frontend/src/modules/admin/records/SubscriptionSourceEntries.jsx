@@ -1,4 +1,6 @@
 import { useId } from 'react';
+import { Pencil } from 'lucide-react';
+import { ActionIconButton } from '../../../components/common/ActionIconButton.jsx';
 import { displayedValue, formatSubscriptionMoney, subscriptionBillingLabel } from './subscriptionPresentation.js';
 
 const columns = ['Domain ID or email', 'Billing cycle', 'Original INR', 'Original USD',
@@ -16,19 +18,26 @@ function SourceAmounts({ currency, amounts }) {
     return formatted.length ? formatted : noValue;
 }
 
-export function SubscriptionSourceEntries({ id, entries, scrollable = false, subscriptionFields = [], hideHeading = false }) {
+export function SubscriptionSourceEntries({ id, entries, scrollable = false, subscriptionFields = [], hideHeading = false, onEdit }) {
     const headingId = useId();
     const noteId = useId();
+    const hasCorrections = entries.some(entry => entry.corrected === true);
+    const entryColumns = hasCorrections ? columns.map(column => column.replace(/^Original /u, 'Source ')) : columns;
+    const heading = <h3 id={headingId} className={hideHeading ? 'admin-sr-only' : undefined}>Source entries ({entries.length})</h3>;
     return <section className="subscription-source-entries" id={id} aria-labelledby={headingId}>
-        <h3 id={headingId} className={hideHeading ? 'admin-sr-only' : undefined}>Source entries ({entries.length})</h3>
-        <p id={noteId}>Unverified source amounts. INR and USD are shown as recorded.
+        {onEdit ? <div className="admin-records-actions">
+            {heading}
+            <button className="admin-records-button" type="button" aria-haspopup="dialog"
+                onClick={event => onEdit(event.currentTarget)}>Edit All</button>
+        </div> : heading}
+        <p id={noteId}>{hasCorrections ? 'Unverified source amounts include saved corrections.' : 'Unverified source amounts. INR and USD are shown as recorded.'}
             {subscriptionFields.length > 0 && ' Subscription details and seats apply to the whole subscription.'}
         </p>
         <div className={scrollable ? 'admin-data-table-scroll' : undefined}
             role={scrollable ? 'region' : undefined} aria-label={scrollable ? 'Source entry columns' : undefined}
             tabIndex={scrollable ? 0 : undefined}>
             <table className="admin-data-table subscription-source-table" aria-labelledby={headingId} aria-describedby={noteId}>
-                <thead><tr>{[...columns, ...subscriptionFields.map(([label]) => label)]
+                <thead><tr>{[...entryColumns, ...subscriptionFields.map(([label]) => label), ...(onEdit ? ['Actions'] : [])]
                     .map(column => <th key={column} scope="col">{column}</th>)}</tr></thead>
                 <tbody>{entries.map(entry => <tr key={entry.sourceKey}>
                     <td><span>{sourceValue(entry.identifier)}</span>
@@ -51,6 +60,9 @@ export function SubscriptionSourceEntries({ id, entries, scrollable = false, sub
                     <td>{sourceValue(entry.sourceHead)}</td>
                     <td>{sourceValue(entry.financeTerms)}</td>
                     {subscriptionFields.map(([label, value]) => <td key={label}>{displayedValue(value)}</td>)}
+                    {onEdit && <td><ActionIconButton icon={Pencil} label="Edit"
+                        aria-label={'Edit source entry ' + entry.sourceKey} aria-haspopup="dialog"
+                        onClick={event => onEdit(event.currentTarget, entry)}/></td>}
                 </tr>)}</tbody>
             </table>
         </div>

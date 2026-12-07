@@ -31,7 +31,10 @@ async function save(method, id, draft, basePath = subscriptionPath) {
     const { data } = await apiClient[method](path, draft, { headers: { 'X-CSRF-Token': csrfToken } });
     const item = itemOf(data, id);
     const savedCenterId = item.costCenterId == null ? null : Number(item.costCenterId);
-    if (item.status !== 'draft' || Number(item.vendorId) !== draft.vendorId || Number(item.productId) !== draft.productId
+    const savedVendorId = Number(item.vendorId);
+    const confirmVendor = method !== 'post' || draft.vendorId != null;
+    if (item.status !== 'draft' || !Number.isSafeInteger(savedVendorId) || savedVendorId < 1
+        || (confirmVendor && savedVendorId !== draft.vendorId) || Number(item.productId) !== draft.productId
         || (Object.hasOwn(draft, 'costCenterId') && savedCenterId !== draft.costCenterId)) {
         throw new Error('The API did not confirm the saved draft. Refresh the directory before retrying.');
     }
@@ -43,6 +46,17 @@ async function updateCommercialMetadata(id, metadata, basePath = subscriptionPat
     const path = basePath + '/' + encodeURIComponent(id);
     const { data } = await apiClient.patch(path, metadata, { headers: { 'X-CSRF-Token': csrfToken } });
     return itemOf(data, id);
+}
+
+async function updateSourceEntries(id, revision, entries) {
+    const { data: { csrfToken } } = await apiClient.get('/auth/csrf');
+    const path = subscriptionPath + '/' + encodeURIComponent(id) + '/source-entries';
+    const { data } = await apiClient.patch(path, { revision, entries }, { headers: { 'X-CSRF-Token': csrfToken } });
+    const item = itemOf(data, id);
+    if (!Array.isArray(item.sourceEntries) || typeof item.revision !== 'string' || !item.revision) {
+        throw new Error('The API did not confirm the saved source entries. Reopen the subscription before retrying.');
+    }
+    return item;
 }
 
 async function activateLicensePurchase(id, purchase) {
@@ -86,6 +100,7 @@ export const subscriptionApi = {
     previewOpeningPurchase,
     submitForApproval,
     updateCommercialMetadata,
+    updateSourceEntries,
     createDraft: draft => save('post', null, draft),
     updateDraft: (id, draft) => save('patch', id, draft),
 };

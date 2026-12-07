@@ -238,12 +238,12 @@ test('Manager submits their saved draft with purchase terms, sees the pending lo
     await expect(purchase.getByRole('button', { name: 'Save & Activate' })).toHaveCount(0);
     const today = new Date().toISOString().slice(0, 10);
     const future = new Date(Date.now() + 86_400_000 * 30).toISOString().slice(0, 10);
-    await purchase.getByText('Subscription configuration', { exact: true }).click();
+    await expect(purchase.getByRole('group', { name: 'Subscription configuration' })).toBeVisible();
     await purchase.getByLabel('Plan name', { exact: true }).fill('Professional');
     await purchase.getByLabel('Subscription start date', { exact: true }).fill(today);
     await purchase.getByLabel('Billing start date', { exact: true }).fill(today);
     await purchase.getByLabel('Renewal date', { exact: true }).fill(future);
-    await purchase.getByText('Purchase and activation', { exact: true }).click();
+    await expect(purchase.getByRole('group', { name: 'Purchase and activation' })).toBeVisible();
     await purchase.getByRole('combobox', { name: 'License type', exact: true }).selectOption('71');
     await purchase.getByLabel('Purchased quantity').fill('6');
     await purchase.getByLabel('Unit price', { exact: true }).fill('12.00');
@@ -257,8 +257,10 @@ test('Manager submits their saved draft with purchase terms, sees the pending lo
     await expect(page.getByRole('button', { name: 'Edit Engineering Service' })).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'Submit Engineering Service for approval' })).toHaveCount(0);
     await page.getByRole('button', { name: 'View Engineering Service' }).click();
-    await expect(page.getByRole('heading', { name: 'Approval & History' })).toBeVisible();
-    await page.getByRole('link', { name: 'Request #101' }).click();
+    const view = page.getByRole('dialog', { name: 'Engineering Service' });
+    await view.getByRole('tab', { name: 'Approval History', exact: true }).click();
+    await expect(view.getByRole('heading', { name: 'Approval & History' })).toBeVisible();
+    await view.getByRole('link', { name: 'Request #101' }).click();
     await expect(page).toHaveURL(new RegExp(section + '\\?requestId=101$'));
     await expect(dialog(page).getByText('USD 72.00', { exact: true })).toBeVisible();
     await expect(dialog(page).getByRole('button', { name: /^(Approve|Reject|Send Back)$/u })).toHaveCount(0);

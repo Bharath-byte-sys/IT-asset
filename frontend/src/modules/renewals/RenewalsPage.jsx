@@ -87,18 +87,19 @@ function RenewalRow({ item, onView }) {
 export function RenewalsPage({ workspace }) {
     const [params, setParams] = useSearchParams();
     const scope = dashboardDestination(params);
+    const query = (params.get('q') ?? '').trim().slice(0, 255);
     const window = queryChoice(params, 'days', ['7', '15', '30', '60']) ||
         queryChoice(params, 'renewalStatus', ['expired']);
-    return <RenewalSelection key={JSON.stringify([scope, window])} workspace={workspace} scope={scope} window={window}
-        onClear={() => setParams({})}/>;
+    return <RenewalSelection key={JSON.stringify([scope, window, query])} workspace={workspace} scope={scope} window={window}
+        query={query} onClear={() => setParams(query ? { q: query } : {})}/>;
 }
 
-function RenewalSelection({ workspace, scope, window, onClear }) {
+function RenewalSelection({ workspace, scope, window, query, onClear }) {
     const heading = useId();
     const headingElement = useRef(null);
     const opener = useRef(null);
     const handleSessionError = useRecordSessionError();
-    const [draft, setDraft] = useState(() => ({ ...emptyFilters, ...scope }));
+    const [draft, setDraft] = useState(() => ({ ...emptyFilters, ...scope, q: query }));
     const [request, setRequest] = useState(() => ({ page: 1, window, filters: draft }));
     const [result, setResult] = useState(null);
     const [selection, setSelection] = useState(null);

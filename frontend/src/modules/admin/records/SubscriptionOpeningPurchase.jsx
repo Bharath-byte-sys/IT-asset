@@ -148,7 +148,7 @@ export function readOpeningPurchase(value, {
 
 // The purchase inputs. Standalone forms own plan, cycle and renewal; an embedded section takes them from the draft.
 export function OpeningPurchaseFields({
-    item, types, seatless, preparation = false, submission = false, domain = false, embedded = false,
+    item, types, seatless, preparation = false, submission = false, domain = false, embedded = false, simplify = false,
     billingCycle: draftCycle, defaultCurrency, defaultLicenseTypeId, handleSessionError, disabled = false, onDraftChanged,
 }) {
     const today = currentUtcDate();
@@ -246,7 +246,7 @@ export function OpeningPurchaseFields({
             <input name="planName" defaultValue={item.planName ?? ''} required maxLength={255} autoFocus/>
         </label>}
         {!seatless && <>
-        {(!preparation || choices.length > 0) && <div className="subscription-form-row">
+        {(!preparation || choices.length > 0 || simplify) && <div className="subscription-form-row">
             <label>License type
                 <select name="licenseTypeId" required={required} disabled={!choices.length} value={selectedType}
                     onChange={event => setLicenseType(event.target.value)}>
@@ -323,7 +323,7 @@ export function OpeningPurchaseFields({
             <input type="number" name="billingMonths" inputMode="numeric" step="1" defaultValue={saved.billingMonths ?? ''}/>
         </label> : <BillingMonthsField savedMonths={saved.billingMonths}/>)}
         </>}
-        {preparation ? <details className="subscription-form-section"><summary>Optional financial terms</summary>
+        {preparation || simplify ? <details className="subscription-form-section"><summary>Optional financial terms</summary>
             <div className="subscription-form-section-fields">{adjustments}</div>
         </details> : adjustments}
         <div className="subscription-form-row">

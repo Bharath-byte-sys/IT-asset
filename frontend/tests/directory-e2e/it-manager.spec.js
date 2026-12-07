@@ -354,7 +354,7 @@ test('staff dashboard applies cascading filters and projects the matching drill-
     await page.getByRole('link', { name: 'View Total Active Subscriptions' }).click();
     await expect.poll(() => state.calls.filter(call => call.path === '/subscriptions').at(-1)?.query).toEqual({
         buhId: '7', divisionId: '8', departmentId: '9', vendorId: '1', status: 'active',
-        page: '1', pageSize: '15', sort: 'subscriptionName', direction: 'asc',
+        page: '1', pageSize: '100', sort: 'subscriptionName', direction: 'asc',
     });
     await page.goBack();
     await expect(monthly.getByText('USD 25.00')).toBeVisible();
@@ -393,14 +393,15 @@ test('Manager browses all 17 non-domain and 31 domain fixture records and saves 
     await add.getByLabel('Subscription name').fill('A Manager saved fixture');
     await chooseOption(add, 'Vendor', vendor.vendorName);
     await chooseOption(add, 'Product', product.productName);
+    await add.getByRole('combobox', { name: 'Billing cycle', exact: true }).selectOption('monthly');
     await add.getByRole('combobox', { name: 'Organizational scope', exact: true }).selectOption('department');
     await add.getByRole('combobox', { name: 'BUH', exact: true }).selectOption(String(buh.id));
     await add.getByRole('combobox', { name: 'Division', exact: true }).selectOption(String(division.id));
     await add.getByRole('combobox', { name: 'Department', exact: true }).selectOption(String(department.id));
     await expect(add.getByRole('button', { name: /activate|submit for approval|archive/i })).toHaveCount(0);
-    await add.getByRole('button', { name: 'Save as Draft' }).click();
+    await add.getByRole('button', { name: 'Save', exact: true }).click();
     await expect(register.getByText('A Manager saved fixture', { exact: true })).toBeVisible();
-    expect(state.writes[0].payload).toMatchObject({ scopeType: 'department', scopeId: department.id });
+    expect(state.writes[0].payload).toMatchObject({ billingCycle: 'monthly', scopeType: 'department', scopeId: department.id });
     await page.getByRole('button', { name: 'Edit A Manager saved fixture' }).click();
     const edit = page.getByRole('dialog', { name: 'Edit Subscription' });
     await edit.getByLabel('Subscription name').fill('A Manager updated fixture');
@@ -429,18 +430,22 @@ test('Manager browses all 17 non-domain and 31 domain fixture records and saves 
     await addDomain.getByLabel('Domain name').fill('new-fixture-domain.test');
     await chooseOption(addDomain, 'Vendor', domainVendor.vendorName);
     await chooseOption(addDomain, 'Product', domainProduct.productName);
-    await addDomain.getByRole('button', { name: 'Save Draft' }).click();
+    await addDomain.getByRole('combobox', { name: 'Currency', exact: true }).selectOption('INR');
+    await addDomain.getByRole('button', { name: 'Save Domain', exact: true }).click();
     await expect(page.getByText('Domain draft saved.', { exact: true })).toBeVisible();
     await page.getByRole('searchbox', { name: 'Search domains' }).fill('new-fixture-domain.test');
     await page.getByRole('button', { name: 'Search', exact: true }).click();
     await page.getByRole('button', { name: 'Edit new-fixture-domain.test' }).click();
     const editDomain = page.getByRole('dialog', { name: 'Edit Domain' });
+    await expect(editDomain.getByRole('combobox', { name: 'Currency', exact: true })).toHaveValue('INR');
+    await expect(editDomain.getByLabel('Monthly amount', { exact: true })).toHaveValue('');
     await editDomain.getByLabel('Domain name').fill('updated-fixture-domain.test');
     await editDomain.getByRole('button', { name: 'Save Draft' }).click();
     await expect(editDomain).not.toBeVisible();
     expect(state.writes.slice(-2).map(({ path, method }) => [path, method])).toEqual([
         ['/subscriptions/domains', 'POST'], ['/subscriptions/domains/200', 'PATCH'],
     ]);
+    expect(state.writes.slice(-2).map(({ payload }) => payload.sourceCost)).toEqual([{ currency: 'INR' }, { currency: 'INR' }]);
 });
 
 test('Manager vendor and product catalogs expose View, Search and Filter without mutation controls', async ({ page }) => {

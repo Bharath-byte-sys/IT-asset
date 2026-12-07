@@ -6,6 +6,7 @@ const { Router } = require('express');
 const { authenticate } = require('../../middleware/authenticate.js');
 const { authorize } = require('../../middleware/authorize.js');
 const { authOrigin, cookieSettings, requireCsrf } = require('../auth/auth.http.js');
+const { AuthError } = require('../auth/auth.service.js');
 const { getDashboardPolicy } = require('../dashboard/dashboard.validation.js');
 const { readPortfolioFilters } = require('../dashboard/portfolio-filters.js');
 const { readRegisterQuery } = require('./subscription-draft.validation.js');
@@ -125,7 +126,10 @@ function createSubscriptionRoutes(auth, loadPermissions, service = createSubscri
       const listOptions = { ...options(response), ...(filters.status === 'archived' && { archivedOnly: true }),
         ...(Object.keys(filters).length && { filters }) };
       const result = page ? await service.listPage(page, listOptions) : { items: await service.list(listOptions) };
-      response.json({ ...result, actions: await actions(response, 'draft', true, true) });
+      const permitted = await actions(response, 'draft', true, true);
+      if (permitted.edit && !response.locals.auth.developmentEmployeeCodeLogin
+        && result.items.some(item => item.canCorrectSourceEntries === true)) permitted.editSourceEntries = true;
+      response.json({ ...result, actions: permitted });
     })
     .post(listOrigin, ...create, async (request, response) => {
       const item = await service.createDraft(request.body, { ...nonDomainOptions(response),
@@ -160,6 +164,14 @@ function createSubscriptionRoutes(auth, loadPermissions, service = createSubscri
         { importedDetail: item.importedPurchase === true }) });
     })
     .patch(itemOrigin, ...edit, (request, response) => update(request, response, domainOptions(response)));
+  router.route('/subscriptions/:id/source-entries').options(itemOrigin)
+    .patch(itemOrigin, ...edit, async (request, response) => {
+      const { user, developmentEmployeeCodeLogin } = response.locals.auth;
+      if (developmentEmployeeCodeLogin) throw new AuthError(403, 'FORBIDDEN', 'Sign in to correct source entries.');
+      const item = await service.updateSourceEntries(request.params.id, request.body,
+        { ...nonDomainOptions(response), userId: user.id, ipAddress: request.ip });
+      response.set('Cache-Control', 'no-store').json({ item });
+    });
   router.route('/subscriptions/:id/opening-purchase/preview').options(listOrigin)
     .post(listOrigin, ...edit, async (request, response) => {
       const cost = await service.previewOpeningPurchase(request.params.id, request.body);

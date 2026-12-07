@@ -141,17 +141,24 @@ function readDomainFilters(query) {
 }
 
 function readCatalogChoiceQuery(query, { domainOnly = false } = {}) {
-  const { kind, q = '', page = '1' } = query;
+  const { kind, q = '', page = '1', scopeType, scopeId } = query;
   const parent = { products: 'vendorId', costCenters: 'departmentId' };
   const kinds = ['vendors', 'products', 'owners', 'responsibleManagers', ...(!domainOnly ? ['costCenters'] : [])];
-  const allowed = ['kind', 'q', 'page', ...(Object.hasOwn(parent, kind) ? [parent[kind]] : [])];
+  const parentField = Object.hasOwn(parent, kind) ? parent[kind] : undefined;
+  const parentId = parentField && query[parentField];
+  const allowed = ['kind', 'q', 'page', ...(parentField ? [parentField] : [])];
+  if (kind === 'owners') allowed.push('scopeType', 'scopeId');
   const id = value => typeof value === 'string' && /^[1-9]\d{0,9}$/u.test(value) && Number(value) <= 4294967295;
-  if (!kinds.includes(kind) || Object.keys(query).some(key => !allowed.includes(key)) ||
+  const validScope = scopeType === undefined || scopeType === 'organization'
+    ? scopeId === undefined
+    : ['buh', 'division', 'department'].includes(scopeType) && id(scopeId);
+  if (!validScope || !kinds.includes(kind) || Object.keys(query).some(key => !allowed.includes(key)) ||
       typeof q !== 'string' || [...q].length > 100 || /[\u0000-\u001f\u007f]/u.test(q) ||
-      !id(page) || Number(page) > 10000 || (parent[kind] && !id(query[parent[kind]]))) {
+      !id(page) || Number(page) > 10000 || ((kind === 'costCenters' || parentId !== undefined) && !id(parentId))) {
     throw new AuthError(400, 'INVALID_SUBSCRIPTION_CATALOG_CHOICE', 'Select a valid catalog choice, parent and page.');
   }
-  return { kind, q: q.trim(), page: Number(page), ...(parent[kind] && { parentId: Number(query[parent[kind]]) }) };
+  return { kind, q: q.trim(), page: Number(page), ...(parentId !== undefined && { parentId: Number(parentId) }),
+    ...(scopeType !== undefined && { scopeType }), ...(scopeId !== undefined && { scopeId: Number(scopeId) }) };
 }
 
 const lookupFilters = { buhs: [], divisions: ['buhId'], departments: ['buhId', 'divisionId'], employees: ['departmentId'] };
@@ -210,10 +217,13 @@ function readAmount(value) {
   return whole + '.' + fraction.padEnd(2, '0');
 }
 
-function readSourceCost(value) {
+function readSourceCost(value, { allowCurrencyOnly }) {
   if (value == null) return null;
   supportedFields(value, costFields, 'Enter a valid source amount.');
   const currency = readCurrency(value.currency);
+  if (allowCurrencyOnly && value.monthlyAmount == null && value.equivalentCurrency == null && value.equivalentAmount == null) {
+    return { currency };
+  }
   const monthlyAmount = readAmount(value.monthlyAmount);
   if (value.equivalentCurrency == null && value.equivalentAmount == null) return { currency, monthlyAmount };
   const equivalentCurrency = readCurrency(value.equivalentCurrency);
@@ -354,10 +364,10 @@ function readProposedPurchase(value) {
   return draft;
 }
 
-function readDraft(value, { domainOnly = false } = {}) {
+function readDraft(value, { domainOnly = false, allowCurrencyOnly = true, allowMissingVendor = false } = {}) {
   supportedFields(value, draftFields, 'Provide only supported draft fields.');
-  const subscriptionName = readText(value.subscriptionName, 'subscription name', 255);
-  const vendorId = readId(value.vendorId, 'vendor');
+  const subscriptionName = readText(value.subscriptionName, domainOnly ? 'domain name' : 'subscription name', 255);
+  const vendorId = allowMissingVendor && value.vendorId == null ? null : readId(value.vendorId, 'vendor');
   const productId = readId(value.productId, 'product');
   const billingCycle = value.billingCycle ?? null;
   if (billingCycle !== null && !isBillingCycle(billingCycle)) invalid('Select a supported billing cycle.');
@@ -380,11 +390,12 @@ function readDraft(value, { domainOnly = false } = {}) {
   const revision = readRevision(value.revision);
   const purchase = Object.hasOwn(value, 'purchaseDraft') ? { purchaseDraft: readProposedPurchase(value.purchaseDraft) } : {};
   return { subscriptionName, vendorId, productId, billingCycle, scopeType, scopeId, ...costCenter,
-    sourceCost: readSourceCost(value.sourceCost), revision, ...readMetadata(value), ...readTerm(value), ...purchase };
+    sourceCost: readSourceCost(value.sourceCost, { allowCurrencyOnly }),
+    revision, ...readMetadata(value), ...readTerm(value), ...purchase };
 }
 
 function readImportEntry(entry, options) {
-  const draft = readDraft(entry.draft, options);
+  const draft = readDraft(entry.draft, { ...options, allowCurrencyOnly: !options?.domainOnly });
   const value = entry.provenance;
   const sourceKey = readText(value?.sourceKey, 'source reference', 80);
   if (!/^[A-Za-z0-9_-]+$/.test(sourceKey)) invalid('Enter a valid source reference.');
@@ -426,7 +437,11 @@ function packDraftNotes(draft, prior, provenance) {
     ...(purchaseDraft && Object.keys(purchaseDraft).length > 0 && { purchaseDraft }),
   };
   if (!next.organizationWide && !next.sourceCost && !next.provenance && !next.purchaseDraft) return original || null;
-  const notes = (original ?? '') + noteMarker + JSON.stringify(next);
+  return serializeDraftNotes(original, next);
+}
+
+function serializeDraftNotes(original, metadata) {
+  const notes = (original ?? '') + noteMarker + JSON.stringify(metadata);
   if (Buffer.byteLength(notes, 'utf8') > 65535) invalid('Shorten the internal notes before saving.');
   return notes;
 }
@@ -442,4 +457,4 @@ function draftRevision(row) {
 
 module.exports = { draftRevision, isBillingCycle, isDemoLicenseReference, noteMarker, packDraftNotes, readDomainFilters, readDraft,
   metadataColumns, readCatalogChoiceQuery, readDraftNotes, readImportEntry, readLookupFilters, readMetadataPatch, readRegisterQuery,
-  readSubscriptionId, termColumns, validateDraftTerm };
+  readSubscriptionId, serializeDraftNotes, termColumns, validateDraftTerm };

@@ -17,11 +17,11 @@ import { ContractLifecycle } from '../../subscription-contract/ContractLifecycle
 import { SubscriptionInvoices } from '../../subscription-contract/SubscriptionInvoices.jsx';
 import { SubscriptionAdjustments } from '../../subscription-contract/SubscriptionAdjustments.jsx';
 
-const tabs = [['overview', 'Overview'], ['lifecycle', 'Lifecycle'], ['documents', 'Documents'],
-    ['invoices', 'Invoices'], ['adjustments', 'Adjustments']];
-const domainTabs = [['overview', 'Overview'], ['lifecycle', 'Lifecycle'], ['financial', 'Financial History'],
-    ['invoices', 'Invoices'], ['documents', 'Documents'], ['adjustments', 'Adjustments'], ['approval', 'Approval History']];
+const subscriptionTabs = [['overview', 'Overview'], ['lifecycle', 'Renewals & Lifecycle'], ['financial', 'Financial History'],
+    ['invoices', 'Invoices'], ['documents', 'Documents'], ['approval', 'Approval History']];
+const domainTabs = [['overview', 'Overview'], ['lifecycle', 'Renewal History'], ['documents', 'Documents']];
 const lifecycleStates = new Set(['draft', 'active', 'suspended', 'expired', 'cancelled', 'archived']);
+const hiddenReadinessFields = new Set(['owner', 'itManager', 'startDate', 'billingStartDate', 'plan']);
 
 function formatSourceAttribution(attribution) {
     return attribution.replace(/\b(INR|USD) (-?\d+(?:\.\d+)?)(?![\d,]|\.\d)/gu,
@@ -68,17 +68,14 @@ function SavedPurchaseInputs({ item, compact = false }) {
             {fields.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value ?? 'Not saved'}</dd></div>)}
         </dl>}
     </>;
-    return compact ? <section className="contract-stack" aria-label="Saved purchase inputs">
-        <h3>Saved purchase inputs</h3>
-        {content}
-    </section> : <details className="financial-details-period">
+    return <details className="financial-details-period">
         <summary>Saved purchase inputs</summary>
         {content}
     </details>;
 }
 
 function CompactSubscriptionOverview({
-    item, onEditDraft, onOpenDocuments, onOpenPeriodDocuments, ledgerPath, financeRevision, handleSessionError, workspace,
+    item, readiness, onEditDraft, onOpenDocuments, ledgerPath,
 }) {
     const organization = item.scopeType === 'organization' ? [['Organization', 'Organization-wide']] : [
         ['BUH', item.buhId != null ? formatBuhLabel({ id: item.buhId, code: item.buhCode, headName: item.buhHeadName }) : null],
@@ -92,27 +89,15 @@ function CompactSubscriptionOverview({
     const overview = [
         ['Subscription ID', item.id], ['Status', statusLabel(item.status)],
         ['Vendor Name', item.vendorName], ['Product Name', item.productName],
-        ['Subscription Owner', item.ownerName], ['Responsible IT manager', item.responsibleManagerName],
         ...organization,
-        ['Plan', item.planName], ['Billing Cycle', subscriptionBillingLabel(item.billingCycle)],
-        ['Billing start date', item.billingStartDate], ['Subscription start date', item.startDate],
-        ['Subscription end date', item.endDate], ['Next Renewal Date', item.renewalDate],
+        ['Billing Cycle', subscriptionBillingLabel(item.billingCycle)], ['Next Renewal Date', item.renewalDate],
         oneTime ? ['Contract cost', contractCost] : ['Monthly equivalent cost', monthly],
     ];
-    const additional = [
-        ['Product category', item.productCategoryName],
-        ['Subscription description', item.description],
-        ['Subscription reference ID', item.subscriptionReferenceId],
-        ['External vendor account ID', item.externalVendorAccountId],
+    const metadata = [
         ['License type', item.licenseTypeName ?? item.purchaseLicenseTypeName ?? (item.seatlessPurchase ? 'No license seats' : null)],
         ['Purchased Seats', item.purchasedSeats],
         ['Allocated Seats', item.allocatedSeats],
         ['Available Seats', item.availableSeats],
-        ['Maximum allowed users', item.maximumAllowedUsers],
-        ['Auto renewal', item.autoRenewal == null ? null : item.autoRenewal ? 'Yes' : 'No'],
-        ['Renewal notice period (days)', item.renewalNoticeDays],
-        ['Purchase order number', item.purchaseOrderNumber],
-        ['Vendor portal URL', item.vendorPortalUrl],
         ['Finance Terms', item.expenseClassification],
         ['Cost Center', item.costCenterId != null ? costCenterLabel({
             id: item.costCenterId, costCenterCode: item.costCenterCode,
@@ -126,33 +111,32 @@ function CompactSubscriptionOverview({
         ['Record type', { domain_tracking: 'Provisional domain tracking', website_tracking: 'Provisional website tracking' }[item.sourceRecordType]],
         ['Original Domain ID', item.sourceIdentifier],
         ['Source scope', item.sourceScope],
-        ['Internal notes', item.internalNotes],
         ['Created by', item.createdByName ?? (item.createdBy != null ? 'User #' + item.createdBy : null)],
         ['Created date', item.createdAt],
     ];
     const sourceEntries = item.sourceEntries ?? [];
     return <>
-        <OverviewFields fields={overview}/>
+        <OverviewFields fields={[...overview, ...metadata.filter(([, value]) => hasSavedValue(value))]}/>
         <div className="admin-records-actions">
             {onEditDraft && <button type="button" className="admin-records-button" onClick={() => onEditDraft(item)}>Edit Draft</button>}
             <Link className="admin-records-button" to={ledgerPath}>Open Cost Allocation</Link>
         </div>
-        <PurchaseReadiness readiness={item.purchaseReadiness} onOpenDocuments={onOpenDocuments} collapsible/>
-        <details className="financial-details-period subscription-detail-disclosure">
-            <summary>Additional Details</summary>
-            <div className="contract-stack">
-                <OverviewFields fields={additional} optional/>
-                <SavedPurchaseInputs item={item} compact/>
-                <FinancialDetails key={financeRevision} subscriptionCurrency subscriptionId={item.id}
-                    handleSessionError={handleSessionError} subscriptionStatus={item.status} onOpenPeriodDocuments={onOpenPeriodDocuments}/>
-                <SubscriptionApprovalHistory subscriptionId={item.id} workspace={workspace} handleSessionError={handleSessionError}/>
-            </div>
-        </details>
+        <PurchaseReadiness readiness={readiness} onOpenDocuments={onOpenDocuments} collapsible/>
+        <SavedPurchaseInputs item={item} compact/>
         {sourceEntries.length > 0 && <details className="financial-details-period subscription-detail-disclosure">
             <summary>Source entries ({sourceEntries.length})</summary>
             <SubscriptionSourceEntries entries={sourceEntries} scrollable hideHeading/>
         </details>}
     </>;
+}
+
+function ViewDisclosure({ label, disabled, children }) {
+    const [visited, setVisited] = useState(false);
+    return <details className="financial-details-period subscription-detail-disclosure" inert={disabled}
+        onToggle={event => { if (event.currentTarget.open) setVisited(true); }}>
+        <summary>{label}</summary>
+        {visited && children}
+    </details>;
 }
 
 function monthlyCostExplanation(item) {
@@ -173,10 +157,16 @@ export function SubscriptionDetailDialog({ record, columns, domain = false, onCl
     const [tab, setTab] = useState('overview');
     const [documentContext, setDocumentContext] = useState(null);
     const [financeRevision, setFinanceRevision] = useState(0);
-    const [busy, setBusy] = useState(false);
+    const [busySection, setBusySection] = useState(null);
+    const busy = busySection !== null;
     const { id } = record;
     const details = result?.id === id && (result?.attempt === attempt || result?.item) ? result : null;
     const item = details?.item;
+    const readiness = item?.purchaseReadiness;
+    const viewReadiness = readiness && {
+        ...readiness,
+        items: readiness.items?.filter(({ key }) => !hiddenReadinessFields.has(key)),
+    };
     const load = domain ? domainsApi.getSubscription : subscriptionApi.getSubscription;
 
     useLayoutEffect(() => {
@@ -198,18 +188,17 @@ export function SubscriptionDetailDialog({ record, columns, domain = false, onCl
     }, [attempt, handleSessionError, id, load]);
 
     const values = domain && item ? [...domainValues(item), statusLabel(item.status)] : null;
-    const editDraft = item?.status === 'draft' && details?.actions?.edit === true ? onEditDraft : null;
+    const editDraft = !busy && item?.status === 'draft' && details?.actions?.edit === true ? onEditDraft : null;
     const titleRecord = item ?? record;
     const name = domain ? titleRecord.domainName ?? titleRecord.subscriptionName : titleRecord.subscriptionName;
     const sourceEntries = item?.sourceEntries ?? [];
     const withEntries = Boolean((item ?? record).sourceEntries?.length);
-    const visibleTabs = (domain ? domainTabs : tabs).filter(([key]) => key !== 'lifecycle' || lifecycleStates.has(item?.status));
-    const selectedTab = visibleTabs.some(([key]) => key === tab) ? tab : 'overview';
+    const visibleTabs = domain ? domainTabs : subscriptionTabs;
     const showTabs = Boolean(item);
-    const showOverview = !showTabs || selectedTab === 'overview';
     const costExplanation = item ? monthlyCostExplanation(item) : null;
-    const ledgerPath = '/dashboard/' + (workspace === 'manager' ? 'it-manager' : 'admin')
-        + '/' + costAllocationRoute.segment + '?subscriptionId=' + encodeURIComponent(id);
+    const workspacePath = '/dashboard/' + (workspace === 'manager' ? 'it-manager' : 'admin');
+    const ledgerPath = workspacePath + '/' + costAllocationRoute.segment + '?subscriptionId=' + encodeURIComponent(id);
+    const renewalPath = workspacePath + '/subscriptions/renewals?q=' + encodeURIComponent(titleRecord.subscriptionName ?? name ?? '');
 
     function moveTab(event, key) {
         const index = visibleTabs.findIndex(([value]) => value === key);
@@ -227,6 +216,7 @@ export function SubscriptionDetailDialog({ record, columns, domain = false, onCl
     }
 
     function openDocuments(context = null) {
+        if (busy) return;
         setDocumentContext(context);
         setTab('documents');
         tabRefs.current.documents?.focus();
@@ -239,6 +229,17 @@ export function SubscriptionDetailDialog({ record, columns, domain = false, onCl
     function showAdjustmentEvidence({ originalPeriodId, documentId }) {
         openDocuments({ documentType: 'financial_adjustment', relatedRecordId: originalPeriodId, documentId });
     }
+
+    const financialDetails = <FinancialDetails key={financeRevision} subscriptionCurrency hideSubscriptionFields
+        subscriptionId={id} handleSessionError={handleSessionError} subscriptionStatus={item?.status}
+        onOpenPeriodDocuments={showPeriodDocuments}/>;
+    const invoices = <SubscriptionInvoices subscriptionId={id} handleSessionError={handleSessionError}
+        onBusy={value => setBusySection(value ? 'invoices' : null)}
+        onChanged={() => setFinanceRevision(value => value + 1)}/>;
+    const adjustments = <SubscriptionAdjustments subscriptionId={id} handleSessionError={handleSessionError}
+        onBusy={value => setBusySection(value ? 'adjustments' : null)} onOpenEvidence={showAdjustmentEvidence}/>;
+    const approvalHistory = <SubscriptionApprovalHistory subscriptionId={id} workspace={workspace}
+        handleSessionError={handleSessionError}/>;
 
     return <dialog ref={dialog} className={'admin-records-dialog subscription-detail-dialog' + (withEntries ? ' subscription-detail-with-entries' : '')
         + (domain ? '' : ' subscription-detail-compact')}
@@ -257,19 +258,18 @@ export function SubscriptionDetailDialog({ record, columns, domain = false, onCl
                 <p>{details.error}</p>
                 <button type="button" className="admin-records-button" onClick={() => setAttempt(value => value + 1)}>Retry</button>
             </div>}
-            {showTabs && <div className="contract-tabs" role="tablist" aria-label="Subscription details">
+            {showTabs && <div className="contract-tabs" role="tablist" aria-label={domain ? 'Domain details' : 'Subscription details'}>
                 {visibleTabs.map(([key, label]) => <button key={key} role="tab" type="button"
                     className="admin-records-button" id={titleId + '-' + key}
-                    aria-controls={titleId + '-panel-' + key} aria-selected={key === selectedTab}
+                    aria-controls={titleId + '-panel-' + key} aria-selected={key === tab}
                     ref={element => { tabRefs.current[key] = element; }}
-                    disabled={busy} tabIndex={key === selectedTab ? 0 : -1}
+                    disabled={busy} tabIndex={key === tab ? 0 : -1}
                     onKeyDown={event => moveTab(event, key)} onClick={() => setTab(key)}>{label}</button>)}
             </div>}
-            {item && <div className="contract-stack" hidden={!showOverview}
+            {item && <div className="contract-stack" hidden={tab !== 'overview'}
                 role="tabpanel" id={titleId + '-panel-overview'} aria-labelledby={titleId + '-overview'}>
-              {!domain ? <CompactSubscriptionOverview item={item} onEditDraft={editDraft} onOpenDocuments={() => openDocuments()}
-                  onOpenPeriodDocuments={showPeriodDocuments} ledgerPath={ledgerPath} financeRevision={financeRevision}
-                  handleSessionError={handleSessionError} workspace={workspace}/> : <>
+              {!domain ? <CompactSubscriptionOverview item={item} readiness={viewReadiness} onEditDraft={editDraft}
+                  onOpenDocuments={() => openDocuments()} ledgerPath={ledgerPath}/> : <>
               <dl className="admin-records-details">
                 {values.map((value, index) => index !== 1 && <div key={columns[index]}>
                     <dt>{columns[index]}</dt><dd>{displayedValue(value)}</dd>
@@ -300,51 +300,46 @@ export function SubscriptionDetailDialog({ record, columns, domain = false, onCl
               </dl>
               <dl className="admin-records-details">
                 {[
-                    ['Product', item.productName], ['Plan name', item.planName], ['Subscription owner', item.ownerName],
-                    ...(item.productCategoryName ? [['Product category', item.productCategoryName]] : []),
-                    ['Subscription description', item.description],
-                    ['Subscription reference ID', item.subscriptionReferenceId],
-                    ['External vendor account ID', item.externalVendorAccountId],
-                    ['Responsible IT manager', item.responsibleManagerName],
-                    ['Billing start date', item.billingStartDate],
-                    ['Subscription start date', item.startDate],
-                    ['Subscription end date', item.endDate],
-                    ['Auto renewal', item.autoRenewal == null ? null : item.autoRenewal ? 'Yes' : 'No'],
-                    ['Renewal notice period (days)', item.renewalNoticeDays],
-                    ['Maximum allowed users', item.maximumAllowedUsers],
-                    ['Purchase order number', item.purchaseOrderNumber],
-                    ['Vendor portal URL', item.vendorPortalUrl],
-                    ...(Object.hasOwn(item, 'internalNotes') ? [['Internal notes', item.internalNotes]] : []),
+                    ['Product', item.productName],
                     ['Created by', item.createdByName ?? (item.createdBy != null ? 'User #' + item.createdBy : null)],
                     ['Created date', item.createdAt],
                 ].map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value ?? '—'}</dd></div>)}
               </dl>
-              {item?.purchaseReadiness && <PurchaseReadiness readiness={item.purchaseReadiness}
-                  onEditDraft={editDraft ? () => editDraft(item) : undefined}
-                  onOpenDocuments={() => openDocuments()}/>}
+              <PurchaseReadiness readiness={viewReadiness} onEditDraft={editDraft ? () => editDraft(item) : undefined}
+                  onOpenDocuments={() => openDocuments()}/>
               <SavedPurchaseInputs item={item}/>
               <div className="admin-records-actions">
                   <Link className="admin-records-button" to={ledgerPath}>Open Cost Allocation</Link>
               </div>
               {sourceEntries.length > 0 && <SubscriptionSourceEntries entries={sourceEntries} scrollable/>}
+              <div inert={busy}>{financialDetails}</div>
+              <ViewDisclosure label="Invoices" disabled={busy && busySection !== 'invoices'}>{invoices}</ViewDisclosure>
+              <ViewDisclosure label="Financial adjustments" disabled={busy && busySection !== 'adjustments'}>{adjustments}</ViewDisclosure>
               </>}
             </div>}
             {showTabs && visibleTabs.filter(([key]) => key !== 'overview').map(([key]) => (
                 <div key={key} role="tabpanel" id={titleId + '-panel-' + key} aria-labelledby={titleId + '-' + key}
-                    hidden={selectedTab !== key}>
-                    {selectedTab === key && key === 'lifecycle' && <ContractLifecycle subscriptionId={id} domain={domain}
-                        subscriptionName={name} handleSessionError={handleSessionError} onBusy={setBusy}
-                        onChanged={status => {
-                            setResult(current => ({ ...current, item: { ...current.item, status } }));
-                            setFinanceRevision(value => value + 1);
-                            onLifecycleChanged?.();
-                        }}/>}
-                    {selectedTab === key && key === 'financial' && <FinancialDetails key={financeRevision} subscriptionCurrency
-                        subscriptionId={id} handleSessionError={handleSessionError} subscriptionStatus={item.status}
-                        onOpenPeriodDocuments={showPeriodDocuments}/>}
-                    {selectedTab === key && key === 'approval' && <SubscriptionApprovalHistory subscriptionId={id}
-                        workspace={workspace} handleSessionError={handleSessionError}/>}
-                    {selectedTab === key && key === 'documents' && <div className="contract-stack">
+                    hidden={tab !== key}>
+                    {tab === key && key === 'lifecycle' && <div className="contract-stack">
+                        <div className="admin-records-actions" inert={busy}>
+                            <Link className="admin-records-button" to={renewalPath}>Open renewal history</Link>
+                        </div>
+                        {lifecycleStates.has(item.status) && <ContractLifecycle subscriptionId={id} domain={domain}
+                            subscriptionName={name} handleSessionError={handleSessionError}
+                            onBusy={value => setBusySection(value ? 'lifecycle' : null)}
+                            onChanged={status => {
+                                setResult(current => ({ ...current, item: { ...current.item, status } }));
+                                setFinanceRevision(value => value + 1);
+                                onLifecycleChanged?.();
+                            }}/>}
+                        {domain && <div inert={busy}>{approvalHistory}</div>}
+                    </div>}
+                    {tab === key && key === 'financial' && <div className="contract-stack">
+                        <div inert={busy}>{financialDetails}</div>
+                        {adjustments}
+                    </div>}
+                    {tab === key && key === 'approval' && approvalHistory}
+                    {tab === key && key === 'documents' && <div className="contract-stack">
                         {documentContext && <div className="admin-records-actions">
                             <p>{documentContext.documentType === 'financial_adjustment' ? 'Financial adjustment evidence'
                                 : 'Price revision documents'} for financial period #{documentContext.relatedRecordId}</p>
@@ -353,14 +348,11 @@ export function SubscriptionDetailDialog({ record, columns, domain = false, onCl
                         </div>}
                         <SubscriptionDocuments key={documentContext
                             ? [documentContext.documentType, documentContext.relatedRecordId, documentContext.documentId].join('/') : 'all'}
-                            subscriptionId={id} {...documentContext} handleSessionError={handleSessionError} onBusy={setBusy}
+                            subscriptionId={id} {...documentContext} handleSessionError={handleSessionError}
+                            onBusy={value => setBusySection(value ? 'documents' : null)}
                             onUploaded={() => setAttempt(value => value + 1)}/>
                     </div>}
-                    {selectedTab === key && key === 'invoices' && <SubscriptionInvoices subscriptionId={id}
-                        handleSessionError={handleSessionError} onBusy={setBusy}
-                        onChanged={() => setFinanceRevision(value => value + 1)}/>}
-                    {selectedTab === key && key === 'adjustments' && <SubscriptionAdjustments subscriptionId={id}
-                        handleSessionError={handleSessionError} onBusy={setBusy} onOpenEvidence={showAdjustmentEvidence}/>}
+                    {tab === key && key === 'invoices' && invoices}
                 </div>
             ))}
             <button className="admin-records-button" type="button" disabled={busy} onClick={onClose}>Close</button>

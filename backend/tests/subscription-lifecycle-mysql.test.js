@@ -23,7 +23,7 @@ const { createSubscriptionPurchaseService } = require('../src/modules/subscripti
 const { createSubscriptionRoutes } = require('../src/modules/subscriptions/subscription.routes.js');
 const { createSubscriptionService } = require('../src/modules/subscriptions/subscription.service.js');
 const { createCatalogRepository } = require('../src/modules/vendors/catalog.repository.js');
-const { noteMarker } = require('../src/modules/subscriptions/subscription-draft.validation.js');
+const { noteMarker, readDraftNotes } = require('../src/modules/subscriptions/subscription-draft.validation.js');
 
 const origin = 'http://localhost:5173';
 const password = 'Subscription lifecycle fixture!';
@@ -451,6 +451,153 @@ test('subscription lifecycle API and expiry scheduler preserve licenses, posted 
         assert.equal(await db('subscription_license_pools').where('subscription_id', cleared.id).first('id'), undefined);
       });
     });
+  } finally {
+    if (db) await db.destroy();
+    if (created) await owner.raw('DROP DATABASE ??', [schema]);
+    await owner.destroy();
+  }
+});
+
+test('source entry corrections operate within five groups on isolated MySQL', {
+  skip: process.env.SOURCE_ENTRIES_MYSQL_TEST !== '1',
+}, async () => {
+  const config = readDatabaseConfig(loadEnvironment());
+  assert.ok(['localhost', '127.0.0.1', '::1'].includes(config.connection.host), 'Use only local fixture MySQL.');
+  const { database: _main, ...connection } = config.connection;
+  const schema = 'subscription_source_fixture_' + randomBytes(6).toString('hex');
+  assert.match(schema, /^subscription_source_fixture_[a-f0-9]{12}$/u);
+  const owner = knex({ ...config, connection });
+  let db;
+  let created = false;
+  try {
+    await owner.raw('CREATE DATABASE ?? CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_as_ci', [schema]);
+    created = true;
+    db = knex({ ...config, connection: { ...connection, database: schema } });
+    const [[{ selected }]] = await db.raw('SELECT DATABASE() AS selected');
+    assert.equal(selected, schema);
+    await migrate(db);
+    const { ids, contract } = await fixture(db);
+    const [buhId] = await db('buh_master').insert({ buh_code: 'SOURCE-TEST' });
+    const [divisionId] = await db('divisions').insert({ division_name: 'Correction division', buh_id: buhId });
+    const [otherDivisionId] = await db('divisions').insert({ division_name: 'Other division', buh_id: buhId });
+    const [departmentId] = await db('departments').insert({ department_name: 'Correction department', division_id: divisionId });
+    const groups = [];
+    for (const [index, count] of [10, 10, 28, 34, 5].entries()) {
+      const group = await contract('Source group ' + index, index === 4 ? 'active' : 'draft');
+      const rows = Array.from({ length: count }, (_, position) => ({
+        sourceKey: 'ROW-' + index + '-' + position,
+        rowNumber: position + 1,
+        values: {
+          'Domain ID': index === 4 ? 'SOURCE-REFERENCE-' + position : 'source-' + index + '-' + position + '@example.invalid',
+          Renewal: 'Monthly', 'Monthly INR Amount': 100, 'Monthly usd': 10,
+          Division: 'Imported division', Department: 'Imported department',
+        },
+      }));
+      await db('subscriptions').where({ id: group.id }).update({
+        internal_notes: 'Original note' + noteMarker + JSON.stringify({
+          provenance: { sourceKey: 'GROUP-' + index, recordType: 'service_review', workbookSources: rows },
+        }),
+      });
+      await db('subscription_terms').where({ id: group.term }).update({ plan_name: 'Unchanged plan' });
+      groups.push({ ...group, rows });
+    }
+    function savedContract() {
+      return Promise.all([
+        db('subscriptions').select('id', 'subscription_name', 'vendor_id', 'product_id', 'buh_id',
+          'division_id', 'department_id', 'owner_employee_id', 'status').orderBy('id'),
+        db('subscription_terms').orderBy('id'),
+        db('subscription_license_pools').orderBy('id'),
+        db('subscription_financial_history').orderBy('id'),
+      ]);
+    }
+    const before = await savedContract();
+    await withHttp(db, createSubscriptionLifecycleService(() => db), ids, async (_request, api) => {
+      const root = '/subscriptions/';
+      const first = groups[0];
+      const firstDetail = (await api(root + first.id, 'GET', 'admin')).body.item;
+      const row = first.rows[0];
+      const next = { revision: firstDetail.revision, entries: [{ sourceKey: row.sourceKey, monthlyUsdAmount: '12.50' }] };
+      const corrections = id => root + id + '/source-entries';
+      assert.equal((await api(corrections(first.id), 'PATCH', 'business_user', next)).status, 403);
+      assert.equal((await api(corrections(first.id), 'PATCH', 'admin', next, false)).status, 403);
+      const invalidCorrections = [
+        [{ sourceKey: row.sourceKey, divisionId: otherDivisionId, departmentId }],
+        [{ sourceKey: row.sourceKey, monthlyUsdAmount: '12.50' }, { sourceKey: row.sourceKey, monthlyUsdAmount: '15.00' }],
+        [{ sourceKey: groups[1].rows[0].sourceKey, monthlyUsdAmount: '12.50' }],
+        [{ sourceKey: row.sourceKey, planName: 'Unrelated plan change' }],
+      ];
+      for (const entries of invalidCorrections) {
+        const rejected = await api(corrections(first.id), 'PATCH', 'admin', { ...next, entries });
+        assert.equal(rejected.status, 400, JSON.stringify(rejected));
+      }
+      const duplicate = await api(corrections(first.id), 'PATCH', 'admin', {
+        ...next, entries: [{ sourceKey: row.sourceKey, email: first.rows[1].values['Domain ID'].toUpperCase() }],
+      });
+      assert.equal(duplicate.status, 409);
+      assert.equal(duplicate.body.error.code, 'SUBSCRIPTION_DUPLICATE_SOURCE_EMAIL');
+      const active = groups.at(-1);
+      const activeDetail = (await api(root + active.id, 'GET', 'admin')).body.item;
+      const unsupported = await api(corrections(active.id), 'PATCH', 'admin', {
+        revision: activeDetail.revision, entries: [{ sourceKey: active.rows[0].sourceKey, email: 'changed@example.invalid' }],
+      });
+      assert.equal(unsupported.status, 400, JSON.stringify(unsupported));
+      for (const [index, group] of groups.entries()) {
+        const detail = (await api(root + group.id, 'GET', 'admin')).body;
+        assert.equal(detail.item.canCorrectSourceEntries, true);
+        assert.equal(detail.item.sourceEntries.length, group.rows.length);
+        const single = await api(corrections(group.id), 'PATCH', 'admin', {
+          revision: detail.item.revision,
+          entries: [{ sourceKey: group.rows[0].sourceKey, monthlyUsdAmount: '12.50',
+            ...(index !== 4 && { email: 'corrected-' + index + '@example.invalid' }) }],
+        });
+        assert.equal(single.status, 200, JSON.stringify(single.body));
+        assert.notEqual(single.body.item.revision, detail.item.revision);
+        assert.equal(single.body.item.sourceEntries[0].corrected, true);
+        assert.equal(Number(single.body.item.sourceEntries[0].monthlyUsdAmount), 12.5);
+        if (index !== 4) assert.equal(single.body.item.sourceEntries[0].identifier, 'corrected-' + index + '@example.invalid');
+        const stale = await api(corrections(group.id), 'PATCH', 'admin', {
+          revision: detail.item.revision, entries: [{ sourceKey: group.rows[0].sourceKey, monthlyUsdAmount: '13.00' }],
+        });
+        assert.equal(stale.status, 409, JSON.stringify(stale.body));
+        const bulk = await api(corrections(group.id), 'PATCH', 'admin', {
+          revision: single.body.item.revision,
+          entries: group.rows.map(({ sourceKey }) => ({ sourceKey, divisionId, departmentId, monthlyInrAmount: '125.00' })),
+        });
+        assert.equal(bulk.status, 200, JSON.stringify(bulk.body));
+        const refreshed = (await api(root + group.id, 'GET', 'admin')).body.item;
+        assert.equal(refreshed.sourceEntries.length, group.rows.length);
+        assert.equal(refreshed.planName, 'Unchanged plan');
+        assert.deepEqual(refreshed.sourceEntries, bulk.body.item.sourceEntries);
+        for (const entry of refreshed.sourceEntries) {
+          assert.equal(entry.corrected, true);
+          assert.equal(entry.division, 'Correction division');
+          assert.equal(entry.department, 'Correction department');
+          assert.equal(Number(entry.monthlyInrAmount), 125);
+        }
+        const { internal_notes: notes } = await db('subscriptions').where({ id: group.id }).first('internal_notes');
+        const { original, metadata } = readDraftNotes(notes);
+        assert.equal(original, 'Original note');
+        assert.deepEqual(metadata.provenance.workbookSources, group.rows);
+        const audit = await db('audit_logs').where({ module: 'subscriptions', action: 'source_entries_corrected', record_id: group.id })
+          .orderBy('id');
+        assert.equal(audit.length, 2);
+        assert.ok(audit.every(event => event.actor_user_id === ids.admin.id && event.new_values != null));
+        if (index !== 4) {
+          const event = audit[0].new_values;
+          const values = typeof event === 'string' ? JSON.parse(event) : event;
+          assert.equal(values[0].email, '[REDACTED]');
+        }
+      }
+      const register = await api('/subscriptions?q=Source%20group&page=1&pageSize=15', 'GET', 'admin');
+      assert.equal(register.status, 200, JSON.stringify(register.body));
+      assert.equal(register.body.actions.editSourceEntries, true);
+      assert.equal(register.body.items.length, groups.length);
+      assert.ok(register.body.items.every(item => item.sourceEntries.every(entry => entry.corrected)
+        && item.purchasedSeats === 3 && item.planName === 'Unchanged plan'));
+      const byCorrectedEmail = await api('/subscriptions?q=corrected-0%40example.invalid&page=1&pageSize=15', 'GET', 'admin');
+      assert.deepEqual(byCorrectedEmail.body.items.map(item => item.id), [groups[0].id]);
+    });
+    assert.deepEqual(await savedContract(), before);
   } finally {
     if (db) await db.destroy();
     if (created) await owner.raw('DROP DATABASE ??', [schema]);

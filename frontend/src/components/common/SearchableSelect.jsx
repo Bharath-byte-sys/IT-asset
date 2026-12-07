@@ -10,10 +10,11 @@ const defaultLabel = option => option.name ?? String(option.id);
 export function SearchableSelect({
     label, placeholder = 'Select an option', load, selected, onChange, optionLabel = defaultLabel,
     isOptionDisabled, handleSessionError, disabled = false, required = false, maxSearchLength = 100,
-    emptyMessage = 'No matching choices.', createOption,
+    emptyMessage = 'No matching choices.', createOption, error,
 }) {
     const id = useId();
     const listId = id + '-options';
+    const errorId = id + '-error';
     const input = useRef(null);
     const activeOption = useRef(null);
     const [search, setSearch] = useState(null);
@@ -118,6 +119,7 @@ export function SearchableSelect({
         <label htmlFor={id}>{label}</label>
         <div className="searchable-select-control">
             <input id={id} ref={input} role="combobox" aria-autocomplete="list" autoComplete="off" required={required}
+                aria-invalid={error ? true : undefined} aria-describedby={error ? errorId : undefined}
                 aria-expanded={open} aria-controls={open ? listId : undefined}
                 aria-activedescendant={active !== undefined ? listId + '-' + activeIndex : undefined}
                 placeholder={placeholder} maxLength={maxSearchLength} disabled={disabled}
@@ -153,5 +155,6 @@ export function SearchableSelect({
                     onClick={loadMore}>Show more choices</button>}
             </div>}
         </div>
+        {error && <p className="subscription-form-error" role="alert" id={errorId}>{error}</p>}
     </div>;
 }

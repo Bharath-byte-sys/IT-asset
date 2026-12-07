@@ -80,8 +80,8 @@ function openRegister({ role = 'admin', types = licenseTypes, canActivate = true
 async function openEditor(browser, section = 'Purchase and activation') {
     await browser.click(await screen.findByRole('button', { name: 'Edit Fixture subscription' }, { timeout: 5000 }));
     const dialog = within(await screen.findByRole('dialog', { name: 'Edit Subscription' }));
-    await browser.click(await dialog.findByText('Subscription configuration'));
-    await browser.click(await dialog.findByText(section));
+    expect(await dialog.findByRole('group', { name: 'Subscription configuration' })).toBeVisible();
+    expect(await dialog.findByRole('group', { name: section })).toBeVisible();
     return dialog;
 }
 
@@ -98,19 +98,28 @@ async function fillPurchase(browser, dialog, cycle) {
     await browser.click(dialog.getByRole('checkbox', { name: /verified the purchase details/ }));
 }
 
-it('keeps only View and Edit on register rows and offers the form actions in Add Subscription', async () => {
+it('keeps the initial Add Subscription form draft-only even when later purchase actions are allowed', async () => {
     const browser = userEvent.setup();
-    openRegister({ approvalAvailable: true });
+    const { get, post } = openRegister({ approvalAvailable: true });
     const row = within((await screen.findByRole('cell', { name: draft.subscriptionName }, { timeout: 5000 })).closest('tr'));
     expect(row.getAllByRole('button').map(button => button.getAttribute('aria-label').split(' ')[0])).toEqual(['View', 'Edit']);
     expect(screen.queryByRole('button', { name: /Opening Purchase|Save & Activate|Submit .* for approval/ })).not.toBeInTheDocument();
 
     await browser.click(screen.getByRole('button', { name: 'Add Subscription' }));
     const dialog = within(await screen.findByRole('dialog', { name: 'Add Subscription' }));
-    for (const name of ['Save as Draft', 'Submit for Approval', 'Save & Activate']) {
-        expect(dialog.getByRole('button', { name })).toBeDisabled();
-    }
-    expect(dialog.getByText('Save the draft once to preview the server-calculated cost.')).toBeInTheDocument();
+    const save = dialog.getByRole('button', { name: 'Save', exact: true });
+    expect(save).toBeEnabled();
+    await browser.click(save);
+    expect(dialog.getByLabelText('Subscription name')).toHaveAccessibleDescription('Enter a subscription name.');
+    expect(dialog.getByRole('combobox', { name: 'Vendor', exact: true })).not.toBeRequired();
+    expect(dialog.getByRole('combobox', { name: 'Product', exact: true })).toHaveAccessibleDescription('Select a product.');
+    expect(post).not.toHaveBeenCalled();
+    expect(dialog.getByLabelText('Monthly amount')).toBeVisible();
+    expect(dialog.queryByRole('button', { name: /Submit for Approval|Save & Activate|Confirm Purchase/u })).not.toBeInTheDocument();
+    expect(dialog.getByRole('combobox', { name: 'Employee Name', exact: true })).toBeDisabled();
+    expect(dialog.queryByLabelText(/Responsible IT manager|Plan name|License type|Purchase currency/u)).not.toBeInTheDocument();
+    expect(dialog.queryByText(/Additional details|Purchase and activation|Subscription configuration/u)).not.toBeInTheDocument();
+    expect(get.mock.calls.some(([path]) => path === '/licenses/types')).toBe(false);
 });
 
 it('saves the draft and then activates the purchase with the saved revision and CSRF', async () => {
@@ -120,8 +129,12 @@ it('saves the draft and then activates the purchase with the saved revision and 
     expect(dialog.queryByRole('option', { name: 'Retired type' })).not.toBeInTheDocument();
     expect(dialog.queryByRole('option', { name: 'Demo seat' })).not.toBeInTheDocument();
     expect(dialog.queryByRole('button', { name: 'Submit for Approval' })).not.toBeInTheDocument();
+    expect(dialog.getByLabelText('Plan name')).toBeVisible();
+    expect(dialog.getByLabelText('Purchase currency')).toBeVisible();
+    expect(dialog.getByLabelText('Discount amount (optional)')).not.toBeVisible();
     await fillPurchase(browser, dialog, 'yearly');
     fireEvent.change(dialog.getByLabelText('Renewal date'), { target: { value: '2099-01-01' } });
+    await browser.click(dialog.getByText('Optional financial terms', { exact: true }));
     fireEvent.change(dialog.getByLabelText('Discount amount (optional)'), { target: { value: '1.00' } });
     fireEvent.change(dialog.getByLabelText('Tax percentage (optional)'), { target: { value: '5.2' } });
     expect(dialog.getByLabelText('Unit price')).toHaveAccessibleDescription('$12.50');
@@ -164,6 +177,7 @@ it('sends a fixed purchase with a custom billing duration and recorded exchange 
     fireEvent.change(dialog.getByLabelText('Fixed price for the billing cycle'), { target: { value: '120000.00' } });
     fireEvent.change(dialog.getByLabelText('Billing duration in months'), { target: { value: '18' } });
     fireEvent.change(dialog.getByLabelText('Renewal date'), { target: { value: '2099-01-01' } });
+    await browser.click(dialog.getByText('Optional financial terms', { exact: true }));
     await browser.click(dialog.getByText('Recorded exchange rate (optional)'));
     await browser.type(dialog.getByLabelText('Exchange currency'), 'inr');
     await browser.type(dialog.getByLabelText('Exchange rate'), '83.330000000001');
@@ -250,7 +264,7 @@ it('keeps Domains out of the Admin register and shows past duplicates through th
     expect(screen.queryByText(archived.subscriptionName)).not.toBeInTheDocument();
 
     const listRequests = get.mock.calls.filter(([path]) => path === '/subscriptions');
-    const firstPage = { page: 1, pageSize: 15, sort: 'subscriptionName', direction: 'asc' };
+    const firstPage = { page: 1, pageSize: 100, sort: 'subscriptionName', direction: 'asc' };
     expect(listRequests.map(([, options]) => options.params)).toEqual([firstPage, { ...firstPage, status: 'archived' }, firstPage]);
 });
 
@@ -322,7 +336,8 @@ it('keeps the contract total available while the pricing model and entitlements 
     const dialog = await openEditor(browser, 'Opening purchase');
     expect(await dialog.findByLabelText('Pricing model')).toHaveValue('');
     expect(await dialog.findByText(/license type and purchased entitlement are still needed/i)).toBeVisible();
-    expect(dialog.queryByLabelText('Purchased quantity')).not.toBeInTheDocument();
+    expect(dialog.getByLabelText('License type')).toBeDisabled();
+    expect(dialog.getByLabelText('Purchased quantity')).toBeVisible();
     expect(dialog.getByRole('button', { name: 'Submit for Approval' })).toBeDisabled();
     await browser.click(dialog.getByRole('button', { name: 'Preview cost' }));
     expect(await dialog.findByLabelText('Opening cost preview')).toBeVisible();
@@ -335,6 +350,7 @@ it('saves and restores opening purchase inputs even when approval policy is miss
     const dialog = await openEditor(browser);
     await fillPurchase(browser, dialog, 'other_multi_year');
     fireEvent.change(dialog.getByLabelText('Billing duration in months'), { target: { value: '18' } });
+    await browser.click(dialog.getByText('Optional financial terms', { exact: true }));
     fireEvent.change(dialog.getByLabelText('Discount amount (optional)'), { target: { value: '1.25' } });
     fireEvent.change(dialog.getByLabelText('Tax percentage (optional)'), { target: { value: '18' } });
     await browser.click(dialog.getByText('Recorded exchange rate (optional)'));
@@ -358,14 +374,16 @@ it('saves and restores opening purchase inputs even when approval policy is miss
     expect(reopened.getByLabelText('License type')).toHaveValue('5');
     expect(reopened.getByLabelText('Purchased quantity')).toHaveValue(2);
     expect(reopened.getByLabelText('Unit price')).toHaveValue('12.50');
-    expect(reopened.getByLabelText('Tax percentage (optional)')).toHaveValue('18');
+    expect(reopened.getByLabelText('Tax percentage (optional)')).not.toBeVisible();
     expect(reopened.getByLabelText('Billing duration in months')).toHaveValue(18);
-    expect(reopened.getByLabelText('Exchange rate')).toHaveValue('83.33');
+    expect(reopened.getByLabelText('Exchange rate')).not.toBeVisible();
     expect(reopened.getByRole('checkbox', { name: /verified the purchase details/ })).toBeChecked();
     fireEvent.change(reopened.getByLabelText('Purchase currency'), { target: { value: 'US' } });
     await browser.click(reopened.getByRole('button', { name: 'Save as Draft' }));
     await vi.waitFor(() => expect(patch).toHaveBeenCalledTimes(2));
-    expect(patch.mock.calls[1][1].purchaseDraft.currency).toBe('US');
+    expect(patch.mock.calls[1][1].purchaseDraft).toMatchObject({
+        currency: 'US', discountAmount: '1.25', taxPercentage: '18', exchangeCurrency: 'INR', exchangeRate: '83.33',
+    });
     expect(post).not.toHaveBeenCalled();
 });
 
@@ -391,6 +409,7 @@ it('uses gross rounded tax and the exact approval threshold to show the availabl
         approvalPolicy: { mode: 'threshold', currency: 'USD', thresholdAmount: '25.19' } });
     const dialog = await openEditor(browser);
     await fillPurchase(browser, dialog, 'yearly');
+    await browser.click(dialog.getByText('Optional financial terms', { exact: true }));
     fireEvent.change(dialog.getByLabelText('Discount amount (optional)'), { target: { value: '1.00' } });
     fireEvent.change(dialog.getByLabelText('Tax percentage (optional)'), { target: { value: '5' } });
     expect(dialog.getByRole('button', { name: 'Submit for Approval' })).toBeEnabled();
@@ -430,6 +449,39 @@ it('requires assignment and term fields for confirmation while allowing an incom
     expect(await screen.findByText('Subscription draft saved.')).toBeVisible();
     expect(patch).toHaveBeenCalledOnce();
     expect(post).not.toHaveBeenCalled();
+});
+
+it('shows saved active contract terms without including them in a commercial metadata edit', async () => {
+    const browser = userEvent.setup();
+    const item = { ...draft, status: 'active', planName: 'Saved plan', licenseTypeName: 'Named user',
+        purchasedSeats: 4, cost: { currency: 'USD', totalAmount: '48.00' },
+        purchaseOrderNumber: 'SAVED-PO', internalNotes: 'Existing record note' };
+    vi.spyOn(apiClient, 'get').mockImplementation(async path => {
+        if (path === '/subscriptions/42') return { data: { item, actions: { edit: true } } };
+        if (path === '/auth/csrf') return { data: { csrfToken: 'purchase-csrf' } };
+        throw new Error('Unexpected fixture GET ' + path);
+    });
+    const patch = vi.spyOn(apiClient, 'patch').mockImplementation(async (_path, body) => ({
+        data: { item: { ...item, ...body } },
+    }));
+    const onSaved = vi.fn();
+    render(<MemoryRouter><SubscriptionEditor record={item} workspace="admin"
+        onClose={vi.fn()} onSaved={onSaved} handleSessionError={() => false}/></MemoryRouter>);
+    const dialog = within(await screen.findByRole('dialog', { name: 'Edit Subscription' }));
+    expect(await dialog.findByText('Saved plan')).toBeVisible();
+    expect(dialog.getByText('$48.00 / year', { exact: true })).toBeVisible();
+    expect(dialog.getByText('Named user', { exact: true })).toBeVisible();
+    expect(dialog.getByText('SAVED-PO', { exact: true })).toBeVisible();
+    expect(dialog.queryByLabelText('Plan name')).not.toBeInTheDocument();
+    expect(dialog.getByLabelText('Internal notes')).not.toBeVisible();
+    await browser.click(dialog.getByText('References and notes', { exact: true }));
+    expect(dialog.getByLabelText('Internal notes')).toHaveValue(item.internalNotes);
+    await browser.type(dialog.getByLabelText('Vendor portal URL'), 'https://vendor.example.test');
+    await browser.click(dialog.getByRole('button', { name: 'Save Changes' }));
+    await vi.waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
+    expect(patch).toHaveBeenCalledExactlyOnceWith('/subscriptions/42', {
+        vendorPortalUrl: 'https://vendor.example.test', revision: item.revision,
+    }, { headers: { 'X-CSRF-Token': 'purchase-csrf' } });
 });
 
 it('uses the Domain Draft route for seatless purchase details and required term fields', async () => {

@@ -277,12 +277,14 @@ test('subscription listings and subscription or domain details provide workbook 
     assert.deepEqual(item.sourceEntries, [{
       sourceKey: 'SRC-001', sourceService: 'Example service', identifier: 'account@example.test', billingCycle: 'Monthly',
       threeYear: 123, twoYear: null, yearlyInrAmount: null, monthlyInrAmount: 0, yearlyUsdAmount: null, monthlyUsdAmount: 27.72,
-      division: 'Example division', department: 'Example department', sourceHead: 'Example head', financeTerms: 'COS',
+      division: 'Example division', department: 'Example department', sourceHead: 'Example head', financeTerms: 'COS', canCorrectEmail: true,
     }, {
       sourceKey: 'SRC-002', sourceService: null, identifier: 'another-account@example.test', billingCycle: null,
       threeYear: null, twoYear: null, yearlyInrAmount: null, monthlyInrAmount: null, yearlyUsdAmount: '120.00', monthlyUsdAmount: null,
-      division: null, department: null, sourceHead: null, financeTerms: null,
+      division: null, department: null, sourceHead: null, financeTerms: null, canCorrectEmail: true,
     }]);
+    assert.equal(item.canCorrectSourceEntries, path.includes('/domains/') ? undefined : true);
+    assert.equal(data.actions.editSourceEntries, undefined);
     assert.equal(item.cost, null);
     assert.doesNotMatch(JSON.stringify(item), /private|workbookSources|provenance/u);
   }
@@ -667,6 +669,82 @@ test('scoped domain writes preserve CSRF protection and reject unlinked products
   await expectError(await write('POST', '/subscriptions/domains', full, true), 400, 'INVALID_SUBSCRIPTION_PRODUCT');
   await expectError(await write('PATCH', '/subscriptions/domains/1', full, true), 404, 'SUBSCRIPTION_NOT_FOUND');
   assert.deepEqual([productChecks, recordChecks], [1, 1]);
+});
+
+test('Add derives an omitted vendor from the selected eligible product on either route', async t => {
+  const db = knex({ client: 'mysql2' });
+  t.after(() => db.destroy());
+  const repository = createSubscriptionRepository(() => withTestTransaction(db));
+  const catalogSelections = [];
+  const auditOrder = [];
+  let contract;
+  db.client.runner = query => ({ async run() {
+    const { sql, bindings, method } = query.toSQL();
+    if (sql.includes('from `products` as `p`')) {
+      assert.match(sql, /inner join .vendors./u);
+      assert.equal(bindings.filter(value => value === 'active').length, 2);
+      assert.ok(bindings.includes('Domain Registration'));
+      if (method === 'first') {
+        auditOrder.push('resolve');
+        assert.ok(bindings.includes(3));
+        return { vendor_id: 2 };
+      }
+      const filtered = sql.includes('`p`.`vendor_id` = ?');
+      catalogSelections.push(filtered);
+      assert.equal(sql.includes('`v`.`vendor_name` as `vendorName`'), !filtered);
+      const items = [
+        { id: 3, vendorId: 2, productName: 'Fixture Product', vendorName: 'First Vendor' },
+        { id: 4, vendorId: 8, productName: 'Fixture Product', vendorName: 'Other Vendor' },
+      ];
+      return filtered ? [{ id: 3, vendorId: 2, productName: 'Fixture Product' }] : items;
+    }
+    if (sql.includes('from `vendors`')) {
+      auditOrder.push('lock vendor');
+      assert.match(sql, /for update$/u);
+      return [{ id: bindings[0], status: 'active' }];
+    }
+    if (sql.includes('from `products`')) {
+      auditOrder.push('check product');
+      assert.match(sql, /(?:for share|lock in share mode)$/u);
+      const ids = bindings.filter(Number.isInteger);
+      assert.equal(ids[0], 3);
+      return ids[1] === 2 ? { id: 3, status: 'active' } : undefined;
+    }
+    if (sql.includes('TRIM(`s`.`subscription_name`)')) return [];
+    if (method === 'insert' && sql.startsWith('insert into `subscriptions`')) {
+      auditOrder.push('save');
+      const { subscription_name: subscriptionName, vendor_id: vendorId, product_id: productId, status } = query._single.insert;
+      contract = { id: 23, subscriptionName, vendorId, productId, status, billingCycle: null };
+      return [23];
+    }
+    if (method === 'insert') return [44];
+    return contract;
+  } });
+  const { request, grant } = await api(t, repository);
+  const token = grant('admin', [permission, 'settings.manage']);
+  const write = (route, body, method = 'POST') => request(route, { method, token, csrf: true, body });
+  for (const route of ['/subscriptions', '/subscriptions/domains']) {
+    const [all, filtered] = await Promise.all(['', '&vendorId=2'].map(async filter =>
+      (await request(route + '/catalog?kind=products' + filter, { token })).json()));
+    assert.deepEqual(all.items.map(item => item.vendorName), ['First Vendor', 'Other Vendor']);
+    assert.deepEqual(filtered.items.map(item => item.vendorId), [2]);
+    await expectError(await request(route + '/catalog?kind=products&vendorId=0', { token }),
+      400, 'INVALID_SUBSCRIPTION_CATALOG_CHOICE');
+
+    const fields = { subscriptionName: 'Vendor resolved draft', productId: 3 };
+    const response = await write(route, fields);
+    assert.equal(response.status, 201);
+    const { item } = await response.json();
+    assert.deepEqual([item.vendorId, item.productId, item.status], [2, 3, 'draft']);
+    assert.deepEqual(auditOrder.splice(0), ['resolve', 'lock vendor', 'check product', 'save']);
+
+    await expectError(await write(route, { ...fields, vendorId: 8 }), 400, 'INVALID_SUBSCRIPTION_PRODUCT');
+    assert.deepEqual(auditOrder.splice(0), ['lock vendor', 'check product']);
+    await expectError(await write(route, { subscriptionName: 'Product required' }), 400, 'INVALID_SUBSCRIPTION_DRAFT');
+    await expectError(await write(route + '/23', fields, 'PATCH'), 400, 'INVALID_SUBSCRIPTION_DRAFT');
+    assert.equal(auditOrder.length, 0);
+  }
+  assert.deepEqual(catalogSelections.sort(), [false, false, true, true]);
 });
 
 test('a scoped Add Domain saves its normal subscription and term when the product belongs to the category', async t => {

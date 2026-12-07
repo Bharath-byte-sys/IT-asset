@@ -3,6 +3,7 @@
 const { AuthError } = require('../auth/auth.service.js');
 const { createSubscriptionRepository } = require('./subscription.repository.js');
 const { createSubscriptionPurchaseService } = require('./subscription-purchase.service.js');
+const { readSourceEntryPatch } = require('./subscription-source-entries.js');
 const { readCatalogChoiceQuery, readDomainFilters, readDraft, readImportEntry, readLookupFilters, readMetadataPatch, readSubscriptionId } = require('./subscription-draft.validation.js');
 
 async function subscriptionOperation(operation) {
@@ -55,13 +56,18 @@ function createSubscriptionService(repository = createSubscriptionRepository(), 
     previewOpeningPurchase: (id, body) => subscriptionOperation(() => purchase.preview(id, body)),
     activateLicensePurchase: (id, body, actorUserId, audit) => purchase.activate(id, body, actorUserId, audit),
     createDraft(value, options) {
-      const draft = readDraft(value, options);
+      const draft = readDraft(value, { ...options, allowMissingVendor: true });
       return subscriptionOperation(() => repository.createDraft(draft, options));
     },
     updateDraft(value, payload, options) {
       const id = readSubscriptionId(value);
       const draft = readDraft(payload, options);
       return subscriptionOperation(() => repository.updateDraft(id, draft, options));
+    },
+    updateSourceEntries(value, payload, options) {
+      const id = readSubscriptionId(value);
+      const input = readSourceEntryPatch(payload);
+      return subscriptionOperation(() => repository.updateSourceEntries(id, input, options));
     },
     updateMetadata(value, payload, options) {
       const id = readSubscriptionId(value);
