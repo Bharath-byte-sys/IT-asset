@@ -1,4 +1,4 @@
-import { locationTypes, modelLifecycles } from './physicalAssetData.js';
+import { locationTypes, modelLifecycles, warrantyTypeLabels } from './physicalAssetData.js';
 
 const field = (key, label, type = 'text', options = {}) => ({ key, label, type, ...options });
 const required = { required: true };
@@ -22,8 +22,6 @@ export const assetManagementSections = {
         title: 'Categories', item: 'Category',
         fields: [
             name, { ...code, maxLength: 30 }, active,
-            field('assetCodePrefix', 'Asset ID prefix', 'text', { maxLength: 10, pattern: '[A-Za-z0-9]{1,10}',
-                hint: 'New categories use the first 10 letters or numbers from Code unless you enter another prefix.' }),
             master('parentId', 'Parent category', 'categories', { displayKey: 'parent' }),
             { ...description, maxLength: 2000 },
             yes('capitalize', 'Capitalization applicable'), yes('depreciate', 'Depreciation applicable'),
@@ -76,9 +74,9 @@ export const assetManagementSections = {
     warranties: {
         title: 'Warranties', item: 'Warranty',
         fields: [
-            asset, provider, reference, startDate, endDate,
-            field('type', 'Warranty type', 'select', { choices: ['Manufacturer', 'Extended', 'On-site', 'Depot', 'Other'] }),
-            field('supportContact', 'Support contact'), document, notes,
+            asset, provider, { ...reference, maxLength: 100 }, startDate, endDate,
+            field('type', 'Warranty type', 'select', { choices: Object.values(warrantyTypeLabels), required: true }),
+            field('supportContact', 'Support contact', 'text', { maxLength: 255 }), document, notes,
         ],
         columns: ['assetId', 'provider', 'reference', 'startDate', 'endDate', 'coverageStatus'],
         initial: { type: 'Manufacturer' },

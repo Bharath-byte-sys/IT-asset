@@ -435,8 +435,10 @@ function packDraftNotes(draft, prior, provenance) {
     sourceCost: draft.sourceCost,
     provenance: provenance ?? metadata.provenance ?? null,
     ...(purchaseDraft && Object.keys(purchaseDraft).length > 0 && { purchaseDraft }),
+    ...(metadata.verifiedDomainPurchase && { verifiedDomainPurchase: metadata.verifiedDomainPurchase }),
   };
-  if (!next.organizationWide && !next.sourceCost && !next.provenance && !next.purchaseDraft) return original || null;
+  if (!next.organizationWide && !next.sourceCost && !next.provenance && !next.purchaseDraft &&
+    !next.verifiedDomainPurchase) return original || null;
   return serializeDraftNotes(original, next);
 }
 

@@ -15,6 +15,7 @@ const { writeAuditEvent } = require('../audit/audit.service.js');
 const { eligibleCostCenter, eligibleDepartment } = require('../organization/organization-eligibility.js');
 const { fields: f, invalid, pathId, utcToday } = require('./physical-asset.validation.js');
 const { permissions } = require('./physical-asset.policy.js');
+const { buhLabel } = require('./physical-asset.repository.js');
 
 const SETTINGS_KEY = 'physical_asset_approvals';
 const AUDIT_MODULE = 'physical_assets';
@@ -139,9 +140,11 @@ async function activeApprovers(db, kind, { lock = false } = {}) {
   return configured.filter(id => eligible.has(id));
 }
 
+const hasIndependentApprover = (approvers, actorId) => approvers.some(id => id !== Number(actorId));
+
 async function requireApproverOtherThan(db, kind, requesterId) {
   const approvers = await activeApprovers(db, kind, { lock: true });
-  if (!approvers.some(id => id !== Number(requesterId))) {
+  if (!hasIndependentApprover(approvers, requesterId)) {
     throw conflict('ASSET_APPROVAL_AUTHORITY_UNCONFIGURED', 'An IT Admin must configure an eligible ' + kind
       + ' approver other than the requester before this request can be submitted.');
   }
@@ -183,14 +186,16 @@ async function readTransfers(db, id) {
     .leftJoin('departments as fd', 'fd.id', 't.from_department_id').leftJoin('departments as td', 'td.id', 't.to_department_id')
     .leftJoin('divisions as fv', 'fv.id', 't.from_division_id').leftJoin('divisions as tv', 'tv.id', 't.to_division_id')
     .leftJoin('buh_master as fb', 'fb.id', 't.from_buh_id').leftJoin('buh_master as tb', 'tb.id', 't.to_buh_id')
+    .leftJoin('employees as fbr', 'fbr.employee_code', 'fb.buh_code')
+    .leftJoin('employees as tbr', 'tbr.employee_code', 'tb.buh_code')
     .leftJoin('asset_locations as fl', 'fl.id', 't.from_location_id').leftJoin('asset_locations as tl', 'tl.id', 't.to_location_id')
     .select('t.*', 'a.asset_code', 'a.asset_name', 'a.serial_number', 'a.data_class',
       'fe.full_name as from_employee_name', 'fe.employee_code as from_employee_code',
       'te.full_name as to_employee_name', 'te.employee_code as to_employee_code',
       'fd.department_name as from_department_name', 'td.department_name as to_department_name',
       'fv.division_name as from_division_name', 'tv.division_name as to_division_name',
-      db.raw("COALESCE(NULLIF(TRIM(fb.buh_name), ''), fb.buh_code) AS from_buh_name"),
-      db.raw("COALESCE(NULLIF(TRIM(tb.buh_name), ''), tb.buh_code) AS to_buh_name"),
+      buhLabel(db, 'fb', 'fbr').wrap('', ' AS from_buh_name'),
+      buhLabel(db, 'tb', 'tbr').wrap('', ' AS to_buh_name'),
       'fl.location_name as from_location_name', 'tl.location_name as to_location_name',
       userName(db, 'rq', 't.requested_by_user_id').as('requested_by_name'),
       userName(db, 'ap', 't.approved_by_user_id').as('decided_by_name'))
@@ -561,10 +566,16 @@ function createPhysicalAssetApprovalService({ database = getDatabase } = {}) {
         const [transferApprovers, disposalApprovers] = await Promise.all([
           activeApprovers(trx, 'transfer'), activeApprovers(trx, 'disposal'),
         ]);
+        const userId = Number(actor.id);
+        const summary = approvers => ({
+          configured: approvers.length > 0,
+          canApprove: approvers.includes(userId),
+          canRequest: hasIndependentApprover(approvers, userId),
+        });
         return {
-          transferApproval: { configured: transferApprovers.length > 0, canApprove: transferApprovers.includes(Number(actor.id)) },
-          disposalApproval: { configured: disposalApprovers.length > 0, canApprove: disposalApprovers.includes(Number(actor.id)) },
-          revision: settings.revision, userId: Number(actor.id),
+          transferApproval: summary(transferApprovers),
+          disposalApproval: summary(disposalApprovers),
+          revision: settings.revision, userId,
         };
       });
     },

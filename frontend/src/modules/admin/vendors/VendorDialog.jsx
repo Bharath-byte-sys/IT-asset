@@ -25,7 +25,10 @@ function subscriptionCostFields({ cost, sourceEstimate, billingCycle, status, is
     const oneTime = billingCycle === 'one_time';
     const monthly = cost?.monthlyEquivalent != null ? amountText(cost.currency, cost.monthlyEquivalent) : null;
     const total = cost?.totalAmount != null ? amountText(cost.currency, cost.totalAmount) : null;
-    if (isSample && total) return [['Recorded contract total', total + ' · Sample data, excluded from official reporting']];
+    if (isSample) return [
+        ...(total ? [['Recorded contract total', total + ' · Sample data, excluded from official reporting']] : []),
+        ['DEMO Monthly Cost', monthly ?? 'Not available · No eligible recurring price is recorded.'],
+    ];
     return [
         ...(total && (oneTime || Number(cost.totalAmount) !== Number(cost.monthlyEquivalent))
             ? [[oneTime ? 'One-time charge' : 'Recorded contract total', total]] : []),

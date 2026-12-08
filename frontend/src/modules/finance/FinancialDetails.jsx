@@ -190,6 +190,19 @@ function missingCurrentPeriodAction(data, subscriptionStatus) {
 function SampleFinancials({ sample, display }) {
     return <section className="sample-section" aria-label="Sample financial records" data-testid="sample-financials">
         <SampleNotice label={sample.label}/>
+        {sample.terms?.length > 0 && <section aria-label="Sample contract terms">
+            <h3>Sample contract terms</h3>
+            {sample.terms.map(term => <details className="financial-details-period" key={term.id}>
+                <summary>Term #{term.id}{term.planName && <> &middot; {term.planName}</>}</summary>
+                <DetailList values={[
+                    ['Billing cycle', display.billingLabel(term.billingCycle)],
+                    ['Service start', term.startDate], ['Billing start', term.billingStartDate],
+                    ['Service end', term.endDate], ['Renewal date', term.renewalDate],
+                    ['Auto renewal', term.autoRenewal == null ? null : term.autoRenewal ? 'Yes' : 'No'],
+                    ['Renewal notice (days)', term.renewalNoticeDays],
+                ]}/>
+            </details>)}
+        </section>}
         <PostedHistory history={sample.history} display={display} title="Sample financial history"/>
         <h3>Sample invoices</h3>
         {sample.invoices.length ? <ul className="financial-details-invoices">{sample.invoices.map(invoice => <li key={invoice.id}>

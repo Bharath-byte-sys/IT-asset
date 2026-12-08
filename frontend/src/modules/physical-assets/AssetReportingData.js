@@ -1,3 +1,5 @@
+import { officialAssets, sampleAssets } from './physicalAssetData.js';
+
 const DAY = 86_400_000;
 export const today = () => new Date().toISOString().slice(0, 10);
 const moneyFormats = new Map();
@@ -99,12 +101,23 @@ function mostRecentByAsset(records, dateField, assetField = 'assetId') {
     return byAsset;
 }
 
-export function withWarranty(assets, records) {
-    const latest = mostRecentByAsset(reportRecords(records, 'warranties', assets), 'endDate');
+export function warrantyAssets(assets, scope) {
+    return scope === 'sample' ? sampleAssets(assets) : officialAssets(assets);
+}
+
+export function withWarranty(assets, records, now = today()) {
+    const warranties = reportRecords(records, 'warranties', assets).filter(item => !item.readOnly);
+    const started = mostRecentByAsset(warranties.filter(item => !item.startDate || item.startDate <= now), 'endDate');
+    const scheduled = new Map();
+    for (const item of warranties) {
+        if (item.startDate > now && (!scheduled.has(item.assetId) || item.endDate < scheduled.get(item.assetId).endDate)) {
+            scheduled.set(item.assetId, item);
+        }
+    }
     return assets.map(asset => {
-        const warranty = latest.get(asset.id);
+        const warranty = started.get(asset.id) ?? scheduled.get(asset.id);
         return { ...asset, warrantyEnd: warranty?.endDate || asset.warrantyEnd || asset.warrantyEndDate,
-            warrantyProvider: warranty?.provider || asset.warrantyProvider };
+            warrantyProvider: warranty?.provider || asset.warrantyProvider, warrantyStart: warranty?.startDate };
     });
 }
 
@@ -201,10 +214,14 @@ const reportDefinitions = [
         id: 'warranty', title: 'Warranty Expiry Report',
         columns: [['id', 'Asset ID'], ['manufacturer', 'Manufacturer'], ['model', 'Model'], ['serialNumber', 'Serial Number'],
             ['warrantyProvider', 'Warranty Provider'], ['warrantyEnd', 'Warranty End Date'], ['days', 'Remaining Warranty Days', 'number']],
-        rows: (assets, records, { now, windowDays }) => withWarranty(assets, records)
+        rows: (assets, records, { now, windowDays, warrantyScope }) => withWarranty(warrantyAssets(assets, warrantyScope), records, now)
             .filter(asset => asset.warrantyEnd)
             .map(asset => ({ ...asset, days: daysUntil(asset.warrantyEnd, now) }))
-            .filter(asset => !windowDays || (asset.days >= 0 && asset.days <= Number(windowDays))),
+            .filter(asset => {
+                if (!windowDays) return true;
+                if (windowDays === 'expired') return asset.days < 0;
+                return (!asset.warrantyStart || asset.warrantyStart <= now) && asset.days >= 0 && asset.days <= Number(windowDays);
+            }),
     },
     {
         id: 'maintenance', title: 'Maintenance History',

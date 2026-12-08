@@ -907,8 +907,8 @@ test('the subscription register and archived history always exclude domain produ
       subscriptionReferenceId: 'DEMO-LICENSE-MS365', category: 'Website Services' },
     { id: 4, subscriptionName: 'legacy.test', status: 'archived', category: 'Domain Registration' },
   ];
-  // The register flags sample financial periods with the shared DEMO condition; its three bindings are checked once.
-  const sampleBindings = ['DEMO-LICENSE-%', 'DEMO / NOT REAL PROCUREMENT%', 'DASHBOARD FIXTURE / NOT ACTUAL COMPANY EXPENDITURE%'];
+  // The register flags sample financial periods with the shared DEMO condition; its four bindings (DEMO, SAMPLE SMP-, demo reason, fixture) are checked once.
+  const sampleBindings = ['DEMO-LICENSE-%', 'SMP-%', 'DEMO / NOT REAL PROCUREMENT%', 'DASHBOARD FIXTURE / NOT ACTUAL COMPANY EXPENDITURE%'];
   db.client.runner = query => ({ async run() {
     const { sql, bindings: allBindings } = query.toSQL();
     const sampleAt = allBindings.findIndex((value, index) => sampleBindings.every((expected, offset) => allBindings[index + offset] === expected));
@@ -1011,20 +1011,25 @@ test('Domain purchase and editing use existing staff permissions and the configu
   const manager = grant('it_manager', ['subscriptions.view', 'subscriptions.update', 'requests.submit']);
   const viewer = grant('it_manager', ['subscriptions.view']);
   const action = async (id, token) => (await (await request('/subscriptions/domains/' + id, { token })).json()).actions;
-  const adminEdit = { create: true, edit: true, editActive: true, preparePurchase: true };
+  const adminEdit = { create: true, edit: true, editActive: true, preparePurchase: true, activateDomain: true };
   const managerEdit = { create: false, edit: true, editActive: true, preparePurchase: true };
   assert.deepEqual(await action(4, admin), { ...adminEdit, approvalPolicy: policy, canReviewPurchase: true, submit: true });
   policy = { mode: 'threshold', currency: 'USD', thresholdAmount: '10.00' };
   assert.deepEqual(await action(4, admin), { ...adminEdit, approvalPolicy: policy, canReviewPurchase: true, activate: true, submit: true });
   canReview = false;
   assert.deepEqual(await action(4, admin), { ...adminEdit, approvalPolicy: policy, canReviewPurchase: false, activate: true });
-  assert.deepEqual(await action(4, manager), { ...managerEdit, approvalPolicy: policy, canReviewPurchase: false, submit: true });
+  assert.deepEqual(await action(4, manager), { ...managerEdit, approvalPolicy: policy, canReviewPurchase: false });
   hasApprovers = false;
   assert.deepEqual(await action(4, admin), adminEdit);
   assert.deepEqual(await action(4, manager), managerEdit);
   policy = null;
   assert.deepEqual(await action(4, admin), adminEdit);
   assert.deepEqual(await action(4, manager), managerEdit);
+  assert.equal((await (await request('/subscriptions/domains', { token: admin })).json()).actions.activateDomain, true);
+  assert.equal((await action(6, admin)).activateDomain, true);
+  assert.equal((await action(6, manager)).activateDomain, undefined);
+  assert.equal((await action(6, viewer)).activateDomain, undefined);
+  assert.equal((await action(5, admin)).activateDomain, undefined);
   assert.equal((await action(5, manager)).edit, true);
   assert.equal((await action(6, manager)).edit, false);
   const body = { revision: 'b'.repeat(64), description: 'Updated active contract information' };

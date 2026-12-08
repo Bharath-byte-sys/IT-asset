@@ -1,6 +1,7 @@
 import { X } from 'lucide-react';
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { approvalsApi } from '../../api/approvals.api.js';
+import { SubscriptionDocumentDisclosure } from '../subscription-contract/SubscriptionDocuments.jsx';
 import { subscriptionCycles } from '../admin/records/subscriptionPresentation.js';
 import { ApprovalTimeline } from './ApprovalHistory.jsx';
 import { approvalDate, approvalMoney, approvalStatuses, approvalText, approvalTypes } from './approval-presentation.js';
@@ -17,15 +18,17 @@ function ApprovalFacts({ item }) {
     const snapshot = item.snapshot ?? {};
     const amount = value => approvalMoney(value, snapshot.currency ?? item.currency);
     const renewal = item.requestType === 'renewal';
+    const domain = snapshot.domainPurchase === true;
     const fields = [
         ['Request ID', item.id], ['Request type', approvalTypes[item.requestType]],
         ['Status', approvalStatuses[item.status]], ['Requested by', item.requesterName], ['Submitted date (UTC)', approvalDate(item.submittedAt)],
-        ['Subscription', item.subscriptionName], ['Vendor', item.vendorName], ['Product', item.productName],
-        ['Plan', snapshot.planName], ['License type', snapshot.licenseTypeName], ['Purchased seats', snapshot.purchasedQuantity],
+        [domain ? 'Domain' : 'Subscription', item.subscriptionName], ['Vendor', item.vendorName], ['Product', item.productName],
+        ...(domain ? [['Invoice number', snapshot.invoiceNumber], ['Invoice date', snapshot.invoiceDate]]
+            : [['Plan', snapshot.planName], ['License type', snapshot.licenseTypeName], ['Purchased seats', snapshot.purchasedQuantity]]),
         ['Billing cycle', cycles[snapshot.billingCycle] ?? snapshot.billingCycle],
-        ['Start date', snapshot.startDate ?? snapshot.effectiveFrom], ['Billing start date', snapshot.billingStartDate],
-        ['End date', snapshot.endDate], ['Renewal date', snapshot.renewalDate],
-        ['Unit price', amount(snapshot.unitPrice)], ['Discount', amount(snapshot.discountAmount)],
+        [domain ? 'Registration date' : 'Start date', snapshot.startDate ?? snapshot.effectiveFrom], ['Billing start date', snapshot.billingStartDate],
+        [domain ? 'Expiry date' : 'End date', snapshot.endDate], ['Renewal date', snapshot.renewalDate],
+        [domain ? 'Base purchase amount' : 'Unit price', amount(snapshot.unitPrice)], ['Discount', amount(snapshot.discountAmount)],
         ['Tax percentage', snapshot.taxPercentage == null ? null : snapshot.taxPercentage + '%'],
         ['Tax amount', amount(snapshot.taxAmount)],
         [renewal ? 'Current contract total' : 'Total contract cost', amount(snapshot.totalAmount ?? (renewal ? null : item.requestedAmount))],
@@ -35,7 +38,7 @@ function ApprovalFacts({ item }) {
             ['Requested renewal amount', approvalMoney(item.requestedAmount, item.currency)],
             ['Requested renewal quantity', snapshot.expectedSeats],
         ] : []),
-        ['Subscription owner', snapshot.ownerName], ['Responsible IT Manager', snapshot.responsibleManagerName],
+        [domain ? 'Owner' : 'Subscription owner', snapshot.ownerName], ['Responsible IT Manager', snapshot.responsibleManagerName],
         ['BUH', item.buhName], ['Division', item.divisionName], ['Department', item.departmentName],
     ];
     if (item.decisionAt) {
@@ -125,6 +128,13 @@ export function ApprovalDetailsDialog({ requestId, onClose, onDecision, handleSe
             {notice && <p role="status">{notice}</p>}
             {item && <>
                 <ApprovalFacts item={item}/>
+                {item.isDemo && <p role="status">Demo approval history is read-only.</p>}
+                {item.isSample && <p role="status">SAMPLE data: demonstration workflow only. It is excluded from official finance, postings and notifications.</p>}
+                {item.snapshot?.invoiceDocumentId && <SubscriptionDocumentDisclosure label="Review supplier invoice"
+                    subscriptionId={item.subscriptionId} documentType="invoice" relatedRecordId={item.snapshot.invoiceId}
+                    documentId={item.snapshot.invoiceDocumentId} disabled={submitting} handleSessionError={handleSessionError}/>}
+                {item.snapshot?.domainPurchase && item.status === 'approved' &&
+                    <p>Use Verify &amp; Activate in the Domain directory to activate the approved purchase.</p>}
                 <section className="approval-history" aria-label="Approval history">
                     <h3>Approval history</h3>
                     <ApprovalTimeline events={item.history}/>

@@ -9,6 +9,11 @@ const { officialOnly, sampleDataEnabled, SAMPLE } = require('../finance/financia
 const rulesTable = 'subscription_cost_allocation_rules';
 const ledgerTable = 'subscription_cost_allocations';
 const monthsTable = 'subscription_cost_allocation_months';
+const ledgerScope = [
+  ['department_id', 'departmentId'], ['division_id', 'divisionId'], ['buh_id', 'buhId'],
+  ['department_name', 'departmentName'], ['division_name', 'divisionName'], ['buh_name', 'buhName'],
+];
+const ledgerScopeFields = (prefix = '') => ledgerScope.map(([column, alias]) => prefix + column + ' as ' + alias);
 
 function isoDay(db, column, alias) {
   return db.raw("DATE_FORMAT(??, '%Y-%m-%d') AS ??", [column, alias]);
@@ -92,8 +97,9 @@ async function readMonthSummaries(db, subscriptionIds, month) {
       .select('id as postingId', 'subscription_id as subscriptionId', 'approval_reference as approvalReference',
         'posted_at as postedAt', 'closed_at as closedAt'),
     officialOnly(db(ledgerTable), ledgerTable).whereIn('subscription_id', subscriptionIds).where('period_month', periodMonth)
-      .groupBy('subscription_id', 'posting_id', 'currency', 'bucket')
-      .select('subscription_id as subscriptionId', 'posting_id as postingId', 'currency', 'bucket', db.raw('SUM(amount) AS amount'),
+      .groupBy('subscription_id', 'posting_id', 'currency', 'bucket', ...ledgerScope.map(([column]) => column))
+      .select('subscription_id as subscriptionId', 'posting_id as postingId', 'currency', 'bucket', ...ledgerScopeFields(),
+        db.raw('SUM(amount) AS amount'),
         db.raw('MIN(is_locked) AS locked')),
   ]);
   const summaries = new Map();
@@ -129,8 +135,7 @@ async function readSampleOverview(db, subscriptionIds, month) {
     .where('m.data_class', SAMPLE).whereIn('m.subscription_id', subscriptionIds).whereNotNull('m.posted_at')
     .select('m.subscription_id as subscriptionId', 'm.id as postingId', 'm.approval_reference as approvalReference',
       'm.posted_at as postedAt', 'm.closed_at as closedAt', db.raw("DATE_FORMAT(m.period_month, '%Y-%m') AS month"),
-      'l.id as lineId', 'l.currency', 'l.bucket', 'l.amount', 'l.department_id as departmentId',
-      'l.department_name as departmentName')
+      'l.id as lineId', 'l.currency', 'l.bucket', 'l.amount', ...ledgerScopeFields('l.'))
     .orderBy('m.period_month').orderBy('m.subscription_id').orderBy('l.id');
 }
 
@@ -199,8 +204,7 @@ function ledgerMonth(db, subscriptionId, periodMonth) {
 }
 
 const ledgerColumns = [
-  'id', 'department_id as departmentId', 'division_id as divisionId', 'buh_id as buhId',
-  'department_name as departmentName', 'division_name as divisionName', 'buh_name as buhName',
+  'id', ...ledgerScopeFields(),
   'financial_period_id as financialPeriodId', 'cost_center_id as costCenterId', 'allocation_basis as method',
   'amount', 'currency', 'bucket', 'is_locked as isLocked', 'finance_classification as financeClassification',
   'calculated_at as calculatedAt',
@@ -210,16 +214,17 @@ const ledgerColumns = [
 async function readSampleMonth(db, subscriptionId, month) {
   if (!sampleDataEnabled()) return null;
   const sample = db(monthsTable).where({ subscription_id: subscriptionId, data_class: SAMPLE });
-  const months = (await sample.clone().orderBy('period_month').select(db.raw("DATE_FORMAT(period_month, '%Y-%m') AS month")))
+  const months = (await sample.clone().whereNotNull('posted_at').orderBy('period_month').select(db.raw("DATE_FORMAT(period_month, '%Y-%m') AS month")))
     .map(row => row.month);
-  if (!months.length) return null;
   const control = await sample.clone().where('period_month', monthStart(month)).first(
     'id as postingId', 'approval_reference as approvalReference', 'posted_at as postedAt', 'closed_at as closedAt');
-  const rows = control ? await db(ledgerTable).where({ posting_id: control.postingId, data_class: SAMPLE }).select(ledgerColumns)
+  if (!control && !months.length) return null;
+  const rows = control?.postedAt ? await db(ledgerTable).where({ posting_id: control.postingId,
+    subscription_id: subscriptionId, period_month: monthStart(month), data_class: SAMPLE }).select(ledgerColumns)
     .orderBy('bucket').orderBy('department_id').orderBy('id') : [];
   return {
     dataClass: SAMPLE, label: 'SAMPLE — fictional data, not company expenditure', months, month,
-    status: !control ? 'unposted' : control.closedAt ? 'closed' : 'posted', ...(control ?? {}),
+    status: !control?.postedAt ? 'unposted' : control.closedAt ? 'closed' : 'posted', ...(control ?? {}),
     items: rows.map(row => ({ ...row, isLocked: Number(row.isLocked) === 1 })),
   };
 }
@@ -230,7 +235,10 @@ async function readMonth(db, subscriptionId, month) {
     'id as postingId', 'approval_reference as approvalReference', 'posted_by as postedBy', 'posted_at as postedAt',
     'closed_by as closedBy', 'closed_at as closedAt',
   );
-  const rows = await ledgerMonth(db, subscriptionId, periodMonth).select(ledgerColumns)
+  const ledger = ledgerMonth(db, subscriptionId, periodMonth);
+  if (control) ledger.where('posting_id', control.postingId);
+  else ledger.whereNull('posting_id');
+  const rows = await ledger.select(ledgerColumns)
     .orderBy('financial_period_id').orderBy('bucket').orderBy('department_id').orderBy('id');
   const items = rows.map(row => ({ ...row, isLocked: Number(row.isLocked) === 1 }));
   const legacy = !control && items.length > 0;
@@ -282,6 +290,38 @@ async function postMonth(db, subscriptionId, month, actorId, buildPosting, ipAdd
   return readMonth(db, subscriptionId, month);
 }
 
+async function postSampleMonth(db, subscriptionId, month, actorId, buildSample, ipAddress) {
+  if (!sampleDataEnabled()) {
+    throw new AuthError(409, 'SAMPLE_ALLOCATION_UNAVAILABLE', 'SAMPLE financial classification is unavailable.');
+  }
+  await lockSubscription(db, subscriptionId);
+  const periodMonth = monthStart(month);
+  const scope = { subscription_id: subscriptionId, period_month: periodMonth, data_class: SAMPLE };
+  if (await db(monthsTable).where(scope).first('id').forUpdate()
+    || await db(ledgerTable).where(scope).first('id').forUpdate()) throw postingConflict();
+  await requireCompletedMonth(db, month);
+  const preview = await buildSample(db);
+  if (!preview?.canPost || !preview.items.length) {
+    throw new AuthError(409, 'SAMPLE_ALLOCATION_UNAVAILABLE', preview?.reason ?? 'No reconciled SAMPLE cost covers this month.');
+  }
+  const [postingId] = await db(monthsTable).insert({ ...scope, posted_by: actorId,
+    approval_reference: 'SAMPLE demonstration allocation' });
+  await db(ledgerTable).insert(preview.items.map(line => ({
+    ...scope, posting_id: postingId, financial_period_id: line.financialPeriodId,
+    allocation_basis: line.method ?? 'unattributed', bucket: line.bucket, currency: line.currency, amount: line.amount,
+    department_id: line.departmentId ?? null, division_id: line.divisionId ?? null, buh_id: line.buhId ?? null,
+    department_name: line.departmentName ?? null, division_name: line.divisionName ?? null, buh_name: line.buhName ?? null,
+    cost_center_id: line.costCenterId ?? null, finance_classification: line.financeClassification ?? null,
+  })));
+  await db(monthsTable).where({ id: postingId, data_class: SAMPLE }).update({ posted_at: db.fn.now(3) });
+  await writeAuditEvent(db, {
+    actorUserId: actorId, module: 'cost_allocation', action: 'sample_month_posted', recordId: subscriptionId,
+    previousValues: { month, status: 'unposted', dataClass: SAMPLE },
+    newValues: { month, postingId, status: 'posted', dataClass: SAMPLE, lineCount: preview.items.length }, ipAddress,
+  });
+  return { subscriptionId, ...await readSampleMonth(db, subscriptionId, month) };
+}
+
 async function closeMonth(db, subscriptionId, month, actorId, ipAddress) {
   await lockSubscription(db, subscriptionId);
   const periodMonth = monthStart(month);
@@ -313,6 +353,8 @@ function createCostAllocationRepository(database = getDatabase) {
     readSampleMonth: (id, month, db = database()) => readSampleMonth(db, id, month),
     postMonth: (id, month, actor, buildPosting, { ipAddress } = {}) =>
       database().transaction(db => postMonth(db, id, month, actor, buildPosting, ipAddress)),
+    postSampleMonth: (id, month, actor, buildSample, { ipAddress } = {}) =>
+      database().transaction(db => postSampleMonth(db, id, month, actor, buildSample, ipAddress)),
     closeMonth: (id, month, actor, { ipAddress } = {}) =>
       database().transaction(db => closeMonth(db, id, month, actor, ipAddress)),
   };

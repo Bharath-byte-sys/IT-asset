@@ -133,7 +133,6 @@ test('Procurement drafts save to asset_procurements and asset_purchase_lines, an
     await call('/physical-assets/procurements', { method: 'POST', status: 400, code: 'INVALID_PHYSICAL_ASSET_INPUT',
       body: { ...draft, lines: [{ ...draft.lines[0], taxAmount: '10.00' }] } });
     await call('/physical-assets/procurements', { method: 'POST', status: 400, body: { ...draft, vendorId: null } });
-    await call('/physical-assets/procurements', { method: 'POST', status: 400, body: { ...draft, purchaseOrderNumber: '  ' } });
     await call('/physical-assets/procurements', { method: 'POST', status: 400, body: { ...draft, lines: [] } });
     await call('/physical-assets/procurements', { method: 'POST', status: 400, body: { ...draft, lines: [{ ...draft.lines[0], quantity: 0 }] } });
     await call('/physical-assets/procurements', { method: 'POST', status: 400, body: { ...draft, lines: [{ ...draft.lines[0], unitCost: '1.234' }] } });
@@ -177,6 +176,21 @@ test('Procurement drafts save to asset_procurements and asset_purchase_lines, an
     assert.deepEqual(records.procurements.map(item => item.id), [saved.id]);
     assert.deepEqual((await call('/physical-assets/procurements', { account: 'assigner' })).items.map(item => item.reference), [saved.reference]);
 
+    const editPath = '/physical-assets/procurements/' + saved.id;
+    const edit = { ...draft, purchaseOrderNumber: '', purchaseDate: '', currency: 'INR',
+      lines: [{ id: saved.lines[0].id, modelId: model.id, quantity: 2, unitCost: '99.95' }] };
+    await call(editPath, { method: 'PUT', account: 'assigner', status: 403, body: edit });
+    await call(editPath, { method: 'PUT', status: 409, code: 'ASSET_PROCUREMENT_LINES_CHANGED',
+      body: { ...edit, lines: [{ ...edit.lines[0], id: 99999 }] } });
+    const { item: edited } = await call(editPath, { method: 'PUT', account: 'registrar', body: edit });
+    assert.deepEqual([edited.id, edited.reference, edited.status, edited.purchaseOrderNumber, edited.purchaseDate,
+      edited.currency, edited.totalAmount], [saved.id, saved.reference, 'draft', null, null, 'INR', '199.90']);
+    assert.deepEqual(edited.lines.map(line => [line.id, line.lineNumber, line.quantity, line.unitCost, line.lineTotal]),
+      [[saved.lines[0].id, 1, 2, '99.95', '199.90']]);
+    assert.deepEqual((await call('/physical-assets/procurements', { account: 'assigner' })).items, [edited]);
+    const editAudit = await db('audit_logs').where({ module: 'physical_assets', action: 'procurement_draft_updated', record_id: saved.id }).first();
+    assert.equal(editAudit.actor_user_id, 2);
+
     // Add New Vendor goes through the existing Vendor API: administrators only, duplicates refused, then usable at once.
     const vendorCount = await count(db, 'vendors');
     await call('/vendors', { method: 'POST', account: 'registrar', status: 403,
@@ -192,9 +206,25 @@ test('Procurement drafts save to asset_procurements and asset_purchase_lines, an
     const lookups = await call('/physical-assets/lookups', { account: 'registrar' });
     assert.deepEqual(lookups.vendors.map(item => item.name), ['Brand New Supplier', 'Fixture Hardware Vendor']);
     const { item: second } = await call('/physical-assets/procurements', { method: 'POST', account: 'registrar', status: 201,
-      body: { ...draft, vendorId: vendor.id, purchaseOrderNumber: 'PO-2026-002', currency: 'INR',
-        lines: [{ modelId: model.id, quantity: 1, unitCost: 999 }] } });
-    assert.deepEqual([second.vendorName, second.totalAmount, second.currency], ['Brand New Supplier', '999.00', 'INR']);
+      body: { vendorId: vendor.id, currency: 'INR', lines: [
+        { modelId: model.id, quantity: 1, unitCost: 999 }, { modelId: model.id, quantity: 1, unitCost: 1 },
+      ] } });
+    assert.deepEqual([second.vendorName, second.totalAmount, second.currency, second.purchaseOrderNumber, second.purchaseDate],
+      ['Brand New Supplier', '1000.00', 'INR', null, null]);
+    const secondPath = '/physical-assets/procurements/' + second.id;
+    const reorder = { vendorId: vendor.id, currency: 'INR', lines: second.lines.toReversed().map(line =>
+      ({ id: line.id, modelId: line.modelId, quantity: line.quantity + 1, unitCost: line.unitCost })) };
+    const { item: reordered } = await call(secondPath, { method: 'PUT', status: 200, body: reorder });
+    assert.deepEqual(reordered.lines.map(line => [line.id, line.lineNumber, line.quantity]),
+      second.lines.map(line => [line.id, line.lineNumber, 2]));
+    assert.equal(reordered.totalAmount, '2000.00');
+
+    // Recorded invoice evidence and cancelled status are locked to draft editing.
+    await db('asset_procurements').where('id', second.id).update({ invoice_number: 'FIXTURE-INVOICE' });
+    await call(secondPath, { method: 'PUT', status: 409, code: 'ASSET_PROCUREMENT_DRAFT_LOCKED', body: reorder });
+    assert.equal((await db('asset_procurements').where('id', second.id).first('invoice_number')).invoice_number, 'FIXTURE-INVOICE');
+    await db('asset_procurements').where('id', saved.id).update({ status: 'cancelled' });
+    await call(editPath, { method: 'PUT', status: 409, code: 'ASSET_PROCUREMENT_DRAFT_LOCKED', body: edit });
 
     // Existing vendors, the SAMPLE asset and its purchase and status history are untouched.
     assert.deepEqual(await db('physical_assets').where('id', sample.id).first(), sampleBefore);
@@ -203,7 +233,7 @@ test('Procurement drafts save to asset_procurements and asset_purchase_lines, an
     assert.deepEqual((await db('vendors').whereIn('id', [1, 2]).orderBy('id')).map(item => [item.vendor_name, item.status]),
       [['Fixture Hardware Vendor', 'active'], ['Retired Vendor', 'inactive']]);
     assert.equal(await count(db, 'asset_procurements'), 2);
-    assert.equal(await count(db, 'asset_purchase_lines'), 2);
+    assert.equal(await count(db, 'asset_purchase_lines'), 3);
   } finally {
     await api?.close();
     await db?.destroy();

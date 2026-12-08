@@ -1,7 +1,9 @@
 import { Plus, X } from 'lucide-react';
 import { useId, useLayoutEffect, useRef, useState } from 'react';
 import { costAllocationApi } from '../../api/cost-allocation.api.js';
-import { allocationMethods, availableMethods, departmentLabel, subscriptionLabel, targetMethods } from './allocation-presentation.js';
+import {
+    allocationMethods, availableMethods, departmentLabel, setupGap, subscriptionLabel, targetMethods,
+} from './allocation-presentation.js';
 
 const newTarget = key => ({ key, departmentId: '' });
 
@@ -55,8 +57,8 @@ function nextDay(date) {
 
 // Saved rules are never changed in place. Editing saves a new effective-dated version and ends the
 // open rule the day before, so allocation history and the audit trail stay intact.
-export function AllocationRuleDialog({ subscription: fixedSubscription, choices = [], departments, canSupersede: canSupersedeFor,
-    initialRule, onClose, onSaved, handleSessionError }) {
+export function AllocationRuleDialog({ subscription: fixedSubscription, choices = [], unavailable = [], labelOf = subscriptionLabel,
+    departments, canSupersede: canSupersedeFor, initialRule, onClose, onSaved, handleSessionError }) {
     const dialog = useRef(null);
     const titleId = useId();
     const pending = useRef(false);
@@ -145,7 +147,7 @@ export function AllocationRuleDialog({ subscription: fixedSubscription, choices 
             <button type="button" className="admin-records-dialog-dismiss" aria-label="Close rule editor" disabled={saving}
                 onClick={close}><X size={20} aria-hidden="true"/></button>
             <h2 id={titleId}>{editing ? 'Edit allocation rule' : 'Add allocation rule'}</h2>
-            {fixedSubscription && <p>{subscriptionLabel(fixedSubscription)}</p>}
+            {fixedSubscription && <p>{labelOf(fixedSubscription)}</p>}
             {editing && <p className="allocation-muted">
                 Saved rules keep their history. Saving creates a new version from the date you choose and ends the
                 current rule (effective {initialRule.effectiveFrom}) the day before.
@@ -158,9 +160,18 @@ export function AllocationRuleDialog({ subscription: fixedSubscription, choices 
                             changeMethod('');
                         }}>
                             <option value="">Select a subscription</option>
-                            {choices.map(item => <option key={item.id} value={item.id}>{subscriptionLabel(item)}</option>)}
+                            {choices.map(item => <option key={item.id} value={item.id}>{labelOf(item)}</option>)}
+                            {unavailable.length > 0 && <optgroup label="Needs setup first">
+                                {unavailable.map(item => <option key={item.id} value={item.id} disabled>
+                                    {labelOf(item) + ' — ' + setupGap(item)}
+                                </option>)}
+                            </optgroup>}
                         </select>
                     </label>}
+                    {!fixedSubscription && unavailable.length > 0 && <p className="allocation-muted">
+                        {unavailable.length} subscription{unavailable.length === 1 ? ' needs' : 's need'} a pricing model or owning
+                        department on the subscription record before a rule can be saved.
+                    </p>}
                     <label>Allocation method
                         <select value={method} onChange={event => changeMethod(event.target.value)} autoFocus={Boolean(fixedSubscription)}
                             required disabled={!methods.length}>
@@ -174,6 +185,9 @@ export function AllocationRuleDialog({ subscription: fixedSubscription, choices 
                     </p>}
                     {subscription && !methods.includes('dedicated') && <p className="allocation-muted">
                         Assign an owning department to use Dedicated.
+                    </p>}
+                    {subscription && methods.length > 0 && methods.every(value => value === 'dedicated') && <p className="allocation-muted">
+                        Shared methods appear after the subscription&apos;s pricing model (fixed or per seat) is confirmed.
                     </p>}
                     {method === 'dedicated' && <p>
                         Owning department &middot; {owner ? departmentLabel(owner) : 'Department #' + departmentId}

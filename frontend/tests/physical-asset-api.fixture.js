@@ -28,7 +28,7 @@ export function createFakePhysicalAssetApi({ actions = { masters: true, register
     let nextId = 1;
     const state = {
         categories: [], manufacturers: [], models: [], locations: [], accessories: [],
-        assets: [], assignments: [], items: [], returns: [], statusHistory: [], sequences: {},
+        assets: [], assignments: [], items: [], returns: [], statusHistory: [], sequences: {}, warranties: [], warrantyDocuments: [],
     };
     const calls = [];
     // Each fake API owns its vendor list, so a vendor added in one test stays out of the others.
@@ -57,7 +57,16 @@ export function createFakePhysicalAssetApi({ actions = { masters: true, register
         if (duplicate) throw conflict('ASSET_MASTER_DUPLICATE', 'That code or name is already in use.');
         const row = { ...payload, id: id == null ? nextId++ : Number(id) };
         for (const key of ['parentId', 'manufacturerId', 'categoryId']) if (row[key] != null) row[key] = Number(row[key]);
-        if (group === 'categories') row.assetCodePrefix = String(payload.assetCodePrefix || 'AST').toUpperCase();
+        if (group === 'categories') {
+            const savedPrefix = find(list, id)?.assetCodePrefix;
+            const base = String(payload.assetCodePrefix ?? payload.code).toUpperCase().replace(/[^A-Z0-9]/gu, '').slice(0, 10) || 'AST';
+            let prefix = savedPrefix ?? base;
+            for (let number = 2; !savedPrefix && list.some(item => item.assetCodePrefix === prefix); number++) {
+                const suffix = String(number);
+                prefix = base.slice(0, 10 - suffix.length) + suffix;
+            }
+            row.assetCodePrefix = prefix;
+        }
         if (id == null) list.push(row);
         else if (!find(list, id)) throw new FakeApiError(404, 'ASSET_MASTER_NOT_FOUND', 'The asset master record could not be found.');
         else list.splice(list.findIndex(item => item.id === Number(id)), 1, row);
@@ -70,7 +79,10 @@ export function createFakePhysicalAssetApi({ actions = { masters: true, register
         const custodian = employees.find(item => item.id === row.custodianEmployeeId);
         const open = state.assignments.find(item => item.assetId === row.id && item.status === 'active');
         const model = find(state.models, row.modelId);
+        const warrantyEndDate = state.warranties.filter(item => item.assetId === row.id && item.status === 'active')
+            .map(item => item.endDate).sort().at(-1) ?? null;
         return {
+            warrantyEndDate,
             ...row, categoryName: find(state.categories, row.categoryId)?.name, manufacturerName: find(state.manufacturers, row.manufacturerId)?.name,
             modelName: model?.name, modelNumber: model?.modelNumber ?? null, vendorName: vendors.find(item => item.id === row.vendorId)?.name ?? null,
             capitalizedCost: row.purchaseCost, buhId: department?.buhId ?? null, buhName: department?.buhName ?? null,
@@ -93,39 +105,82 @@ export function createFakePhysicalAssetApi({ actions = { masters: true, register
                 serialNumber: asset(row.assetId).serialNumber, items: state.items.filter(item => item.assignmentId === row.id) })).reverse(),
             returns: scoped(state.returns).map(row => ({ ...row, assetCode: asset(row.assetId).assetCode, assetName: asset(row.assetId).name,
                 serialNumber: asset(row.assetId).serialNumber })).reverse(),
-            ...(assetId == null && { procurements: [...state.procurements].reverse() }),
+            ...(assetId == null && { procurements: [...state.procurements].reverse(), warranties: [...state.warranties] }),
         };
     }
 
-// Like POST /physical-assets/procurements: the server computes totals; invoice, tax and notes are refused on a draft.
-    function createProcurement(payload) {
+    // Like the draft API: compute totals server-side and accept only pre-invoice fields.
+    function saveProcurement(payload, id) {
         const allowed = ['vendorId', 'purchaseOrderNumber', 'purchaseDate', 'currency', 'lines'];
         const unknown = Object.keys(payload).filter(key => !allowed.includes(key));
         if (unknown.length) throw new FakeApiError(400, 'INVALID_PHYSICAL_ASSET_INPUT', 'Remove unsupported fields: ' + unknown.join(', ') + '.');
         const vendor = vendors.find(item => item.id === Number(payload.vendorId));
         if (!vendor) throw new FakeApiError(404, 'ASSET_VENDOR_NOT_FOUND', 'The selected vendor could not be found.');
-        const poNumber = String(payload.purchaseOrderNumber ?? '').trim();
-        if (state.procurements.some(row => row.vendorId === vendor.id && row.purchaseOrderNumber === poNumber)) {
+        const previous = id == null ? null : find(state.procurements, id);
+        if (id != null && !previous) throw new FakeApiError(404, 'ASSET_PROCUREMENT_NOT_FOUND', 'The procurement could not be found.');
+        if (previous && previous.status !== 'draft') throw conflict('ASSET_PROCUREMENT_NOT_DRAFT', 'Only a Draft can be edited.');
+        const poNumber = String(payload.purchaseOrderNumber ?? '').trim() || null;
+        if (poNumber && state.procurements.some(row => row.id !== previous?.id && row.vendorId === vendor.id &&
+            lower(row.purchaseOrderNumber) === lower(poNumber))) {
             throw conflict('ASSET_PROCUREMENT_PO_DUPLICATE', 'This vendor already has a procurement with that purchase order number.');
         }
+        const currency = String(payload.currency ?? '').toUpperCase();
+        if (!/^[A-Z]{3}$/u.test(currency)) throw new FakeApiError(400, 'INVALID_PHYSICAL_ASSET_INPUT', 'Use a three-letter currency code.');
         const cents = value => { const [whole, fraction = ''] = String(value).split('.'); return BigInt(whole + fraction.padEnd(2, '0')); };
         const text = value => { const digits = String(value).padStart(3, '0'); return digits.slice(0, -2) + '.' + digits.slice(-2); };
         const lines = payload.lines.map((line, index) => {
+            const savedLine = previous && find(previous.lines, line.id);
+            if (previous && !savedLine) throw new FakeApiError(400, 'INVALID_PHYSICAL_ASSET_INPUT', 'The purchase line could not be found.');
             const model = find(state.models, line.modelId);
             const category = find(state.categories, model.categoryId);
             const lineTotal = BigInt(line.quantity) * cents(line.unitCost);
-            return { id: nextId++, lineNumber: index + 1, categoryId: category.id, categoryName: category.name, modelId: model.id,
+            return { id: savedLine?.id ?? nextId++, lineNumber: index + 1, categoryId: category.id, categoryName: category.name, modelId: model.id,
                 modelName: model.name, modelNumber: model.modelNumber, manufacturerName: find(state.manufacturers, model.manufacturerId)?.name ?? null,
                 description: null, quantity: Number(line.quantity), unitCost: text(cents(line.unitCost)), lineTotal: text(lineTotal), cents: lineTotal };
         });
         const total = text(lines.reduce((sum, line) => sum + line.cents, 0n));
-        const id = state.procurements.length + 1;
-        const row = { id, reference: 'PROC-' + String(id).padStart(6, '0'), vendorId: vendor.id, vendorName: vendor.name,
-            purchaseOrderNumber: poNumber, invoiceNumber: null, purchaseDate: payload.purchaseDate, currency: String(payload.currency).toUpperCase(),
+        const recordId = previous?.id ?? state.procurements.length + 1;
+        const row = { ...previous, id: recordId, reference: 'PROC-' + String(recordId).padStart(6, '0'), vendorId: vendor.id, vendorName: vendor.name,
+            purchaseOrderNumber: poNumber, invoiceNumber: null, purchaseDate: payload.purchaseDate || null, currency,
             subtotalAmount: total, taxAmount: '0.00', totalAmount: total, status: 'draft', createdByName: 'Fixture Account',
-            createdAt: new Date().toISOString(), lines: lines.map(({ cents: _cents, ...line }) => line) };
-        state.procurements.push(row);
+            createdAt: previous?.createdAt ?? new Date().toISOString(), lines: lines.map(({ cents: _cents, ...line }) => line) };
+        if (previous) state.procurements.splice(state.procurements.indexOf(previous), 1, row);
+        else state.procurements.push(row);
         return row;
+    }
+
+    function saveWarranty(payload, id) {
+        const previous = id == null ? null : find(state.warranties, id);
+        if (id != null && !previous) throw new FakeApiError(404, 'ASSET_WARRANTY_NOT_FOUND', 'Warranty not found.');
+        const asset = find(state.assets, payload.assetId);
+        if (!asset) throw new FakeApiError(404, 'PHYSICAL_ASSET_NOT_FOUND', 'The physical asset could not be found.');
+        if (!payload.providerName?.trim() || !payload.startDate || !payload.endDate || payload.endDate < payload.startDate) {
+            throw new FakeApiError(400, 'INVALID_PHYSICAL_ASSET_INPUT', 'Enter a provider and valid warranty dates.');
+        }
+        const warranty = { ...payload, id: previous?.id ?? state.warranties.length + 1,
+            assetId: asset.id, assetCode: asset.assetCode, assetName: asset.name,
+            status: 'active', isSample: assetView(asset).isSample };
+        if (previous) state.warranties.splice(state.warranties.indexOf(previous), 1, warranty);
+        else state.warranties.push(warranty);
+        return warranty;
+    }
+
+    function warrantyDocument(id, bytes, headers) {
+        if (!find(state.warranties, id)) throw new FakeApiError(404, 'ASSET_WARRANTY_NOT_FOUND', 'Warranty not found.');
+        if (state.failWarrantyUpload) {
+            state.failWarrantyUpload = false;
+            throw new FakeApiError(503, 'FIXTURE_UPLOAD_UNAVAILABLE', 'Fixture attachment storage is temporarily unavailable.');
+        }
+        const originalFilename = decodeURIComponent(headers['x-document-filename']);
+        const row = { id: state.warrantyDocuments.length + 1, warrantyId: id, bytes, originalFilename,
+            mimeType: headers['content-type'], fileSize: bytes.length, uploadedByName: 'Fixture Account',
+            uploadedAt: new Date().toISOString(), documentType: 'warranty' };
+        state.warrantyDocuments.push(row);
+        return documentMetadata(row);
+    }
+
+    function documentMetadata({ bytes: _bytes, ...metadata }) {
+        return metadata;
     }
 
     // Like POST /vendors: names and codes are unique, ignoring case.
@@ -147,6 +202,9 @@ export function createFakePhysicalAssetApi({ actions = { masters: true, register
     }
 
     function writeAsset(payload, id) {
+        if (Object.hasOwn(payload, 'assignedEmployeeId')) {
+            throw new FakeApiError(400, 'INVALID_PHYSICAL_ASSET_INPUT', 'Remove unsupported fields: assignedEmployeeId.');
+        }
         if (!payload.name || !payload.serialNumber || !payload.categoryId || !payload.modelId || !payload.locationId) {
             throw new FakeApiError(400, 'INVALID_PHYSICAL_ASSET_INPUT', 'Enter the asset name, serial number, model and location.');
         }
@@ -207,17 +265,30 @@ export function createFakePhysicalAssetApi({ actions = { masters: true, register
         const asset = find(state.assets, id);
         const assignment = state.assignments.find(item => item.assetId === asset?.id && item.status === 'active');
         if (!assignment) throw conflict('ASSET_NOT_ASSIGNED', 'This asset has no active assignment to return.');
+        if (payload.assignmentId != null && Number(payload.assignmentId) !== assignment.id) {
+            throw conflict('ASSET_RETURN_ASSIGNMENT_CHANGED', 'The current assignment changed. Refresh and select the asset again.');
+        }
         if (payload.returnDate < assignment.assignedAt.slice(0, 10)) {
             throw conflict('ASSET_RETURN_BEFORE_ASSIGNMENT', 'The return date cannot precede the assignment date.');
         }
         const lines = state.items.filter(item => item.assignmentId === assignment.id);
-        const returned = lines.filter(item => (payload.returnedItemIds ?? []).includes(item.id));
+        const supplied = new Map((payload.returnedItems ?? []).map(item => [item.assignmentItemId, item.quantityReturned]));
+        const results = lines.map(item => {
+            const quantityReturned = payload.returnedItems
+                ? supplied.get(item.id) : (payload.returnedItemIds ?? []).includes(item.id) ? item.quantity : 0;
+            if (!Number.isSafeInteger(quantityReturned) || quantityReturned < 0 || quantityReturned > item.quantity) {
+                throw new FakeApiError(400, 'INVALID_PHYSICAL_ASSET_INPUT', 'Record a valid return quantity for each issued item.');
+            }
+            return { assignmentItemId: item.id, name: item.name, quantityReturned, quantityMissing: item.quantity - quantityReturned };
+        });
+        const returned = results.filter(item => item.quantityReturned > 0);
+        const missing = results.filter(item => item.quantityMissing > 0);
         const record = { id: nextId++, assignmentId: assignment.id, assetId: asset.id, employeeId: assignment.employeeId,
             employeeCode: assignment.employeeCode, employeeName: assignment.employeeName, returnDate: payload.returnDate,
             condition: payload.condition, outcome: payload.outcome, damageDetails: payload.damageDetails ?? null,
-            inspectionRemarks: payload.inspectionRemarks ?? null, returnStatus: returned.length < lines.length ? 'partial' : 'complete',
+            inspectionRemarks: payload.inspectionRemarks ?? null, returnStatus: missing.length ? 'partial' : 'complete',
             receivedByName: 'Fixture Account', recordedAt: new Date().toISOString(), isTest: assignment.isTest,
-            accessoriesReturned: returned.map(item => item.name), missingAccessories: lines.filter(item => !returned.includes(item)).map(item => item.name) };
+            accessoriesReturned: returned.map(item => item.name), missingAccessories: missing.map(item => item.name), accessoryResults: results };
         state.returns.push(record);
         Object.assign(assignment, { status: 'returned', endedAt: new Date().toISOString() });
         history(asset.id, 'assigned', payload.outcome, 'Returned by ' + assignment.employeeCode);
@@ -229,7 +300,8 @@ export function createFakePhysicalAssetApi({ actions = { masters: true, register
 
     const api = {
         state, calls,
-        lookups: async () => ({ masters: readMasters(), employees, organization, costCenters, vendors, actions }),
+        lookups: async () => ({ masters: readMasters(), employees, organization, costCenters, vendors,
+            actions: { warranty: actions.masters && actions.register, ...actions }, receiverName: 'Fixture Account' }),
         listAssets: async () => state.assets.map(assetView),
         records: async () => records(),
         getAsset: async id => {
@@ -239,29 +311,18 @@ export function createFakePhysicalAssetApi({ actions = { masters: true, register
         },
         createMaster: async (group, payload) => { calls.push(['createMaster', group, payload]); return saveMaster(group, payload); },
         updateMaster: async (group, id, payload) => { calls.push(['updateMaster', group, id, payload]); return saveMaster(group, payload, id); },
-        // Like the API: an optional assignedEmployeeId registers and assigns in one transaction, so a refused handover creates nothing.
-        createAsset: async ({ assignedEmployeeId, ...payload }) => {
-            calls.push(['createAsset', assignedEmployeeId == null ? payload : { ...payload, assignedEmployeeId }]);
-            if (assignedEmployeeId == null) return writeAsset(payload);
-            const employee = employees.find(item => item.id === Number(assignedEmployeeId));
-            if (!employee) throw conflict('ASSET_EMPLOYEE_INELIGIBLE', 'Choose an active employee who has not exited.');
-            if (!employee.departmentId) throw conflict('ASSET_EMPLOYEE_ORGANIZATION_MISSING',
-                'This employee has no active Department in the employee master. Update the employee record first.');
-            if ((payload.status ?? 'available') !== 'available') throw new FakeApiError(400, 'INVALID_PHYSICAL_ASSET_INPUT',
-                'Register the asset as Available to assign it to an employee.');
-            const created = writeAsset(payload);
-            return assign(created.id, { employeeId: employee.id, assignedDate: new Date().toISOString().slice(0, 10), condition: payload.condition }).asset;
-        },
+        createAsset: async payload => { calls.push(['createAsset', payload]); return writeAsset(payload); },
         updateAsset: async (id, payload) => { calls.push(['updateAsset', id, payload]); return writeAsset(payload, id); },
         assignAsset: async (id, payload) => { calls.push(['assignAsset', id, payload]); return assign(id, payload); },
         returnAsset: async (id, payload) => { calls.push(['returnAsset', id, payload]); return returnAsset(id, payload); },
-        createProcurement: async payload => { calls.push(['createProcurement', payload]); return createProcurement(payload); },
+        createProcurement: async payload => { calls.push(['createProcurement', payload]); return saveProcurement(payload); },
+        updateProcurement: async (id, payload) => { calls.push(['updateProcurement', id, payload]); return saveProcurement(payload, id); },
         createVendor: async payload => { calls.push(['createVendor', payload]); return createVendor(payload); },
         vendors,
     };
 
     // HTTP adapter for Playwright: path is relative to /api/v1.
-    api.handle = async (method, path, body) => {
+    api.handle = async (method, path, body, headers = {}) => {
         const parts = path.split('/').filter(Boolean);
         try {
             if (parts[0] === 'vendors' && parts.length === 1 && method === 'POST') {
@@ -275,9 +336,34 @@ export function createFakePhysicalAssetApi({ actions = { masters: true, register
                 if (method === 'POST' && parts.length === 3) return { status: 201, json: { item: await api.createMaster(parts[2], body) } };
                 if (method === 'PUT' && parts.length === 4) return { status: 200, json: { item: await api.updateMaster(parts[2], parts[3], body) } };
             }
+            if (parts[1] === 'warranties') {
+                const writeAllowed = actions.warranty ?? (actions.masters && actions.register);
+                if (method !== 'GET' && !writeAllowed) throw new FakeApiError(403, 'FORBIDDEN', 'This operation is not permitted.');
+                const id = Number(parts[2]);
+                if (parts.length === 2 && method === 'POST') return { status: 201, json: { item: saveWarranty(body) } };
+                if (parts.length === 3 && method === 'PUT') return { status: 200, json: { item: saveWarranty(body, id) } };
+                if (parts[3] === 'documents' && parts.length === 4) {
+                    if (method === 'POST') return { status: 201, json: { item: warrantyDocument(id, body, headers) } };
+                    if (method === 'GET') return { status: 200, json: { items: state.warrantyDocuments
+                        .filter(item => item.warrantyId === id).map(documentMetadata) } };
+                }
+                if (parts[3] === 'documents' && parts[5] === 'download' && method === 'GET') {
+                    const doc = state.warrantyDocuments.find(row => row.warrantyId === id && row.id === Number(parts[4]));
+                    if (!doc) throw new FakeApiError(404, 'ASSET_DOCUMENT_NOT_FOUND', 'Document not found.');
+                    return { status: 200, body: doc.bytes, headers: { 'content-type': doc.mimeType,
+                        'content-disposition': 'attachment; filename="' + doc.originalFilename + '"' } };
+                }
+            }
             if (parts.length === 2 && parts[1] === 'procurements' && method === 'POST') {
                 if (!actions.register) throw new FakeApiError(403, 'FORBIDDEN', 'This operation is not permitted.');
                 return { status: 201, json: { item: await api.createProcurement(body) } };
+            }
+            if (parts.length === 2 && parts[1] === 'procurements' && method === 'GET') {
+                return { status: 200, json: { items: [...state.procurements].reverse() } };
+            }
+            if (parts.length === 3 && parts[1] === 'procurements' && method === 'PUT') {
+                if (!actions.register) throw new FakeApiError(403, 'FORBIDDEN', 'This operation is not permitted.');
+                return { status: 200, json: { item: await api.updateProcurement(Number(parts[2]), body) } };
             }
             if (parts.length === 1 && method === 'GET') return { status: 200, json: { items: await api.listAssets() } };
             if (parts.length === 1 && method === 'POST') return { status: 201, json: { item: await api.createAsset(body) } };

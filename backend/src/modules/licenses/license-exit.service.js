@@ -200,8 +200,10 @@ async function reclaimExit(db, employeeId, { revocationDate, reason, actorUserId
     const subscriptionIds = [...new Set(allocations.map(row => Number(row.subscription_id)))];
     const subscriptions = await db('subscriptions').whereIn('id', subscriptionIds)
       .select('id', 'subscription_name as subscriptionName',
-        'responsible_it_manager_user_id as responsibleManagerUserId');
+        'responsible_it_manager_user_id as responsibleManagerUserId', 'subscription_reference_id as reference');
     for (const subscription of subscriptions) {
+      if (/^SMP-/u.test(subscription.reference ?? '')) continue; // SAMPLE actions never notify
+
       const closed = allocations.filter(row => Number(row.subscription_id) === Number(subscription.id));
       const recipientIds = await eligibleRecipientIds(db, {
         userIds: [actorUserId, subscription.responsibleManagerUserId].filter(value => value != null),

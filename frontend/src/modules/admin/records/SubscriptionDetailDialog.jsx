@@ -141,6 +141,9 @@ function ViewDisclosure({ label, disabled, children }) {
 
 function monthlyCostExplanation(item) {
     if (item.verifiedMonthlyCost) return null;
+    if (item.verifiedDomainPurchase) return 'Verified purchase. Official costs are handled through Finance.';
+    if (item.domainId != null && item.status === 'draft') return 'Verify the supplier invoice through Opening Purchase.';
+    if (item.purchaseApprovalStatus === 'approved') return 'Purchase approved. Verify & Activate is available to authorized staff.';
     if (item.costStatus === 'one_time' || item.billingCycle === 'one_time') return 'This purchase has a one-time cost.';
     if (item.status === 'draft') return 'Verify and confirm the purchase to record a priced period.';
     if (item.status === 'pending_approval') return 'The purchase is awaiting a decision.';
@@ -165,7 +168,7 @@ export function SubscriptionDetailDialog({ record, columns, domain = false, onCl
     const readiness = item?.purchaseReadiness;
     const viewReadiness = readiness && {
         ...readiness,
-        items: readiness.items?.filter(({ key }) => !hiddenReadinessFields.has(key)),
+        items: domain ? readiness.items : readiness.items?.filter(({ key }) => !hiddenReadinessFields.has(key)),
     };
     const load = domain ? domainsApi.getSubscription : subscriptionApi.getSubscription;
 

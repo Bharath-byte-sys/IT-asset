@@ -3,23 +3,19 @@ import { createPhysicalAssetStore } from './physicalAssetService.js';
 
 const PhysicalAssetContext = createContext(null);
 
-// Loads /api/v1/physical-assets when a Physical Assets page first mounts. Pass enabled={false} where the signed-in
-// role may not call the API (the business-user dashboard is a later milestone).
+// Keep the store for the workspace so session-only forms survive navigation.
 export function PhysicalAssetProvider({ children, enabled = true, api }) {
     const [store] = useState(() => createPhysicalAssetStore(api ? { api } : undefined));
-    const [requested, setRequested] = useState(false);
+    return <PhysicalAssetContext.Provider value={{ store, enabled }}>{children}</PhysicalAssetContext.Provider>;
+}
+
+export function usePhysicalAssets(refreshKey, canRead = true) {
+    const { store, enabled } = useContext(PhysicalAssetContext);
     useEffect(() => {
-        if (!enabled || !requested) return undefined;
+        if (!enabled || !canRead) return undefined;
         const controller = new AbortController();
         store.actions.load(controller.signal);
         return () => controller.abort();
-    }, [store, enabled, requested]);
-    const [value] = useState(() => ({ store, request: () => setRequested(true) }));
-    return <PhysicalAssetContext.Provider value={value}>{children}</PhysicalAssetContext.Provider>;
-}
-
-export function usePhysicalAssets() {
-    const { store, request } = useContext(PhysicalAssetContext);
-    useEffect(request, [request]);
+    }, [store, enabled, canRead, refreshKey]);
     return { data: useSyncExternalStore(store.subscribe, store.getSnapshot), actions: store.actions };
 }

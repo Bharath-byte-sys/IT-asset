@@ -6,7 +6,7 @@ const { getDatabase } = require('../../config/database.js');
 const { writeAuditEvent } = require('../audit/audit.service.js');
 const { AuthError } = require('../auth/auth.service.js');
 const { calculatePurchaseAmounts, decimalText, readMoney, readPurchaseDate } = require('../finance/cost-calculation.service.js');
-const { dateColumn, demoCondition } = require('../finance/financial-read.service.js');
+const { dateColumn, demoWorkflowCondition } = require('../finance/financial-read.service.js');
 const { readSubscriptionId } = require('./subscription-draft.validation.js');
 
 const invoiceStatuses = new Set(['active', 'suspended', 'expired', 'cancelled']);
@@ -96,10 +96,16 @@ function readAdjustment(body) {
 
 async function subscription(db, id, lock = false) {
   const query = db('subscriptions as s').where('s.id', id)
-    .first('s.status', db.raw('?? AS isDemo', [demoCondition(db)]));
+    .leftJoin('products as p', 'p.id', 's.product_id')
+    .leftJoin('product_categories as pc', 'pc.id', 'p.category_id')
+    .first('s.status', 'pc.category_name as category', db.raw('?? AS isDemo', [demoWorkflowCondition(db)]));
   const row = await (lock ? query.forUpdate() : query);
   if (!row) throw new AuthError(404, 'SUBSCRIPTION_NOT_FOUND', 'The subscription could not be found.');
   return row;
+}
+
+function canRecordDraftDomainInvoice(row) {
+  return !Number(row.isDemo) && row.status === 'draft' && row.category === 'Domain Registration';
 }
 
 function eligible(row) {
@@ -211,10 +217,12 @@ function createSubscriptionFinancialOperations(getDb = getDatabase) {
       return getDb().transaction(async db => {
         const row = await subscription(db, id);
         const blocker = recordingBlocker(row, canWrite, 'A staff member authorized to update this subscription can record invoices and payments.');
+        const evidence = canWrite && canRecordDraftDomainInvoice(row);
         return {
           items: await invoiceRows(db, id).select(...invoiceFields(db)).orderBy('i.invoice_date', 'desc').orderBy('i.id', 'desc'),
-          actions: { record: !blocker, pay: !blocker },
-          recordingBlocker: blocker,
+          actions: { record: evidence || !blocker, pay: !blocker },
+          recordingBlocker: evidence ? null : blocker,
+          ...(evidence && { draftEvidence: true }),
         };
       }, { readOnly: true });
     },
@@ -222,7 +230,8 @@ function createSubscriptionFinancialOperations(getDb = getDatabase) {
       const id = readSubscriptionId(rawId);
       const details = readInvoice(body);
       return getDb().transaction(async db => {
-        assertCommercialWrite(await subscription(db, id, true));
+        const row = await subscription(db, id, true);
+        if (!canRecordDraftDomainInvoice(row)) assertCommercialWrite(row);
         if (details.invoice_date > await today(db)) throw invalid('Invoice date cannot be in the future.');
         // The subscription lock serializes same-contract entry and checks both legacy and new invoices.
         if (await invoiceRows(db, id).whereRaw('TRIM(??) = ?', ['i.invoice_number', details.invoice_number]).first('i.id')) {

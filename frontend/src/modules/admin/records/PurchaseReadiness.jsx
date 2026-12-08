@@ -6,7 +6,7 @@ const owners = { requester: 'Requester', finance: 'Finance', admin: 'IT Admin' }
 // Read-only checklist of saved records a Draft still needs before an authorized purchase can be submitted,
 // approved and activated. It changes nothing; complete the items through Edit Draft and the purchase workflow.
 // missingOnly lists just the open items, for the purchase submission form.
-export function PurchaseReadiness({ readiness, onEditDraft, onOpenDocuments, missingOnly = false, collapsible = false }) {
+export function PurchaseReadiness({ readiness, onEditDraft, onOpenDocuments, missingOnly = false, missingSummary, collapsible = false }) {
     const heading = useId();
     if (!readiness?.items?.length || (missingOnly && !readiness.missing)) return null;
     const documentAction = onOpenDocuments && readiness.items.some(item => item.key === 'documents' && !item.done);
@@ -16,9 +16,9 @@ export function PurchaseReadiness({ readiness, onEditDraft, onOpenDocuments, mis
             {missingOnly ? 'Missing information and evidence' : 'Purchase readiness'}
         </h3>
         <p>{missingOnly
-            ? readiness.missing + ' of ' + readiness.total + ' saved items are still missing. Purchase details entered below are checked'
+            ? missingSummary ?? (readiness.missing + ' of ' + readiness.total + ' saved items are still missing. Purchase details entered below are checked'
                 + ' when you submit; Finance evidence and IT Admin configuration must be completed by their owners. Nothing is'
-                + ' estimated or approved automatically.'
+                + ' estimated or approved automatically.')
             : readiness.missing
             ? (collapsible ? '' : readiness.complete + ' of ' + readiness.total + ' items complete. ')
                 + 'Purchase verification and applicable approval are required before activation.'

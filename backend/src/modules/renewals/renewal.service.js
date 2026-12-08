@@ -347,7 +347,7 @@ function createRenewalService({ database = getDatabase } = {}) {
     async list(query = {}, principal) {
       const { filters, page, pageSize } = readFilters(query);
       return safe(async db => {
-        const { asOf, rows, summary } = await readRenewalCalendar(db, filters);
+        const { asOf, rows, summary } = await readRenewalCalendar(db, filters, undefined, { includeDomains: !filters.portfolio });
         const totalPages = Math.max(1, Math.ceil(rows.length / pageSize));
         const selected = Math.min(page, totalPages);
         const items = rows.slice((selected - 1) * pageSize, selected * pageSize).map(row =>
@@ -361,7 +361,7 @@ function createRenewalService({ database = getDatabase } = {}) {
     async detail(rawTermId, principal) {
       const termId = readSubscriptionId(rawTermId);
       return safe(async db => {
-        const row = await readRenewalTerm(db, termId);
+        const row = await readRenewalTerm(db, termId, undefined, { includeDomains: true });
         if (!row) throw notFound();
         return readApprovalView(db, row, principal);
       }, true);

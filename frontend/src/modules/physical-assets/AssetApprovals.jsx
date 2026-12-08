@@ -59,51 +59,64 @@ function FormDialog({ title, action, onClose, onSubmit, disabled, children }) {
     </AssetDialog>;
 }
 
-function AuthorityNotice({ overview, kind, isAdmin, onConfigure }) {
-    const approval = kind === 'transfers' ? overview?.transferApproval : overview?.disposalApproval;
-    if (!overview) return null;
-    const label = kind === 'transfers' ? 'transfer' : 'disposal';
-    return <div className={'asset-sample-notice' + (approval.configured ? '' : ' asset-approval-blocked')} role="status">
-        <strong>{approval.configured ? 'APPROVAL REQUIRED' : 'BLOCKED'}</strong>
-        <span>{approval.configured
-            ? 'Every ' + label + ' needs a decision from a configured approver other than the requester.'
-                + (approval.canApprove ? ' You are a configured approver.' : '')
-            : 'No ' + label + ' approver is configured, so requests cannot be submitted. The PRD does not name the approver; an IT Admin must configure one.'}</span>
-        {isAdmin && <button type="button" className="asset-button" onClick={onConfigure}><Settings2 size={16} aria-hidden="true"/> Configure approvers</button>}
+function AuthorityNotice({ approval, label, canConfigure, onConfigure }) {
+    if (!approval) return null;
+    const canRequest = approval.canRequest === true;
+    const detail = !approval.configured
+        ? 'No eligible ' + label + ' approver is configured. An IT Admin with settings access must select one.'
+        : canRequest ? 'Every ' + label + ' needs a decision from a configured approver other than the requester.'
+            + (approval.canApprove ? ' You are a configured approver.' : '')
+            : 'Your account is the only configured ' + label + ' approver. Another eligible approver must be configured before you can submit.';
+    return <div className={'asset-sample-notice' + (canRequest ? '' : ' asset-approval-blocked')} role="status">
+        <strong>{canRequest ? 'APPROVAL REQUIRED' : 'BLOCKED'}</strong>
+        <span>{detail}</span>
+        {canConfigure && <button type="button" className="asset-button" onClick={onConfigure}><Settings2 size={16} aria-hidden="true"/> Configure approvers</button>}
     </div>;
 }
 
 function ApproverSettingsDialog({ api, onClose, onSaved }) {
     const [settings, setSettings] = useState(null);
     const [error, setError] = useState('');
+    const [attempt, setAttempt] = useState(0);
     useEffect(() => {
         const controller = new AbortController();
-        api.approvalSettings(controller.signal).then(setSettings).catch(failure => {
+        api.approvalSettings(controller.signal).then(result => {
+            if (!controller.signal.aborted) setSettings(result);
+        }).catch(failure => {
             if (!controller.signal.aborted) setError(failure.message || 'Could not load approver settings.');
         });
         return () => controller.abort();
-    }, [api]);
+    }, [api, attempt]);
     async function submit(form) {
         await api.saveApprovalSettings({
             transferApproverUserIds: form.getAll('transfer').map(Number), disposalApproverUserIds: form.getAll('disposal').map(Number),
             expectedRevision: settings.revision,
         });
-        onSaved();
+        await onSaved();
     }
     if (!settings) {
         return <AssetDialog title="Asset approvers" onClose={onClose}>
-            {error ? <p className="asset-ops-error" role="alert">{error}</p> : <p role="status">Loading…</p>}
+            {error ? <>
+                <p className="asset-ops-error" role="alert">{error}</p>
+                <button type="button" className="asset-button" onClick={() => {
+                    setError('');
+                    setAttempt(current => current + 1);
+                }}>Retry</button>
+            </> : <p role="status">Loading&hellip;</p>}
         </AssetDialog>;
     }
     const group = (name, legend, selected) => <fieldset className="asset-ops-section"><legend>{legend}</legend>
         <div className="asset-ops-checks">{settings.eligibleApprovers.map(user => <label key={user.id} className="organization-check">
             <input type="checkbox" name={name} value={user.id} defaultChecked={selected.includes(user.id)}/> {user.name} ({user.employeeCode})
         </label>)}</div></fieldset>;
-    return <FormDialog title="Asset approvers" action="Save Approvers" onClose={onClose} onSubmit={submit}>
+    const hasEligible = settings.eligibleApprovers.length > 0;
+    return <FormDialog title="Asset approvers" action="Save Approvers" onClose={onClose} onSubmit={submit} disabled={!hasEligible}>
         <p className="asset-ops-hint">Only active IT Admin accounts can be approvers. A requester can never decide their own request,
             so a request needs at least one configured approver other than the requester. Changes are audited.</p>
-        {group('transfer', 'Transfer approvers', settings.transferApproverUserIds)}
-        {group('disposal', 'Disposal approvers', settings.disposalApproverUserIds)}
+        {hasEligible ? <>
+            {group('transfer', 'Transfer approvers', settings.transferApproverUserIds)}
+            {group('disposal', 'Disposal approvers', settings.disposalApproverUserIds)}
+        </> : <p role="status">No eligible IT Admin accounts can be configured.</p>}
     </FormDialog>;
 }
 
@@ -287,10 +300,12 @@ export function AssetApprovalWorkflow({ kind, data, actions, role, canRequest, a
     const Icon = transfers ? Repeat2 : Archive;
     const title = transfers ? 'Transfer Requests' : 'Disposal Requests';
     return <section className="asset-panel asset-operations-panel" aria-label={title}>
-        <AuthorityNotice overview={state.overview} kind={kind} isAdmin={isAdmin} onConfigure={() => setOpen({ mode: 'settings' })}/>
+        <AuthorityNotice approval={approval} label={transfers ? 'transfer' : 'disposal'}
+            canConfigure={state.overview?.actions?.configureApprovers === true} onConfigure={() => setOpen({ mode: 'settings' })}/>
         <div className="asset-toolbar">
             <h2>{title}</h2>
-            {canRequest && <button type="button" className="asset-button asset-button--primary" disabled={!approval?.configured}
+            {canRequest && <button type="button" className="asset-button asset-button--primary"
+                disabled={state.status !== 'ready' || approval?.canRequest !== true}
                 onClick={() => setOpen({ mode: 'add' })}><Icon size={16} aria-hidden="true"/> {transfers ? 'Request Transfer' : 'Request Disposal'}</button>}
         </div>
         {state.status === 'loading' && <p className="asset-directory-status" role="status">Loading requests…</p>}

@@ -1,12 +1,14 @@
 import { FolderOpen, LoaderCircle, Plus } from 'lucide-react';
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { domainsApi } from '../../../api/subscription.api.js';
 import { DEFAULT_PAGE_SIZE } from '../../../components/common/usePagination.js';
 import { AdminDataTable } from '../records/AdminDataTable.jsx';
 import { RecordActions, SearchBar, useRecordSessionError } from '../records/AdminRecordsPage.jsx';
+import { PurchaseReadiness } from '../records/PurchaseReadiness.jsx';
 import { SubscriptionDetailDialog } from '../records/SubscriptionDetailDialog.jsx';
 import { SubscriptionEditor } from '../records/SubscriptionEditor.jsx';
 import { displayedValue, domainValues, statusLabel, subscriptionBillingOptions } from '../records/subscriptionPresentation.js';
+import { countDemoRenewals, DEMO_RENEWAL_DAYS, simulateDomain } from './domainDemo.js';
 import './domains.css';
 
 const detailFields = [
@@ -21,7 +23,7 @@ const statuses = ['draft', 'pending_approval', 'active', 'suspended', 'expired',
     .map(value => [value, statusLabel(value)]);
 const initialQuery = { q: '', vendorId: '', billingCycle: '', status: '', page: 1, pageSize: DEFAULT_PAGE_SIZE };
 
-function SummaryCards({ summary }) {
+function SummaryCards({ summary, renewalPreview, onRetryRenewals }) {
     const countFor = names => summary?.byVendor.reduce((total, vendor) =>
         names.includes(vendor.name.trim().toLowerCase()) ? total + vendor.count : total, 0);
     return <dl className="domains-summary" aria-label="Domain counts">
@@ -37,6 +39,11 @@ function SummaryCards({ summary }) {
         <div className="domains-summary-card">
             <dt>Upcoming Renewals</dt><dd>{summary?.upcomingRenewals ?? '\u2014'}</dd>
             <dd className="domains-summary-help">Saved dates in the next 30 days</dd>
+            <dd className="domains-summary-help" aria-live="polite">
+                {renewalPreview?.error ? <>DEMO count unavailable. <button type="button" className="domains-text-button"
+                    onClick={onRetryRenewals}>Retry DEMO count</button></>
+                    : <>DEMO &middot; {renewalPreview?.count ?? '\u2014'} in the next {DEMO_RENEWAL_DAYS} days</>}
+            </dd>
         </div>
     </dl>;
 }
@@ -44,11 +51,58 @@ function SummaryCards({ summary }) {
 function DomainFilter({ label, value, options, onChange }) {
     return <label className="domains-filter">
         {label}
-        <select value={value} onChange={event => onChange(event.target.value)}>
+        <select aria-label={label} value={value} onChange={event => onChange(event.target.value)}>
             <option value="">All</option>
             {options.map(([key, text]) => <option value={key} key={key}>{text}</option>)}
         </select>
     </label>;
+}
+
+function DomainDraftReasons({ record, handleSessionError, onClose }) {
+    const dialog = useRef(null);
+    const title = useId();
+    const [result, setResult] = useState(null);
+    const [attempt, setAttempt] = useState(0);
+
+    useEffect(() => {
+        const element = dialog.current;
+        element.showModal();
+        return () => { if (element.open) element.close(); };
+    }, []);
+
+    useEffect(() => {
+        const controller = new AbortController();
+        void domainsApi.getSubscription(record.id, controller.signal).then(({ item }) => {
+            if (!controller.signal.aborted) setResult({ item });
+        }).catch(error => {
+            if (!controller.signal.aborted && !handleSessionError(error)) {
+                setResult({ error: error.message || 'Could not load purchase readiness.' });
+            }
+        });
+        return () => controller.abort();
+    }, [attempt, handleSessionError, record.id]);
+
+    const item = result?.item;
+    const readiness = item?.purchaseReadiness;
+    return <dialog ref={dialog} className="admin-records-dialog domains-draft-dialog" aria-labelledby={title}
+        onCancel={event => { event.preventDefault(); onClose(); }}>
+        <h2 id={title}>Why Draft? &middot; {record.domainName ?? record.subscriptionName}</h2>
+        {!result ? <p role="status">Loading purchase readiness&hellip;</p>
+            : result.error ? <>
+                <p role="alert">{result.error}</p>
+                <button type="button" className="admin-records-button" onClick={() => {
+                    setResult(null);
+                    setAttempt(value => value + 1);
+                }}>Retry</button>
+            </> : item?.status !== 'draft' ? <p>Current saved status: {displayedValue(statusLabel(item?.status))}</p>
+                : !readiness?.items?.length ? <p>Purchase readiness is unavailable for this record.</p>
+                    : readiness.missing ? <PurchaseReadiness readiness={readiness} missingOnly
+                        missingSummary={readiness.missing + ' of ' + readiness.total + ' saved checks still need attention.'}/>
+                        : <p>All saved checks are complete. The domain is still Draft until activation is completed.</p>}
+        <div className="admin-records-actions">
+            <button type="button" className="admin-records-button" onClick={onClose}>Close</button>
+        </div>
+    </dialog>;
 }
 
 export function DomainsPage({ workspace }) {
@@ -61,6 +115,28 @@ export function DomainsPage({ workspace }) {
     const [result, setResult] = useState(null);
     const [dialog, setDialog] = useState(null);
     const [savedNotice, setSavedNotice] = useState('');
+    const [demoToday] = useState(() => new Date());
+    const [renewalResult, setRenewalResult] = useState(null);
+    const [renewalAttempt, setRenewalAttempt] = useState(0);
+    const { q, vendorId, billingCycle, status: savedStatus } = query;
+    const renewalQuery = useMemo(() => ({ q, vendorId, billingCycle, status: savedStatus }),
+        [q, vendorId, billingCycle, savedStatus]);
+
+    useEffect(() => {
+        const controller = new AbortController();
+        const load = page => domainsApi.list(controller.signal, { ...renewalQuery, page, pageSize: 100 });
+        void (async () => {
+            const first = await load(1);
+            const pages = await Promise.all(Array.from({ length: first.pagination.totalPages - 1 }, (_, i) => load(i + 2)));
+            const count = countDemoRenewals([first, ...pages].flatMap(page => page.items), demoToday);
+            if (!controller.signal.aborted) setRenewalResult({ query: renewalQuery, attempt: renewalAttempt, count });
+        })().catch(error => {
+            if (!controller.signal.aborted && !handleSessionError(error)) {
+                setRenewalResult({ query: renewalQuery, attempt: renewalAttempt, error: true });
+            }
+        });
+        return () => controller.abort();
+    }, [demoToday, handleSessionError, renewalAttempt, renewalQuery]);
 
     useEffect(() => {
         const controller = new AbortController();
@@ -80,6 +156,8 @@ export function DomainsPage({ workspace }) {
     const items = loading || error ? [] : data?.items ?? [];
     const canCreate = data?.actions?.create === true;
     const canEdit = data?.actions?.edit === true;
+    const renewalPreview = renewalResult?.query === renewalQuery && renewalResult.attempt === renewalAttempt
+        ? renewalResult : null;
     const vendorOptions = data?.summary.byVendor.map(vendor => [vendor.id, vendor.name]) ?? [];
     const filtered = input || query.q || query.vendorId || query.billingCycle || query.status;
     const pagination = !loading && !error && data ? {
@@ -119,8 +197,13 @@ export function DomainsPage({ workspace }) {
         });
     }
 
+    function retryRenewals() {
+        setRenewalAttempt(current => current + 1);
+    }
+
     function refresh() {
         setQuery(current => ({ ...current }));
+        retryRenewals();
     }
 
     function onSaved(item, intent) {
@@ -138,7 +221,8 @@ export function DomainsPage({ workspace }) {
     }
 
     return <div className="domains-page">
-        <SummaryCards summary={data?.summary}/>
+        <SummaryCards summary={data?.summary} renewalPreview={renewalPreview} onRetryRenewals={retryRenewals}/>
+        <p className="domains-demo-banner">DEMO labels mark illustrative values for Draft domains.</p>
         <section className="admin-records-card" aria-labelledby={headingId}>
             <div className="admin-records-header">
                 <h2 id={headingId}>Domain directory</h2>
@@ -172,20 +256,27 @@ export function DomainsPage({ workspace }) {
                     const editable = (item.status === 'draft' && canEdit)
                         || (item.status === 'active' && !isDemo && data?.actions?.editActive === true);
                     const purchaseReady = item.status === 'draft' && !isDemo;
-                    const imported = item.importedPurchase === true;
+                    const canVerify = !isDemo && item.status === 'pending_approval' && data?.actions?.activateDomain === true;
                     const values = domainValues(item);
+                    const demo = simulateDomain(item, demoToday);
+                    const demoValues = { 8: demo?.monthlyCost, 9: demo?.renewalDate };
+                    const draftReasons = item.status === 'draft' && <button type="button" className="domains-draft-reasons"
+                        aria-label={'Why Draft? for ' + name} aria-haspopup="dialog"
+                        onClick={event => openDialog('readiness', event.currentTarget, item)}>Why Draft?</button>;
                     return <tr key={item.id}>
-                        {tableFields.map(({ label, index }) => <td key={label}>{values[index] ?? 'Not set'}</td>)}
-                        <td><span className="admin-records-status-badge">{displayedValue(status)}</span></td>
+                        {tableFields.map(({ label, index }) => <td key={label}>
+                            <span>{values[index] ?? 'Not set'}</span>
+                            {demoValues[index] && <small className="domains-demo-value">{demoValues[index]}</small>}
+                        </td>)}
+                        <td><span className="admin-records-status-badge">{displayedValue(status)}</span>
+                            {draftReasons}</td>
                         <td><RecordActions name={name} canEdit={editable} showEdit={editable}
                             onView={event => openDialog('view', event.currentTarget, item)}
                             onEdit={event => openDialog('editor', event.currentTarget, item)}
-                            onPrepare={purchaseReady && imported && data?.actions?.preparePurchase === true
+                            onPrepare={purchaseReady && data?.actions?.preparePurchase === true
                                 ? event => openDialog('prepare', event.currentTarget, item) : undefined}
-                            onActivate={purchaseReady && !imported && workspace !== 'manager' && data?.actions?.activate === true
-                                ? event => openDialog('activate', event.currentTarget, item) : undefined}
-                            onSubmit={purchaseReady && !imported && data?.actions?.submit === true
-                                ? event => openDialog('submit', event.currentTarget, item) : undefined}/></td>
+                            activateLabel="Verify & Activate"
+                            onActivate={canVerify ? event => openDialog('activate', event.currentTarget, item) : undefined}/></td>
                     </tr>;
                 })}
             </AdminDataTable>
@@ -203,7 +294,9 @@ export function DomainsPage({ workspace }) {
             {dialog?.mode === 'view' && <SubscriptionDetailDialog domain record={dialog.record} columns={detailColumns}
                 onClose={closeDialog} onLifecycleChanged={refresh} onEditDraft={item => openDialog('edit', dialog.trigger, item)}
                 handleSessionError={handleSessionError} workspace={workspace}/>}
-            {dialog && dialog.mode !== 'view' && <SubscriptionEditor domain record={dialog.record} onClose={closeDialog}
+            {dialog?.mode === 'readiness' && <DomainDraftReasons key={dialog.record.id} record={dialog.record}
+                handleSessionError={handleSessionError} onClose={closeDialog}/>}
+            {dialog && !['view', 'readiness'].includes(dialog.mode) && <SubscriptionEditor domain record={dialog.record} onClose={closeDialog}
                 activation={dialog.mode === 'activate'} submission={dialog.mode === 'submit'} preparation={dialog.mode === 'prepare'}
                 onSaved={onSaved} listActions={data?.actions} onDraftPersisted={refresh} handleSessionError={handleSessionError} workspace={workspace}/>}
         </section>

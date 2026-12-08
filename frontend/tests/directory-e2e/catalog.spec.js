@@ -170,6 +170,8 @@ test('catalog pages display API records with related names, vendor pagination, s
     const { calls, products: fixtureProducts, items: fixtureVendors } = await useCatalogResponses(page);
     Object.assign(fixtureVendors[1], { subscriptionCount: 3, draftSubscriptionCount: 3, monthlyCost: null,
         sourceMonthlyEstimate: [{ currency: 'INR', amount: '1489.67' }, { currency: 'USD', amount: '21.32' }],
+        verifiedMonthlyCost: [{ currency: 'INR', amount: '1000.00' }],
+        demoMonthlyCost: [{ currency: 'INR', amount: '250.00' }],
         sourceEstimateSubscriptionCount: 2, costUnavailableSubscriptionIds: [48],
         verifiedCostReasons: [
             { code: 'purchase_not_submitted', subscriptionIds: [1, 2], message: '2 Drafts (#1, #2) have no submitted opening purchase, so no financial history is posted.' },
@@ -191,21 +193,25 @@ test('catalog pages display API records with related names, vendor pagination, s
     const first = vendorTable.locator('tbody tr').first();
     await expect(first.getByRole('cell')).toHaveText([
         vendors[0].vendorName, 'Software', vendors[0].contacts[0].contactName,
-        vendors[0].contacts[0].contactEmail, '1', 'USD 14.50', 'Active',
+        vendors[0].contacts[0].contactEmail, '1', 'USD 14.50OFFICIAL', 'Active',
         '', // Actions are icon buttons named by aria-label; they are checked by name below.
     ]);
     await expect(vendorTable.getByRole('columnheader', { name: 'Subscriptions', exact: true })).toHaveCSS('text-align', 'center');
     await expect(vendorTable.getByRole('columnheader', { name: 'Monthly Cost', exact: true })).toHaveCSS('text-align', 'end');
-    await expect(first.getByRole('cell', { name: 'USD 14.50', exact: true })).toHaveCSS('text-align', 'end');
-    // Draft prices fill Monthly Cost per currency, tagged Estimated, and name subscriptions with no price.
+    await expect(first.getByRole('cell').nth(5)).toHaveCSS('text-align', 'end');
+    await expect(first.getByRole('cell').nth(5).getByText('OFFICIAL')).toBeVisible();
+    // Keep official, DEMO and estimated prices separate, with currencies grouped only within each source.
     const draftOnly = vendorTable.locator('tbody tr').nth(1);
     const cost = draftOnly.getByRole('cell').nth(5);
-    const estimateNote = 'From the unverified price saved on 2 Draft subscriptions; it becomes the confirmed cost once the purchase '
+    const estimateNote = 'Estimate from the unverified price saved on 2 Draft subscriptions; it becomes the confirmed cost once the purchase '
         + 'is approved and activated. No price saved for subscription #48';
-    await expect(cost.locator('.vendor-cost-badge')).toHaveText('Estimated');
-    await expect(cost.locator('.vendor-cost-pending')).toHaveAttribute('title', estimateNote);
+    await expect(cost.locator('.vendor-cost-badge')).toHaveText(['OFFICIAL', 'DEMO', 'Estimated']);
+    await expect(cost.locator('.vendor-cost-group')).toHaveCount(3);
+    await expect(cost.locator('.vendor-cost-group').nth(0)).toContainText('₹1,000.00');
+    await expect(cost.locator('.vendor-cost-group').nth(1)).toContainText('₹250.00');
+    await expect(cost.locator('.vendor-cost-group').nth(2).locator('.vendor-cost-pending')).toHaveAttribute('title', estimateNote);
     await expect(cost).toContainText('₹1,489.67 / USD 21.32');
-    await expect(vendorTable.locator('tbody tr').nth(2).getByRole('cell').nth(5)).toHaveText('₹1,23,456.50');
+    await expect(vendorTable.locator('tbody tr').nth(2).getByRole('cell').nth(5)).toHaveText('₹1,23,456.50OFFICIAL');
     await expect(vendorTable.locator('tbody tr').nth(3).getByRole('cell').nth(5)).toHaveText('Not availableNo subscriptions');
     await draftOnly.getByRole('button', { name: 'View ' + vendors[1].vendorName, exact: true }).click();
     const draftDetails = page.getByRole('dialog', { name: vendors[1].vendorName, exact: true });

@@ -1,5 +1,6 @@
 'use strict';
 const { officialOnly } = require('../finance/financial-data-class.js');
+const { demoCondition } = require('../finance/financial-read.service.js');
 
 const { randomUUID } = require('node:crypto');
 const { getDatabase } = require('../../config/database.js');
@@ -45,6 +46,8 @@ function currentRenewalRows(db, asOf) {
     .leftJoin(latest, 'latest_renewal.subscription_term_id', 't.id')
     .leftJoin('subscription_renewals as r', 'r.id', 'latest_renewal.renewal_id')
     .whereRaw("TRIM(t.status) = 'current'").whereIn('s.status', ['active', 'suspended'])
+    // SAMPLE (SMP-) and DEMO subscriptions never produce scheduled notifications.
+    .whereRaw('NOT ??', [demoCondition(db)])
     .where(function latestRenewalIsOpen() {
       this.whereNull('r.id').orWhereNotIn('r.renewal_status', ['renewed', 'cancelled']);
     })
@@ -80,6 +83,7 @@ async function runExpiryNotifications(db, asOf) {
   const [rows, directory] = await Promise.all([
     db('subscription_terms as t').join('subscriptions as s', 's.id', 't.subscription_id')
       .whereRaw("TRIM(t.status) = 'current'").whereIn('s.status', ['active', 'suspended', 'expired'])
+      .whereRaw('NOT ??', [demoCondition(db)])
       .whereNotNull('t.end_date').where('t.end_date', '<', asOf)
       .whereNotExists(db('subscription_renewals as completed').whereColumn('completed.subscription_term_id', 't.id')
         .where('completed.renewal_status', 'renewed').select('completed.id'))
@@ -116,7 +120,8 @@ async function runPaymentReminders(db, asOf, policy) {
       .where('invoice.payment_status', 'unpaid').whereNotNull('invoice.invoice_date')
       .whereRaw('DATEDIFF(?, COALESCE(invoice.payment_due_date, invoice.invoice_date)) >= ?',
         [asOf, policy.paymentReminderDays])
-      .whereNotIn('s.status', ['cancelled', 'archived'])
+      .whereNotIn('s.status', ['draft', 'pending_approval', 'cancelled', 'archived'])
+      .whereRaw('NOT ??', [demoCondition(db)])
       .select('invoice.id as invoiceId', 's.id as subscriptionId', 's.subscription_name as subscriptionName',
         's.responsible_it_manager_user_id as responsibleManagerUserId',
         db.raw("DATE_FORMAT(invoice.invoice_date, '%Y-%m-%d') AS invoiceDate"),
@@ -145,7 +150,9 @@ function exceedsThreshold(pool, threshold) {
 async function runUnusedCapacityAlerts(db, asOf, runFor, policy) {
   if (policy.unusedCapacityThresholdPercent == null) return { candidates: 0, configured: false };
   const [pools, directory] = await Promise.all([readOperationalPoolMetrics(db), recipientDirectory(db)]);
-  const above = pools.filter(pool => exceedsThreshold(pool, policy.unusedCapacityThresholdPercent));
+  const demoIds = new Set((await db('subscriptions as s').whereRaw('??', [demoCondition(db)]).select('s.id')).map(row => Number(row.id)));
+  const above = pools.filter(pool => !demoIds.has(Number(pool.subscriptionId))
+    && exceedsThreshold(pool, policy.unusedCapacityThresholdPercent));
   for (const pool of above) {
     await writeNotifications(db, {
       recipients: recipients(directory, { userIds: [pool.responsibleManagerUserId] }),

@@ -11,6 +11,7 @@ const assignmentTypes = ['permanent', 'temporary', 'loan'];
 const locationTypes = ['site', 'building', 'floor', 'room', 'store', 'data_center', 'remote', 'other'];
 const modelLifecycles = ['active', 'end_of_sale', 'end_of_life', 'inactive'];
 const masterStatuses = ['active', 'inactive'];
+const warrantyTypes = ['manufacturer', 'extended', 'vendor', 'onsite', 'accidental', 'other'];
 const masterGroups = ['categories', 'manufacturers', 'models', 'locations', 'accessories'];
 
 function invalid(message) {
@@ -51,13 +52,13 @@ function longText(value, label, max) {
   return trimmed;
 }
 
-function id(value, label, { required = false } = {}) {
+function id(value, label, { required = false, max = MAX_ID } = {}) {
   if (value == null || value === '') {
     if (required) throw invalid('Select ' + label + '.');
     return null;
   }
-  const number = typeof value === 'string' && /^[1-9]\d{0,9}$/u.test(value) ? Number(value) : value;
-  if (!Number.isSafeInteger(number) || number < 1 || number > MAX_ID) throw invalid('Select a valid ' + label + '.');
+  const number = typeof value === 'string' && /^[1-9]\d{0,15}$/u.test(value) ? Number(value) : value;
+  if (!Number.isSafeInteger(number) || number < 1 || number > max) throw invalid('Select a valid ' + label + '.');
   return number;
 }
 
@@ -169,13 +170,11 @@ function validateModelSpecification(attribute, value) {
 }
 
 function readCategory(input, creating) {
+  // Older clients may still send assetCodePrefix. The repository assigns the prefix.
   const fields = body(input, ['code', 'name', 'parentId', 'description', 'capitalizationApplicable', 'depreciationApplicable',
     'defaultUsefulLifeMonths', 'trackingRequired', 'assetCodePrefix', 'status']);
   const code = text(fields.code, 'a category code', { max: 30, required: true, pattern: codePattern, message: codeMessage });
-  const prefix = text(fields.assetCodePrefix, 'Asset ID prefix', { max: 10, pattern: /^[A-Za-z0-9]{1,10}$/u,
-    message: 'Use up to 10 letters or numbers for the Asset ID prefix.' });
   const values = { category_code: code, category_name: text(fields.name, 'a category name', { max: 150, required: true }) };
-  if (creating || prefix) values.asset_code_prefix = (prefix ?? code.replace(/[^A-Za-z0-9]/gu, '').slice(0, 10)).toUpperCase();
   if (creating || Object.hasOwn(fields, 'parentId')) values.parent_category_id = id(fields.parentId, 'parent category');
   if (creating || Object.hasOwn(fields, 'description')) values.description = longText(fields.description, 'Description', 2000);
   if (creating || fields.capitalizationApplicable != null) {
@@ -245,6 +244,9 @@ const assetFields = ['name', 'categoryId', 'manufacturerId', 'modelId', 'serialN
   'capitalizationStatus', 'depreciationMethod', 'usefulLifeMonths', 'residualValue', 'notes'];
 
 function readAsset(input, { creating }) {
+  if (creating && Object.hasOwn(input ?? {}, 'assignedEmployeeId')) {
+    throw invalid('Use Assign from Asset Register after saving the asset.');
+  }
   const fields = body(input, creating ? assetFields : assetFields.filter(key => key !== 'status'));
   const ipAddress = text(fields.ipAddress, 'IP address', { max: 45 });
   if (ipAddress && !isIP(ipAddress)) throw invalid('Enter a valid IPv4 or IPv6 address.');
@@ -307,15 +309,24 @@ function readAssignment(input) {
   };
 }
 
-// Register Asset > Current assigned employee: optional; when chosen, the new asset is handed over today in its registered condition.
-function readRegistrationAssignment(employeeId, asset) {
-  if (employeeId == null || employeeId === '') return null;
-  if (asset.status !== 'available') throw invalid('Register the asset as Available to assign it to an employee.');
-  return readAssignment({ employeeId, assignedDate: utcToday(), condition: asset.asset_condition });
+function readReturnedItems(input) {
+  if (!Array.isArray(input) || input.length > 50) throw invalid('Send up to 50 returned items as a list.');
+  const items = input.map(value => {
+    const fields = body(value, ['assignmentItemId', 'quantityReturned']);
+    const assignmentItemId = id(fields.assignmentItemId, 'an assignment item', { required: true, max: Number.MAX_SAFE_INTEGER });
+    const quantityReturned = integer(fields.quantityReturned, 'the returned quantity', 0, 65535);
+    if (quantityReturned == null) throw invalid('Enter the returned quantity for each item.');
+    return { assignmentItemId, quantityReturned };
+  });
+  if (new Set(items.map(item => item.assignmentItemId)).size !== items.length) throw invalid('Supply each returned item once.');
+  return items;
 }
 
 function readReturn(input) {
-  const fields = body(input, ['returnDate', 'condition', 'outcome', 'damageDetails', 'inspectionRemarks', 'returnedItemIds']);
+  const fields = body(input, ['returnDate', 'condition', 'outcome', 'damageDetails', 'inspectionRemarks', 'assignmentId',
+    'returnedItemIds', 'returnedItems']);
+  const hasQuantities = Object.hasOwn(fields, 'returnedItems');
+  if (hasQuantities && Object.hasOwn(fields, 'returnedItemIds')) throw invalid('Send returned items or returned item IDs, not both.');
   const condition = choice(fields.condition, 'a physical condition', conditions);
   const outcome = choice(fields.outcome, 'a return outcome', returnOutcomes);
   if (condition === 'damaged' && outcome === 'available') {
@@ -326,7 +337,9 @@ function readReturn(input) {
     condition, outcome,
     damageDetails: text(fields.damageDetails, 'damage details', { max: 1000 }),
     inspectionRemarks: text(fields.inspectionRemarks, 'inspection remarks', { max: 1000 }),
-    returnedItemIds: idList(fields.returnedItemIds, 'returned items'),
+    assignmentId: id(fields.assignmentId, 'the expected assignment', { max: Number.MAX_SAFE_INTEGER }),
+    ...(hasQuantities ? { returnedItems: readReturnedItems(fields.returnedItems) }
+      : { returnedItemIds: idList(fields.returnedItemIds, 'returned items') }),
   };
 }
 
@@ -341,13 +354,13 @@ const MAX_TOTAL_CENTS = 10n ** 18n - 1n; // DECIMAL(18,2)
 const cents = amount => { const [whole, fraction = ''] = amount.split('.'); return BigInt(whole + fraction.padEnd(2, '0')); };
 const centsText = value => { const digits = String(value).padStart(3, '0'); return digits.slice(0, -2) + '.' + digits.slice(-2); };
 
-function readProcurement(input) {
+function readProcurement(input, { editing = false } = {}) {
   const fields = body(input, procurementFields);
   if (!Array.isArray(fields.lines) || !fields.lines.length) throw invalid('Add at least one asset model with a quantity and unit cost.');
   if (fields.lines.length > MAX_PROCUREMENT_LINES) throw invalid('Use ' + MAX_PROCUREMENT_LINES + ' purchase lines or fewer.');
   let subtotal = 0n;
   const lines = fields.lines.map((line, index) => {
-    const values = body(line, procurementLineFields);
+    const values = body(line, editing ? [...procurementLineFields, 'id'] : procurementLineFields);
     const quantity = integer(values.quantity, 'a quantity', 1, MAX_PROCUREMENT_QUANTITY);
     if (quantity == null) throw invalid('Enter a quantity.');
     const unitCost = money(values.unitCost, 'the unit cost');
@@ -355,14 +368,19 @@ function readProcurement(input) {
     const lineCents = BigInt(quantity) * cents(unitCost);
     subtotal += lineCents;
     if (lineCents > MAX_TOTAL_CENTS || subtotal > MAX_TOTAL_CENTS) throw invalid('The purchase total is too large.');
-    return { line_number: index + 1, model_id: id(values.modelId, 'an asset model', { required: true }), quantity,
-      unit_cost: centsText(cents(unitCost)), tax_amount: '0.00', line_total: centsText(lineCents) };
+    return {
+      ...(editing ? { id: id(values.id, 'a saved purchase line', { required: true }) } : { line_number: index + 1 }),
+      model_id: id(values.modelId, 'an asset model', { required: true }), quantity,
+      unit_cost: centsText(cents(unitCost)), tax_amount: '0.00', line_total: centsText(lineCents),
+    };
   });
+  if (editing && new Set(lines.map(line => line.id)).size !== lines.length) throw invalid('Use each saved purchase line once.');
   return {
     procurement: {
       vendor_id: id(fields.vendorId, 'a vendor', { required: true }),
-      purchase_order_number: text(fields.purchaseOrderNumber, 'a purchase order number', { max: 60, required: true }),
-      purchase_date: date(fields.purchaseDate, 'the purchase date', { required: true, notFuture: true }),
+      purchase_order_number: text(fields.purchaseOrderNumber, 'a purchase order number', { max: 60 }),
+      purchase_date: date(typeof fields.purchaseDate === 'string' ? fields.purchaseDate.trim() : fields.purchaseDate,
+        'the purchase date', { notFuture: true }),
       currency: text(fields.currency, 'a currency', { max: 3, required: true, pattern: /^[A-Za-z]{3}$/u,
         message: 'Use a three-letter currency code.' }).toUpperCase(),
       subtotal_amount: centsText(subtotal), tax_amount: '0.00', total_amount: centsText(subtotal),
@@ -371,8 +389,27 @@ function readProcurement(input) {
   };
 }
 
+function readWarranty(input) {
+  const fields = body(input, ['assetId', 'providerName', 'startDate', 'endDate', 'warrantyType', 'warrantyReference',
+    'supportContact', 'coverageNotes']);
+  const startDate = date(fields.startDate, 'the warranty start date', { required: true });
+  const endDate = date(fields.endDate, 'the warranty end date', { required: true });
+  if (startDate < '1000-01-01' || endDate < '1000-01-01') throw invalid('Use a warranty date in year 1000 or later.');
+  if (endDate < startDate) throw invalid('Warranty end date cannot precede the start date.');
+  return {
+    asset_id: id(fields.assetId, 'a registered asset', { required: true }),
+    provider_name: text(fields.providerName, 'a warranty provider', { max: 150, required: true }),
+    start_date: startDate, end_date: endDate,
+    warranty_type: choice(fields.warrantyType, 'a warranty type', warrantyTypes),
+    warranty_reference: text(fields.warrantyReference, 'a warranty reference', { max: 100 }),
+    support_contact: text(fields.supportContact, 'support contact information', { max: 255 }),
+    coverage_notes: longText(fields.coverageNotes, 'Coverage notes', 1000),
+  };
+}
+
 module.exports = {
-  invalid, pathId, readMasterGroup, readMaster, validateModelSpecification, readAsset, readAssignment, readRegistrationAssignment, readReturn, readProcurement, utcToday, masterGroups,
+  invalid, pathId, readMasterGroup, readMaster, validateModelSpecification, readAsset, readAssignment, readReturn, readProcurement,
+  readWarranty, utcToday, masterGroups,
   // Shared field readers for the transfer and disposal approval workflow.
   fields: { body, text, longText, id, idList, choice, flag, money, date, conditions },
 };

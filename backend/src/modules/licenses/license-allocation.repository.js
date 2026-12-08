@@ -109,7 +109,9 @@ async function writeAllocationNotification(tx, kind, input, item) {
   // A real saved allocation always includes both fields from readAllocationDetail.
   if (item.subscriptionId == null || item.subscriptionName == null) return;
   const subscription = await tx('subscriptions').where('id', item.subscriptionId)
-    .first('responsible_it_manager_user_id as responsibleManagerUserId');
+    .first('responsible_it_manager_user_id as responsibleManagerUserId', 'subscription_reference_id as reference');
+  // SAMPLE (SMP-) license actions keep their allocation history but never notify anyone.
+  if (/^SMP-/u.test(subscription?.reference ?? '')) return;
   const recipientIds = await eligibleRecipientIds(tx, {
     userIds: [input.actorUserId, subscription?.responsibleManagerUserId].filter(value => value != null),
   });

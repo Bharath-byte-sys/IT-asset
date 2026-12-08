@@ -1,4 +1,4 @@
-import { ClipboardCheck, Eye, FilePlus2, PackageCheck, UserPlus } from 'lucide-react';
+import { ClipboardCheck, Eye, FilePlus2, PackageCheck, Pencil, UserPlus } from 'lucide-react';
 import { useCallback, useMemo, useState } from 'react';
 import { SearchableSelect } from '../../components/common/SearchableSelect.jsx';
 import { suggestVendorCode, vendorCategories } from '../admin/vendors/vendorValues.js';
@@ -116,12 +116,21 @@ const sameText = (a, b) => String(a ?? '').trim().toLowerCase() === String(b ?? 
 const modelChoice = model => ({ id: model.id, name: [model.manufacturer, model.name].filter(Boolean).join(' ')
     + (model.modelNumber ? ' (' + model.modelNumber + ')' : '') + ' · ' + model.category });
 
-// Whole cents, so the total matches the server's quantity × unit cost exactly.
-export function procurementTotal(quantity, unitCost) {
+const procurementCurrencies = ['INR', 'USD', 'EUR', 'GBP'];
+const maxProcurementQuantity = 100000;
+const maxProcurementCents = 10n ** 18n - 1n;
+
+function procurementLineCents({ quantity, unitCost }) {
     const count = Number(quantity);
-    if (!Number.isSafeInteger(count) || count < 1 || !/^\d{1,16}(\.\d{1,2})?$/u.test(String(unitCost).trim())) return null;
-    const [whole, fraction = ''] = String(unitCost).trim().split('.');
-    return Number(BigInt(count) * BigInt(whole + fraction.padEnd(2, '0'))) / 100;
+    const amount = unitCost.trim();
+    if (!/^\d+$/u.test(quantity) || count < 1 || count > maxProcurementQuantity || !/^\d{1,16}(\.\d{1,2})?$/u.test(amount)) return null;
+    const [whole, fraction = ''] = amount.split('.');
+    return BigInt(count) * BigInt(whole + fraction.padEnd(2, '0'));
+}
+
+function procurementAmount(cents) {
+    const digits = String(cents).padStart(3, '0');
+    return digits.slice(0, -2) + '.' + digits.slice(-2);
 }
 
 export function useVendorChoices(vendors) {
@@ -180,70 +189,120 @@ function NewVendorPanel({ initialName, vendors, onSaved, onCancel, addVendor }) 
     </fieldset>;
 }
 
-function ProcurementDialog({ data, onClose, actions, canAddVendor = false }) {
-    const [vendor, setVendor] = useState(null);
+function ProcurementDialog({ record, data, onClose, actions, canAddVendor = false }) {
+    const [vendor, setVendor] = useState(() => record
+        ? data.vendors.find(item => String(item.id) === record.vendorId) ?? { id: record.vendorId, name: record.vendor }
+        : null);
     const [newVendor, setNewVendor] = useState(null);
-    const [quantity, setQuantity] = useState('1');
-    const [unitCost, setUnitCost] = useState('');
-    const [currency, setCurrency] = useState('INR');
+    const [currency, setCurrency] = useState(record?.currency ?? 'INR');
+    const [lines, setLines] = useState(() => (record?.lines.length ? record.lines : [{ quantity: 1 }])
+        .map(line => ({ id: line.id, modelId: String(line.modelId ?? ''), quantity: String(line.quantity), unitCost: String(line.unitCost ?? '') })));
     const loadVendors = useVendorChoices(data.vendors);
+    const modelById = useMemo(() => new Map(data.masters.models.map(model => [String(model.id), model])), [data.masters.models]);
     const models = useMemo(() => data.masters.models.filter(model => model.status === 'Active').map(modelChoice)
         .sort((a, b) => a.name.localeCompare(b.name)), [data.masters.models]);
-    const total = procurementTotal(quantity, unitCost);
+    const currencies = record?.currency && !procurementCurrencies.includes(record.currency)
+        ? [...procurementCurrencies, record.currency] : procurementCurrencies;
+    const amounts = lines.map(procurementLineCents);
+    const amountsValid = amounts.every(amount => amount != null);
+    const total = amountsValid ? amounts.reduce((sum, amount) => sum + amount, 0n) : null;
+    const totalValid = total != null && total <= maxProcurementCents;
+    const currencyValid = currencies.includes(currency);
+
+    function updateLine(index, key, value) {
+        setLines(current => current.map((line, position) => position === index ? { ...line, [key]: value } : line));
+    }
 
     async function submit(form) {
         if (newVendor !== null) throw new Error('Save or cancel the new vendor first.');
-        if (!vendor) throw new Error('Choose a vendor.');
-        const poNumber = String(form.get('poNumber')).trim();
-        if (!poNumber || !form.get('modelId')) throw new Error('Enter a purchase order number and choose an asset model.');
-        if (total == null) throw new Error('Enter a whole quantity of at least 1 and a unit cost with up to two decimals.');
-        await actions.saveProcurement({ vendorId: vendor.id, poNumber, purchaseDate: form.get('purchaseDate'), currency,
-            modelId: form.get('modelId'), quantity: Number(quantity), unitCost: unitCost.trim() });
+        if (!Number.isSafeInteger(Number(vendor?.id)) || Number(vendor.id) < 1) throw new Error('Choose a vendor.');
+        if (!currencyValid) throw new Error('Choose a currency.');
+        if (lines.some(line => modelById.get(line.modelId)?.status !== 'Active')) throw new Error('Choose an active asset model for each line.');
+        if (!amountsValid) throw new Error('Enter a whole quantity from 1 to 100,000 and a unit cost with up to two decimals.');
+        if (!totalValid) throw new Error('The purchase total is too large.');
+        await actions.saveProcurement({
+            vendorId: vendor.id, poNumber: String(form.get('poNumber')).trim(), purchaseDate: form.get('purchaseDate'), currency,
+            lines: lines.map(line => ({ ...(line.id != null && { id: line.id }), modelId: line.modelId,
+                quantity: Number(line.quantity), unitCost: line.unitCost.trim() })),
+        }, record?.id);
     }
 
-    return <AssetOperationForm title="New Procurement Draft" action="Save Draft" onClose={onClose} onSubmit={submit}
-        disabled={newVendor !== null}>
+    return <AssetOperationForm title={record ? 'Edit Procurement Draft' : 'New Procurement Draft'} action="Save Draft"
+        onClose={onClose} onSubmit={submit} disabled={newVendor !== null}>
         <AssetFormSection title="Purchase details">
             <SearchableSelect label="Vendor" placeholder="Search active vendors" load={loadVendors} selected={vendor}
                 onChange={setVendor} optionLabel={vendorLabel} required emptyMessage="No matching active vendor."
-                createOption={canAddVendor ? { label: typed => 'Add New Vendor: “' + typed + '”', onCreate: typed => setNewVendor(typed) } : undefined}/>
-            <AssetField label="Purchase order number" name="poNumber" required maxLength={60}/>
-            <AssetField label="Purchase date" name="purchaseDate" type="date" defaultValue={assetDate()} max={assetDate()} required/>
-            <AssetField label="Currency" name="currency" choices={['INR', 'USD', 'EUR', 'GBP']} value={currency}
+                createOption={canAddVendor ? { label: typed => 'Add New Vendor: \u201c' + typed + '\u201d', onCreate: typed => setNewVendor(typed) } : undefined}/>
+            <AssetField label="Purchase order number" name="poNumber" defaultValue={record?.poNumber ?? ''} maxLength={60}/>
+            <AssetField label="Purchase date" name="purchaseDate" type="date" defaultValue={record?.purchaseDate ?? ''} max={assetDate()}/>
+            <AssetField label="Currency" name="currency" choices={currencies} value={currency}
                 onChange={event => setCurrency(event.target.value)} required/>
-            <AssetField label="Asset model / item" name="modelId" choices={models} placeholder="Choose an asset model" required/>
-            <AssetField label="Quantity" name="quantity" type="number" value={quantity} min={1} step={1} required
-                onChange={event => setQuantity(event.target.value)}/>
-            <AssetField label="Unit cost" name="unitCost" type="number" value={unitCost} min={0} step="0.01" required
-                onChange={event => setUnitCost(event.target.value)}/>
         </AssetFormSection>
         {newVendor !== null && <NewVendorPanel initialName={newVendor} vendors={data.vendors} addVendor={actions.addVendor}
             onCancel={() => setNewVendor(null)} onSaved={saved => { setVendor(saved); setNewVendor(null); }}/>}
-        <AssetFacts entries={[['Total purchase cost', total == null ? 'Enter quantity and unit cost' : assetMoney(total, currency)]]}/>
+        {lines.map((line, index) => {
+            const model = modelById.get(line.modelId);
+            const saved = record?.lines[index];
+            const isSavedModel = saved && String(saved.modelId) === line.modelId;
+            const choices = line.modelId && model?.status !== 'Active'
+                ? [...models, { id: line.modelId, name: (model?.name ?? saved?.modelName ?? 'Saved model') + ' (inactive)' }]
+                : models;
+            return <AssetFormSection key={line.id ?? 'new'} title={lines.length > 1 ? 'Purchase line ' + (index + 1) : 'Asset details'}>
+                <AssetField label="Asset model / item" name="modelId" choices={choices} placeholder="Choose an asset model" required
+                    value={line.modelId} onChange={event => updateLine(index, 'modelId', event.target.value)}/>
+                <AssetField label="Category" value={model?.category ?? (isSavedModel ? saved.categoryName : '') ?? ''} readOnly/>
+                <AssetField label="Manufacturer" value={model?.manufacturer ?? (isSavedModel ? saved.manufacturerName : '') ?? ''} readOnly/>
+                <AssetField label="Quantity" name="quantity" type="number" value={line.quantity} min={1} max={maxProcurementQuantity} step={1} required
+                    onChange={event => updateLine(index, 'quantity', event.target.value)}/>
+                <AssetField label="Unit cost" name="unitCost" type="number" value={line.unitCost} min={0} step="0.01" required
+                    onChange={event => updateLine(index, 'unitCost', event.target.value)}/>
+            </AssetFormSection>;
+        })}
+        <AssetFacts entries={[['Total purchase cost', totalValid && currencyValid ? assetMoney(procurementAmount(total), currency)
+            : total != null && !totalValid ? 'Purchase total is too large' : 'Enter quantity, unit cost and currency']]}/>
         {!canAddVendor && <p className="asset-ops-hint">Only administrators can add vendors. Ask one to add a missing vendor.</p>}
-        <p className="asset-ops-hint">Saved as a Draft. The invoice number and tax are recorded later, when the purchase is verified.</p>
+        <p className="asset-ops-hint">Invoice, tax and supporting evidence are recorded during purchase verification.</p>
     </AssetOperationForm>;
+}
+
+function AccessoryReturn({ item }) {
+    const [outcome, setOutcome] = useState('Returned');
+    const name = item.name || 'Accessory #' + item.id;
+    const grouped = item.quantity > 1;
+    return <div className="asset-form-grid">
+        <AssetField label={grouped ? name + ' (' + item.quantity + ' issued)' : name}
+            name={'accessoryOutcome-' + item.id} choices={grouped ? ['Returned', 'Missing', 'Partial'] : ['Returned', 'Missing']}
+            value={outcome} onChange={event => setOutcome(event.target.value)} required/>
+        {outcome === 'Partial' && <AssetField label={'Returned quantity for ' + name} name={'accessoryQuantity-' + item.id}
+            type="number" min={1} max={item.quantity - 1} step={1} defaultValue={1} required/>}
+    </div>;
 }
 
 function ReturnDialog({ data, actions, onClose }) {
     const assigned = data.assets.filter(asset => asset.status === 'Assigned' && asset.assignmentId);
     const [assetId, setAssetId] = useState('');
     const asset = assigned.find(item => item.id === assetId);
-    const assignment = (data.records.assignments ?? []).find(record => record.id === asset?.assignmentId);
+    const assignment = (data.records.assignments ?? []).find(record => record.id === asset?.assignmentId
+        && record.assetRecordId === asset.recordId && record.status === 'Assigned');
     const accessories = assignment?.items ?? [];
 
     async function submit(form) {
         const date = form.get('date');
         const condition = form.get('condition');
         const outcome = form.get('outcome');
-        if (!asset) throw new Error('Choose a currently assigned asset.');
+        if (!asset || !assignment) throw new Error('Choose a currently assigned asset.');
         if (asset.assignedDate && date < asset.assignedDate) throw new Error('Return date cannot precede assignment.');
         if (condition === 'Damaged' && outcome === 'Available') throw new Error('Choose an inspection, repair or retirement outcome for a damaged asset.');
-        // Unchecked accessories are recorded as missing; the signed-in user is recorded as the receiver.
+        const returnedItems = accessories.map(item => {
+            const selection = form.get('accessoryOutcome-' + item.id);
+            const quantityReturned = selection === 'Returned' ? item.quantity : selection === 'Missing' ? 0
+                : Number(form.get('accessoryQuantity-' + item.id));
+            return { assignmentItemId: item.id, quantityReturned };
+        });
         await actions.returnAsset(asset.recordId, {
-            returnDate: date, condition: storedValue(condition), outcome: storedValue(outcome),
+            assignmentId: assignment.id, returnDate: date, condition: storedValue(condition), outcome: storedValue(outcome),
             damageDetails: String(form.get('damage')).trim() || null, inspectionRemarks: String(form.get('notes')).trim() || null,
-            returnedItemIds: form.getAll('accessories').map(Number),
+            returnedItems,
         });
     }
 
@@ -252,7 +311,8 @@ function ReturnDialog({ data, actions, onClose }) {
         <AssetFormSection title="Return inspection">
             <AssetField label="Asset" name="assetId" choices={assetChoices(assigned)} value={assetId}
                 onChange={event => setAssetId(event.target.value)} required/>
-            <AssetField label="Employee" value={asset?.employee ?? ''} readOnly/>
+            <AssetField label="Employee" value={assignment?.employee ?? ''} readOnly/>
+            <AssetField label="Received By" value={data.receiverName ?? ''} placeholder="Signed-in user" readOnly/>
             <AssetField label="Return date" name="date" type="date" defaultValue={assetDate()} min={asset?.assignedDate || undefined}
                 max={assetDate()} required/>
             <AssetField label="Physical condition" name="condition" choices={assetConditions} defaultValue="Good" required/>
@@ -260,16 +320,20 @@ function ReturnDialog({ data, actions, onClose }) {
             <AssetField label="Damage details" name="damage" as="textarea" maxLength={1000}/>
             <AssetField label="Inspection remarks" name="notes" as="textarea" maxLength={1000}/>
         </AssetFormSection>
-        <AccessoryFields key={assetId} options={accessories} name="accessories" legend="Accessories returned" defaultChecked/>
-        {!!accessories.length && <p>Unchecked items will be marked missing.</p>}
-        <p>You will be recorded as the person who received the asset.</p>
+        {assignment && <AssetFormSection title="Issued accessories" key={assignment.id}>
+            {accessories.map(item => <AccessoryReturn key={item.id} item={item}/>)}
+            {!accessories.length && <p>No accessories were issued with this assignment.</p>}
+        </AssetFormSection>}
+        {asset?.assignmentIsTest && <p role="note" className="asset-test-note">This is a TEST return. It is excluded from employee exit clearance.</p>}
         {!assigned.length && <p role="status">No assets are currently assigned.</p>}
     </AssetOperationForm>;
 }
 
-function CheckoutList({ records, assets, employee }) {
-    if (!employee) return null;
-    const completed = records.filter(record => record.employeeId === employee.id || record.employee === employee.name);
+function belongsToEmployee(record, employee) {
+    return record.employeeId ? record.employeeId === employee.id : record.employee === employee.name;
+}
+
+function CheckoutList({ returns, assets }) {
     return <section className="asset-ops-group">
         <h3>Return checklist</h3>
         <div className="asset-table-wrap">
@@ -277,11 +341,11 @@ function CheckoutList({ records, assets, employee }) {
                 <thead><tr><th>Asset</th><th>Serial number</th><th>Return status</th></tr></thead>
                 <tbody>
                     {assets.map(asset => <tr key={asset.id}><td>{asset.id} · {asset.name}</td><td>{asset.serialNumber}</td><td>Outstanding</td></tr>)}
-                    {completed.map(record => <tr key={record.id}>
+                    {returns.map(record => <tr key={record.id}>
                         <td>{record.assetId} · {record.assetName}</td><td>{record.serialNumber}</td>
                         <td>{record.missingAccessories?.length ? 'Returned with missing items' : 'Returned'}{record.damage ? ' · Damage recorded' : ''}</td>
                     </tr>)}
-                    {assets.length + completed.length === 0 && <tr><td colSpan={3}>No assigned assets or recorded returns.</td></tr>}
+                    {assets.length + returns.length === 0 && <tr><td colSpan={3}>No assigned assets or recorded returns.</td></tr>}
                 </tbody>
             </table>
         </div>
@@ -292,13 +356,12 @@ function ClearanceDialog({ data, onClose, actions }) {
     const [employeeId, setEmployeeId] = useState('');
     const employee = data.employees.find(person => String(person.id) === employeeId);
     // TEST assignments of sample hardware never count as custody to clear on exit.
-    const assets = employee ? data.assets.filter(asset => asset.status === 'Assigned' && !asset.assignmentIsTest && !asset.isSample &&
-        (asset.employeeId === employee.id || asset.employee === employee.name)) : [];
+    const assets = employee ? data.assets.filter(asset => asset.status === 'Assigned' && !asset.assignmentIsTest && !asset.isSample
+        && belongsToEmployee(asset, employee)) : [];
+    const returns = employee ? (data.records.returns ?? []).filter(record => !record.isTest && belongsToEmployee(record, employee)) : [];
 
     function submit(form) {
         if (!employee) throw new Error('Choose an employee to review their assigned assets.');
-        const returns = (data.records.returns ?? []).filter(record => !record.isTest
-            && (record.employeeId === employee.id || record.employee === employee.name));
         const reviewItems = returns.filter(record => record.damage || record.missingAccessories?.length);
         const status = assets.length ? 'Pending return' : reviewItems.length ? 'Exceptions to review' : 'Ready for review';
         const prior = (data.records.clearance ?? []).find(record => record.employeeId === employee.id);
@@ -313,7 +376,7 @@ function ClearanceDialog({ data, onClose, actions }) {
             <AssetField label="Exit date" name="date" type="date" defaultValue={assetDate()} required/>
             <AssetField label="Notes" name="notes" as="textarea" maxLength={800}/>
         </AssetFormSection>
-        <CheckoutList assets={assets} records={data.records.returns ?? []} employee={employee}/>
+        {employee && <CheckoutList assets={assets} returns={returns}/>}
     </AssetOperationForm>;
 }
 
@@ -355,11 +418,11 @@ const commonAssetColumns = [['Asset ID', 'assetId'], ['Asset', 'assetName']];
 const operationPages = {
     procurement: {
         kind: 'procurement', live: true, permission: 'register', title: 'Procurement Drafts', action: 'New Procurement Draft',
-        dialog: ProcurementDialog, icon: FilePlus2,
+        dialog: ProcurementDialog, icon: FilePlus2, editDraft: true,
         columns: [['Reference', 'reference'], ['Purchase order', 'poNumber'], ['Vendor', 'vendor'], ['Asset model / item', 'assetName'],
             ['Purchase date', 'purchaseDate'], ['Quantity', 'quantity'],
             ['Total purchase cost', record => assetMoney(record.purchaseValue, record.currency)], ['Status', 'status']],
-        details: [['Category', 'category'],
+        details: [['Category', 'category'], ['Manufacturer', 'manufacturer'],
             ['Unit cost', record => record.unitCost == null ? '' : assetMoney(record.unitCost, record.currency)], ['Created by', 'createdBy']],
         empty: 'No procurement drafts have been saved.',
     },
@@ -424,13 +487,19 @@ function OperationPanel({ config, data, actions, canEdit, canAddVendor = false }
                         return <td key={label}>{field === 'status' && value ? <span className="asset-badge">{value}</span>
                             : value === '' || value == null ? '—' : value}</td>;
                     })}
-                    <td><ActionIconButton icon={Eye} label="View"
-                        aria-label={'View ' + (record.assetName || record.employee || record.id)}
-                        onClick={() => setOpen({ mode: 'view', record })}/></td>
+                    <td>
+                        <ActionIconButton icon={Eye} label="View"
+                            aria-label={'View ' + (record.assetName || record.employee || record.id)}
+                            onClick={() => setOpen({ mode: 'view', record })}/>
+                        {config.editDraft && canEdit && record.status === 'Draft' && record.editable !== false &&
+                            <ActionIconButton icon={Pencil} label="Edit" aria-label={'Edit ' + record.reference}
+                                onClick={() => setOpen({ mode: 'edit', record })}/>}
+                    </td>
                 </tr>)}</tbody>
             </table>
         </div> : <p className="asset-empty">{config.empty}</p>}
-        {open?.mode === 'add' && <Drawer data={data} actions={actions} canAddVendor={canAddVendor} onClose={() => setOpen(null)}/>}
+        {open && open.mode !== 'view' && <Drawer record={open.record} data={data} actions={actions}
+            canAddVendor={canAddVendor} onClose={() => setOpen(null)}/>}
         {open?.mode === 'view' && <AssetDialog title={open.record.assetName ?? open.record.employee ?? config.title} preview={!config.live}
             onClose={() => setOpen(null)}>
             <AssetFacts entries={[...config.columns, ...config.details].map(([label, field]) => [label, readValue(open.record, field)])}/>

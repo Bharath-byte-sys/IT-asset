@@ -48,6 +48,9 @@ function createCostAllocationRoutes(auth, loadPermissions, service = createCostA
   router.route('/subscriptions/:id/ledger/post').options(writeOrigin).post(writeOrigin, ...write, async (request, response) => {
     response.status(201).json(await service.post(request.params.id, request.body, user(response).id, { ipAddress: request.ip }));
   });
+  router.route('/subscriptions/:id/ledger/sample-post').options(writeOrigin).post(writeOrigin, ...write, async (request, response) => {
+    response.status(201).json(await service.postSample(request.params.id, request.body, user(response).id, { ipAddress: request.ip }));
+  });
   router.route('/subscriptions/:id/ledger/close').options(writeOrigin).post(writeOrigin, ...write, async (request, response) => {
     response.json(await service.close(request.params.id, request.body, user(response).id, { ipAddress: request.ip }));
   });

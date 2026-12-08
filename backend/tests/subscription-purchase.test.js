@@ -54,6 +54,7 @@ function fixture(t, options = {}) {
     if (sql === 'SELECT DATABASE() AS name') return [[{ name: options.databaseName ?? 'it_asset_management' }]];
     if (sql.startsWith('select DATE_FORMAT(UTC_DATE()')) return { value: today };
     if (sql.includes('from `subscriptions` as `s`')) {
+      if (sql.includes(' AS isDemo ')) return { isDemo: false };
       if (options.preview) assert.doesNotMatch(sql, /for update/u);
       else assert.match(sql, /for update$/u);
       return { ...subscription, status: state.status };
@@ -229,19 +230,14 @@ test('opening purchase fails closed on missing configuration, contacts, scope an
   }
 });
 
-test('only Domain Registration can post a fixed-price opening without a license pool', async t => {
-  const domain = fixture(t, { category: 'Domain Registration' });
+test('seatless domain activation requires a verified invoice and does not permit seats', async t => {
+  const domain = fixture(t, { category: 'Domain Registration', term: { endDate: '2027-02-26', renewalDate: '2027-02-26' } });
   const fixed = { ...domain.body, purchasedQuantity: 0, licenseTypeId: null, pricingModel: 'fixed',
     unitPrice: undefined, fixedPrice: '120.00', discountAmount: '0', taxPercentage: '0' };
   await assert.rejects(domain.service.activate(4, domain.body, 7), { status: 409, code: 'LICENSE_PURCHASE_CONFLICT' });
   assert.deepEqual(domain.state.writes, []);
-  const result = await domain.service.activate(4, fixed, 7);
-  assert.equal(result.status, 'active');
-  assert.equal(result.poolId, null);
-  assert.equal(result.purchasedQuantity, 0);
-  assert.deepEqual(domain.state.writes.map(([action]) => action),
-    ['updateTerm', 'postFinancialPeriod', 'updateStatus', 'updateStatus']);
-  assert.ok(domain.state.writes[1][1].includes('40.00'));
+  await assert.rejects(domain.service.activate(4, fixed, 7), /invoice/iu);
+  assert.deepEqual(domain.state.writes, []);
 
   const regular = fixture(t);
   await assert.rejects(regular.service.activate(4, fixed, 7), { status: 409, code: 'LICENSE_PURCHASE_CONFLICT' });

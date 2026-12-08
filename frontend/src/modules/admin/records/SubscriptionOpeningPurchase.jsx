@@ -87,7 +87,8 @@ export function currentUtcDate() {
 // Validates the opening purchase inputs and builds the existing submit/activate payload (without the revision).
 // `value(name)` reads a trimmed form value. The draft supplies plan, cycle and renewal when the form is embedded.
 export function readOpeningPurchase(value, {
-    seatless, choices, has, planName, billingCycle, renewalDate, maximumAllowedUsers, startDate, endDate, today = currentUtcDate(),
+    seatless, choices, has, planName, billingCycle, renewalDate, maximumAllowedUsers, startDate, endDate, domain = false,
+    today = currentUtcDate(),
 }) {
     const fail = message => ({ error: message });
     const pricingModel = seatless ? 'fixed' : value('pricingModel');
@@ -107,7 +108,7 @@ export function readOpeningPurchase(value, {
     const currency = value('currency').toUpperCase();
     const seatsValid = seatless || (choices.some(type => Number(type.id) === licenseTypeId)
         && Number.isSafeInteger(purchasedQuantity) && purchasedQuantity >= 1 && purchasedQuantity <= 2147483647);
-    if (!planName || !reason || !billingCycle || !pricingModel || !seatsValid || !/^[A-Z]{3}$/u.test(currency) || !has('verified')) {
+    if ((!domain && !planName) || !reason || !billingCycle || !pricingModel || !seatsValid || !/^[A-Z]{3}$/u.test(currency) || !has('verified')) {
         return fail(seatless ? 'Enter and confirm the verified fixed-price purchase details.'
             : 'Enter the plan, billing cycle and purchase details, and confirm the purchased seats.');
     }
@@ -135,7 +136,7 @@ export function readOpeningPurchase(value, {
     }
     return {
         purchase: {
-            planName, licenseTypeId, purchasedQuantity, currency, billingCycle, effectiveFrom,
+            ...(!domain && { planName, licenseTypeId, purchasedQuantity }), currency, billingCycle, effectiveFrom,
             renewalDate: recurring ? renewalDate : null, verified: true, reason, [priceField]: price,
             ...(pricingModel === 'fixed' && { pricingModel }),
             ...(billingMonths != null && { billingMonths }),
@@ -159,7 +160,7 @@ export function OpeningPurchaseFields({
     const [confirmedPricingModel, setPricingModel] = useState(() => seatless ? 'fixed'
         : saved.pricingModel ?? (preparation ? '' : 'per_seat'));
     const pricingModel = confirmedPricingModel || 'fixed';
-    const [useSource, setUseSource] = useState(() => Boolean(source && saved.sourceMode !== 'manual'));
+    const [useSource, setUseSource] = useState(() => Boolean(!domain && source && saved.sourceMode !== 'manual'));
     const [sourceCurrency, setSourceCurrency] = useState(() => saved.sourceCurrency ?? source?.currency);
     const sourceOptions = source ? [source, ...(source.alternateAmounts ?? []).filter(value => value.billingCycle === source.billingCycle)] : [];
     const sourcePrice = sourceOptions.find(value => value.currency === sourceCurrency) ?? source;
@@ -172,7 +173,7 @@ export function OpeningPurchaseFields({
     const [preview, setPreview] = useState(null);
     const previewRevision = useRef(0);
     const usingSource = Boolean(source && useSource && pricingModel === 'fixed');
-    const billingCycle = usingSource ? source.billingCycle : embedded ? draftCycle ?? '' : cycleInput;
+    const billingCycle = domain ? item.billingCycle : usingSource ? source.billingCycle : embedded ? draftCycle ?? '' : cycleInput;
     const currencyInput = usingSource ? sourcePrice.currency : enteredCurrency;
     const choices = types.items ?? [];
     const preferredType = String(item?.licenseTypeId ?? item?.defaultLicenseTypeId ?? defaultLicenseTypeId ?? '');
@@ -239,10 +240,10 @@ export function OpeningPurchaseFields({
         clearPreview();
         if (onDraftChanged) onDraftChanged(readPurchaseDraft(new FormData(event.currentTarget.closest('form'))));
     }}>
-        {source && <input type="hidden" name="sourceMode" value={useSource ? 'workbook' : 'manual'}/>}
+        {!domain && source && <input type="hidden" name="sourceMode" value={useSource ? 'workbook' : 'manual'}/>}
         {source && useSource && <input type="hidden" name="sourceCurrency" value={sourcePrice.currency}/>}
         {seatless && <input type="hidden" name="pricingModel" value="fixed"/>}
-        {!embedded && <label>Plan
+        {!embedded && !domain && <label>Plan
             <input name="planName" defaultValue={item.planName ?? ''} required maxLength={255} autoFocus/>
         </label>}
         {!seatless && <>
@@ -274,8 +275,9 @@ export function OpeningPurchaseFields({
             </select>
         </label>
         </>}
-        {seatless && preparation && <p>Fixed-price service with no purchased seats.</p>}
-        {source && <section aria-label="Imported purchase prices">
+
+        {seatless && preparation && !domain && <p>Fixed-price service with no purchased seats.</p>}
+        {source && !domain && <section aria-label="Imported purchase prices">
             <p>Workbook source amounts remain unverified until checked against the contract or invoice.</p>
             <dl className="admin-records-details">
                 <div><dt>Recorded purchase amount</dt><dd>{formatSubscriptionMoney(source.currency, source.amount, source.billingCycle)}</dd></div>
@@ -298,7 +300,7 @@ export function OpeningPurchaseFields({
             {pricingModel === 'per_seat' && <p>Use the confirmed unit price and entitlement. The workbook records a contract total.</p>}
             {usingSource && embedded && <p>The workbook billing cycle ({subscriptionBillingLabel(source.billingCycle)}) is used for this purchase.</p>}
         </section>}
-        {preparation && !source && <p>No matching workbook price and billing cycle are available. Confirm them from the contract.</p>}
+        {!domain && preparation && !source && <p>No matching workbook price and billing cycle are available. Confirm them from the contract.</p>}
         {usingSource ? <>
             <input type="hidden" name="fixedPrice" value={sourcePrice.amount}/>
             <input type="hidden" name="currency" value={sourcePrice.currency}/>
@@ -306,14 +308,14 @@ export function OpeningPurchaseFields({
         <div className="subscription-form-row">
             <SubscriptionMoneyInput currency={currencyInput} value={enteredPrice}
                 onValueChange={value => setPrices(current => ({ ...current, [priceField]: value }))}
-                label={pricingModel === 'fixed' ? 'Fixed price for the billing cycle' : 'Unit price'} name={priceField}
+                label={domain ? 'Purchase amount' : pricingModel === 'fixed' ? 'Fixed price for the billing cycle' : 'Unit price'} name={priceField}
                 billingCycle={pricingModel === 'fixed' ? billingCycle : undefined} required={required}/>
             <label>{embedded ? 'Purchase currency' : 'Currency'}
                 <input name="currency" value={currencyInput} onChange={event => setCurrencyInput(event.target.value.toUpperCase())}
                     autoCapitalize="characters" maxLength={3} pattern={required ? '[A-Za-z]{3}' : undefined} required={required}/>
             </label>
         </div>
-        {!embedded && <label>Billing cycle
+        {!embedded && !domain && <label>Billing cycle
             <select name="billingCycle" value={billingCycle} required onChange={event => setBillingCycle(event.target.value)}>
                 <option value="">Select a billing cycle</option>
                 {subscriptionBillingOptions.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
@@ -326,18 +328,21 @@ export function OpeningPurchaseFields({
         {preparation || simplify ? <details className="subscription-form-section"><summary>Optional financial terms</summary>
             <div className="subscription-form-section-fields">{adjustments}</div>
         </details> : adjustments}
-        <div className="subscription-form-row">
+        {domain ? <input type="hidden" name="effectiveFrom" value={item.startDate ?? ''}/> : <div className="subscription-form-row">
             <label>Effective date (UTC)
                 <input name="effectiveFrom" type="date" max={required ? today : undefined} defaultValue={saved.effectiveFrom ?? ''} required={required}/>
             </label>
             {recurring && !embedded && <label>Renewal date (UTC)
                 <input name="renewalDate" type="date" min={today} defaultValue={item.renewalDate ?? ''} required/>
             </label>}
-        </div>
+        </div>}
         {!embedded && <dl className="admin-records-details">
             {[
-                ['Subscription start date', item.startDate], ['Subscription end date', item.endDate],
-                ['Billing start date', item.billingStartDate], ['Maximum allowed users', item.maximumAllowedUsers],
+                [domain ? 'Registration date' : 'Subscription start date', item.startDate],
+                [domain ? 'Expiry date' : 'Subscription end date', item.endDate],
+                ...(domain ? [['Renewal date', item.renewalDate], ['Billing cycle', subscriptionBillingLabel(item.billingCycle)],
+                    ['Owner', item.ownerName]] : [['Maximum allowed users', item.maximumAllowedUsers]]),
+                ['Billing start date', item.billingStartDate],
                 ['Purchase order number', item.purchaseOrderNumber],
             ].filter(([, value]) => value != null).map(([label, value]) =>
                 <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
@@ -346,8 +351,8 @@ export function OpeningPurchaseFields({
             <input name="reason" required={required} maxLength={255} defaultValue={saved.reason ?? ''}/>
         </label>
         <label className="subscription-purchase-verification">
-            <input name="verified" type="checkbox" required={required} defaultChecked={saved.verified === true}/>
-            {domain ? 'I verified the domain purchase amount against the applicable contract or invoice.'
+            <input name="verified" type="checkbox" required={required} defaultChecked={!domain && saved.verified === true}/>
+            {domain ? 'I verified the supplier invoice, purchase amount, registration and expiry dates, and domain ownership.'
                 : seatless ? 'I verified the fixed service purchase against the applicable contract or invoice.'
                     : 'I verified the purchase details and confirmed the quantity represents distinct purchased seats.'}
         </label>
@@ -380,10 +385,11 @@ export function SubscriptionOpeningPurchase({
     const imported = item.importedPurchase === true;
     const [enteredPurchase, setEnteredPurchase] = useState(() => item.purchaseDraft ?? {});
     const { canActivate, canSubmit, confirmsWithoutReview, blocker } = openingPurchaseActions(actions, imported, workspace, enteredPurchase);
-    const actionAllowed = submission ? canSubmit : canActivate;
-    const canSubmitPurchase = approvalAvailable && actionAllowed && (seatless || choices.length > 0);
-    const submitLabel = submission && !confirmsWithoutReview ? 'Submit for Approval'
-        : submission ? 'Confirm Purchase' : 'Save & Activate';
+    const submitForReview = domain && preparation ? !canActivate : submission;
+    const actionAllowed = submitForReview ? canSubmit && (!domain || !confirmsWithoutReview) : canActivate;
+    const canSubmitPurchase = (domain || approvalAvailable) && actionAllowed && (seatless || choices.length > 0);
+    const submitLabel = submitForReview && !confirmsWithoutReview ? 'Submit for Approval'
+        : submitForReview && !domain ? 'Confirm Purchase' : domain ? 'Verify & Activate' : 'Save & Activate';
     const reloadRequired = error?.status === 409 ||
         ['SUBSCRIPTION_ACTIVATION_UNCONFIRMED', 'SUBSCRIPTION_APPROVAL_UNCONFIRMED'].includes(error?.code);
 
@@ -391,7 +397,10 @@ export function SubscriptionOpeningPurchase({
         event.preventDefault();
         if (pending.current || !canSubmitPurchase || reloadRequired) return;
         setError(null);
-        const requirement = openingDraftRequirement(item);
+        const requirement = openingDraftRequirement(domain ? { ...item, billingStartDate: item.billingStartDate ?? item.startDate } : item)
+            || (domain && !item.billingCycle ? 'Choose the billing cycle in Edit Domain.' : null)
+            || (domain && !(item.billingCycle === 'one_time' ? item.endDate : item.renewalDate)
+                ? 'Enter the actual expiry or renewal date in Edit Domain.' : null);
         if (requirement) {
             setError({ message: requirement + ' Save those details in the draft editor first.' });
             return;
@@ -399,10 +408,10 @@ export function SubscriptionOpeningPurchase({
         const fields = new FormData(event.currentTarget);
         const value = name => String(fields.get(name) ?? '').trim();
         const usingSourceCycle = !fields.has('billingCycle') && item.openingPurchase;
-        const billingCycle = usingSourceCycle ? item.openingPurchase.billingCycle : value('billingCycle');
+        const billingCycle = domain ? item.billingCycle : usingSourceCycle ? item.openingPurchase.billingCycle : value('billingCycle');
         const { purchase, error: invalid } = readOpeningPurchase(value, {
-            seatless, choices, has: name => fields.has(name), planName: value('planName'), billingCycle,
-            renewalDate: value('renewalDate'), maximumAllowedUsers: item.maximumAllowedUsers, startDate: item.startDate, endDate: item.endDate,
+            seatless, choices, has: name => fields.has(name), planName: value('planName'), billingCycle, domain,
+            renewalDate: domain ? item.renewalDate : value('renewalDate'), maximumAllowedUsers: item.maximumAllowedUsers, startDate: item.startDate, endDate: item.endDate,
         });
         if (invalid) {
             setError({ message: invalid });
@@ -411,8 +420,9 @@ export function SubscriptionOpeningPurchase({
         pending.current = true;
         setSaving(true);
         try {
-            const save = submission ? subscriptionApi.submitForApproval : subscriptionApi.activateLicensePurchase;
-            onSaved(await save(item.id, { revision: item.revision, ...purchase }));
+            const save = submitForReview ? subscriptionApi.submitForApproval : subscriptionApi.activateLicensePurchase;
+            const result = await save(item.id, { revision: item.revision, ...purchase });
+            onSaved(result, domain ? (submitForReview ? 'submit' : 'activate') : undefined);
         } catch (failure) {
             if (!handleSessionError(failure)) {
                 setError({
@@ -434,9 +444,11 @@ export function SubscriptionOpeningPurchase({
                 submission={submission} domain={domain} handleSessionError={handleSessionError} disabled={saving || reloadRequired}
                 onDraftChanged={setEnteredPurchase}/>
         </fieldset>
-        {!approvalAvailable && <p role="status">Finance approval configuration and submission access are required. The subscription stays in Draft.</p>}
-        {(blocker || (approvalAvailable && !actionAllowed)) && <p role="status">
-            {blocker ?? 'Use the applicable purchase action from the Draft editor.'}</p>}
+        {!domain && !approvalAvailable && <p role="status">Finance approval configuration and submission access are required. The subscription stays in Draft.</p>}
+        {(blocker || ((domain || approvalAvailable) && !actionAllowed)) && <p role="status">
+            {blocker ?? (domain ? (confirmsWithoutReview ? 'An authorized IT Admin can verify and activate this purchase.'
+                : 'Purchase approval configuration and submission access are required.')
+                : 'Use the applicable purchase action from the Draft editor.')}</p> }
         {error && <div className="subscription-form-error" role="alert">
             <p>{error.message}</p>
             {reloadRequired && <button type="button" className="admin-records-button" onClick={onReload}>Reload subscription</button>}
@@ -447,4 +459,38 @@ export function SubscriptionOpeningPurchase({
             <button type="button" className="admin-records-button" onClick={onClose} disabled={saving}>Cancel</button>
         </div>
     </form>;
+}
+
+export function DomainPurchaseActivation({ item, saving, setSaving, onClose, onSaved, handleSessionError }) {
+    const [error, setError] = useState(null);
+    const approved = item.purchaseApprovalStatus === 'approved';
+    const pending = useRef(false);
+
+    async function activate() {
+        if (!approved || pending.current) return;
+        pending.current = true;
+        setSaving(true);
+        setError(null);
+        try {
+            onSaved(await subscriptionApi.activateLicensePurchase(item.id, { revision: item.revision }), 'activate');
+        } catch (failure) {
+            if (!handleSessionError(failure)) setError(failure.message || 'Could not activate the domain.');
+        } finally {
+            pending.current = false;
+            setSaving(false);
+        }
+    }
+
+    return <div className="subscription-form">
+        <p><strong>{item.domainName ?? item.subscriptionName}</strong></p>
+        <PurchaseReadiness readiness={item.purchaseReadiness} missingOnly/>
+        {approved ? <p>Purchase approval is recorded. Activation enables renewal tracking.</p>
+            : <p role="status">An authorized approver must approve the verified purchase in Requests before activation.</p>}
+        {error && <p className="subscription-form-error" role="alert">{error}</p>}
+        <div className="admin-records-actions">
+            {approved && <button type="button" className="admin-records-button admin-records-primary"
+                onClick={activate} disabled={saving}>{saving ? 'Activating...' : 'Verify & Activate'}</button>}
+            <button type="button" className="admin-records-button" disabled={saving} onClick={onClose}>Close</button>
+        </div>
+    </div>;
 }

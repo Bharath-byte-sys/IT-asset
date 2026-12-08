@@ -14,6 +14,10 @@ export const assignmentTypes = ['permanent', 'temporary', 'loan'].map(sentenceLa
 export const locationTypes = ['site', 'building', 'floor', 'room', 'store', 'data_center', 'remote', 'other'].map(sentenceLabel);
 export const modelLifecycles = ['active', 'end_of_sale', 'end_of_life', 'inactive'].map(sentenceLabel);
 export const masterStatuses = ['Active', 'Inactive'];
+export const warrantyTypeLabels = {
+    manufacturer: 'Manufacturer', extended: 'Extended', vendor: 'Vendor / Depot',
+    onsite: 'On-site', accidental: 'Accidental', other: 'Other',
+};
 export const capitalizationLabels = { pending: 'Pending review', capitalized: 'Capitalized', not_capitalized: 'Not applicable' };
 export const depreciationLabels = { straight_line: 'Straight line', written_down_value: 'Written-down value' };
 
@@ -25,17 +29,15 @@ export const sampleAssets = assets => assets.filter(asset => asset.isSample);
 export const storedValue = label => label ? String(label).trim().toLowerCase().replaceAll(' ', '_') : null;
 export const keyForLabel = (labels, label) => Object.keys(labels).find(key => labels[key] === label) ?? null;
 
-// Preview pages (transfers, exit clearance, warranty, AMC, maintenance, depreciation, disposal and verification) are
-// later milestones: their entries stay in this browser session and never change a persisted asset.
-// Procurement drafts are saved in MySQL (asset_procurements, asset_purchase_lines).
-export const previewKinds = ['transfers', 'clearance', 'stocktake', 'warranties', 'amc', 'maintenance', 'depreciation', 'disposal'];
+// Preview entries stay in this browser session.
+export const previewKinds = ['transfers', 'clearance', 'stocktake', 'amc', 'maintenance', 'depreciation', 'disposal'];
 
 export function emptyAssetData() {
     return {
         status: 'idle', error: '',
         assets: [], employees: [], organization: [], costCenters: [], vendors: [],
         masters: { categories: [], manufacturers: [], models: [], locations: [], accessories: [], specificationAttributes: [] },
-        records: Object.fromEntries(['assignments', 'returns', 'procurement', ...previewKinds].map(kind => [kind, []])),
-        permissions: { masters: false, register: false, assign: false, dispose: false },
+        records: Object.fromEntries(['assignments', 'returns', 'procurement', 'warranties', ...previewKinds].map(kind => [kind, []])),
+        permissions: { masters: false, register: false, assign: false, dispose: false, warranty: false },
     };
 }

@@ -56,6 +56,25 @@ async function ledger(id, month, signal) {
     if (!matchesLedger(data, id, month, ['unposted', 'posted', 'closed'])) {
         throw new Error('The API did not return the requested ledger status.');
     }
+    if (data.sample != null && (data.sample.dataClass !== 'sample' || data.sample.month !== month
+        || !['unposted', 'posted', 'closed'].includes(data.sample.status) || !Array.isArray(data.sample.items)
+        || !Array.isArray(data.sample.months))) {
+        throw new Error('The API did not return the requested SAMPLE ledger.');
+    }
+    const samplePreview = data.samplePreview;
+    if (samplePreview != null && (samplePreview.dataClass !== 'sample' || samplePreview.month !== month
+        || !Array.isArray(samplePreview.items) || typeof samplePreview.canPost !== 'boolean')) {
+        throw new Error('The API did not return the requested SAMPLE allocation preview.');
+    }
+    return data;
+}
+
+async function postSampleMonth(id, month) {
+    const data = await write(subscriptionPath(id) + '/ledger/sample-post', { month });
+    if (data?.dataClass !== 'sample' || !matchesLedger(data, id, month, ['posted'])) {
+        throw new ApiError('The API did not confirm the SAMPLE posting. Check the SAMPLE ledger before retrying.',
+            undefined, 'COST_ALLOCATION_SAVE_UNCONFIRMED');
+    }
     return data;
 }
 
@@ -78,7 +97,7 @@ async function overview(month, signal) {
 }
 
 export const costAllocationApi = {
-    catalog, overview, rules, saveRule, preview, ledger,
+    catalog, overview, rules, saveRule, preview, ledger, postSampleMonth,
     postMonth: (id, month) => writeLedger(id, month, 'post', 'posted'),
     closeMonth: (id, month) => writeLedger(id, month, 'close', 'closed'),
 };

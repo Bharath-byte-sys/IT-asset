@@ -20,7 +20,7 @@ it('ships no hardware: the app starts empty until the API answers', () => {
     expect(data.assets).toEqual([]);
     expect(data.employees).toEqual([]);
     expect(Object.values(data.records).every(rows => rows.length === 0)).toBe(true);
-    expect(data.permissions).toEqual({ masters: false, register: false, assign: false, dispose: false });
+    expect(data.permissions).toEqual({ masters: false, register: false, assign: false, dispose: false, warranty: false });
 });
 
 it('loads the register from the API and follows the server’s action permissions', async () => {
@@ -72,6 +72,15 @@ it('does not call the API for the business-user dashboard', () => {
     workspace(api, 'dashboard', 'business_user', false);
     expect(screen.getByText('COMING SOON')).toBeVisible();
     expect(spy).not.toHaveBeenCalled();
+});
+
+it('requires the warranty list before rendering asset coverage', async () => {
+    const history = { assignments: [], returns: [] };
+    vi.spyOn(apiClient, 'get')
+        .mockResolvedValueOnce({ data: history })
+        .mockResolvedValueOnce({ data: { ...history, warranties: [] } });
+    await expect(physicalAssetApi.records()).rejects.toThrow('The API did not return the warranty list.');
+    await expect(physicalAssetApi.records()).resolves.toMatchObject({ warranties: [] });
 });
 
 it('sends writes with a CSRF token to the physical asset routes', async () => {

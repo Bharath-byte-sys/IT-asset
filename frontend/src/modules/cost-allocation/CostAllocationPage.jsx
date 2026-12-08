@@ -6,22 +6,22 @@ import { useRecordSessionError } from '../admin/records/AdminRecordsPage.jsx';
 import { AllocationFilters, emptyAllocationFilters, validAllocationMonth } from './AllocationFilters.jsx';
 import {
     AllocationPreviewPanel, AllocationRulesTable, AllocationSummary, OfficialLedger, ruleDepartmentIds, ruleStatus, savedMonthPostings,
-    summarizeSampleAllocations,
+    scopePostedAllocations, summarizeOfficialAllocations, summarizeSampleAllocations,
 } from './AllocationOverview.jsx';
 import { AllocationRuleDialog } from './AllocationRuleDialog.jsx';
 import {
-    LedgerDetails, AllocationRequestError, CostAllocationResults, ImportedCostEstimate, UnverifiedAllocationPreview,
+    LedgerDetails, AllocationRequestError, CostAllocationResults, ImportedCostEstimate, SamplePostingAction,
+    UnverifiedAllocationPreview,
 } from './CostAllocationResults.jsx';
-import { availableMethods, subscriptionLabel } from './allocation-presentation.js';
+import { availableMethods, distinctSubscriptionLabels, subscriptionLabel } from './allocation-presentation.js';
 import { costAllocationRoute } from './cost-allocation-route.js';
 import './cost-allocation.css';
 
 const idOf = (items, id) => items.find(item => String(item.id) === String(id));
 
-function subscriptionOption(item) {
-    const status = item.isDemo ? 'Demo' : item.historical || item.status === 'archived' ? 'Archived'
+function subscriptionStatus(item) {
+    return item.isDemo ? 'Demo' : item.historical || item.status === 'archived' ? 'Archived'
         : item.status === 'draft' ? 'Draft' : item.status === 'pending_approval' ? 'Pending approval' : null;
-    return subscriptionLabel(item) + (status ? ' (' + status + ')' : '');
 }
 
 function filterOptions(subscriptions, departments) {
@@ -50,8 +50,11 @@ export function CostAllocationPage() {
     const [catalogResult, setCatalogResult] = useState(null);
     const [overviewAttempt, setOverviewAttempt] = useState(0);
     const [overviewResult, setOverviewResult] = useState(null);
+    const [ledgerAttempt, setLedgerAttempt] = useState(0);
+    const [ledgerResult, setLedgerResult] = useState(null);
     const [editor, setEditor] = useState(null);
     const [notice, setNotice] = useState('');
+    const [sampleError, setSampleError] = useState(null);
     const [currentMonth] = useState(() => new Date().toISOString().slice(0, 7));
     const month = params.get('month') ?? currentMonth;
     const [filters, setFilters] = useState(emptyAllocationFilters);
@@ -73,7 +76,19 @@ export function CostAllocationPage() {
     const canPreview = Boolean(subscription && validMonth);
     const ledgerQuery = useMemo(() => subscriptionId != null && validAllocationMonth(month)
         ? { id: subscriptionId, month } : null, [subscriptionId, month]);
+    const ledger = ledgerResult?.query === ledgerQuery && ledgerResult.attempt === ledgerAttempt
+        && ledgerResult.revision === overviewAttempt ? ledgerResult : null;
+    const samplePreview = ledger?.data?.samplePreview;
     const options = useMemo(() => filterOptions(subscriptions, departments), [subscriptions, departments]);
+    const labels = useMemo(() => distinctSubscriptionLabels(subscriptions), [subscriptions]);
+    const nameOf = item => labels.get(String(item.id)) ?? subscriptionLabel(item);
+    const subscriptionOption = item => nameOf(item) + (subscriptionStatus(item) ? ' (' + subscriptionStatus(item) + ')' : '');
+    // The subscription search follows the Vendor filter; the selected subscription stays visible in the field.
+    const pickerSubscriptions = filters.vendorId
+        ? subscriptions.filter(item => String(item.vendorId) === filters.vendorId) : subscriptions;
+    // Live subscriptions that no allocation method fits yet: listed (disabled) in the rule editor with the reason.
+    const needsSetup = item => configureAllowed && !item.isDemo && item.status !== 'archived' && !item.historical
+        && availableMethods(item).length === 0;
 
     const rulesBySubscription = useMemo(() => {
         const grouped = new Map();
@@ -90,7 +105,8 @@ export function CostAllocationPage() {
     const automaticQuery = useMemo(() => canPreview && hasPlanningEstimate ? { id: subscriptionId, month } : null,
         [canPreview, hasPlanningEstimate, subscriptionId, month, overviewAttempt]);
     const selectedQuery = manualQuery ?? automaticQuery;
-    const preview = selectedQuery && previewResult?.query === selectedQuery ? previewResult : null;
+    const preview = selectedQuery && previewResult?.query === selectedQuery && previewResult.revision === overviewAttempt
+        ? previewResult : null;
     const previewPending = Boolean(manualQuery && !preview);
     const missingEstimate = Boolean(selectedOverview && !hasPlanningEstimate &&
         ['draft', 'pending_approval'].includes(subscription?.status));
@@ -105,14 +121,24 @@ export function CostAllocationPage() {
                 && (!buhId || String(department.buhId) === buhId);
         });
     };
-    const subscriptionMatches = item => (!subscription || item.id === subscription.id)
-        && (!filters.vendorId || String(item.vendorId) === filters.vendorId)
-        && departmentMatches([item.departmentId, ...(rulesBySubscription.get(String(item.id)) ?? [])
-            .flatMap(rule => ruleDepartmentIds(rule, item)), ...(itemsBySubscription.get(String(item.id))?.sample?.departments ?? [])
-            .map(department => department.id)].filter(id => id != null));
+    const hasOrganizationFilter = Boolean(filters.buhId || filters.divisionId || filters.departmentId);
+    const matchesPostedLine = line => (!filters.buhId || String(line.buhId) === filters.buhId)
+        && (!filters.divisionId || String(line.divisionId) === filters.divisionId)
+        && (!filters.departmentId || String(line.departmentId) === filters.departmentId);
+    const scopedItems = hasOrganizationFilter ? new Map([...itemsBySubscription].map(([id, item]) =>
+        [id, scopePostedAllocations(item, month, matchesPostedLine)])) : itemsBySubscription;
+    const subscriptionMatches = item => {
+        if ((subscription && String(item.id) !== String(subscription.id)) ||
+            (filters.vendorId && String(item.vendorId) !== filters.vendorId)) return false;
+        const posting = scopedItems.get(String(item.id));
+        return Boolean(posting?.sample?.items?.length || posting?.postedItems?.length ||
+            departmentMatches([item.departmentId, ...(rulesBySubscription.get(String(item.id)) ?? [])
+                .flatMap(rule => ruleDepartmentIds(rule, item)), ...(posting?.samplePreview?.rollups?.departments ?? [])
+                .map(department => department.id)].filter(id => id != null)));
+    };
     const scopedSubscriptions = subscriptions.filter(subscriptionMatches);
     const savedRuleRows = scopedSubscriptions.flatMap(item => (rulesBySubscription.get(String(item.id)) ?? [])
-        .map(rule => ({ rule, subscription: item, item: itemsBySubscription.get(String(item.id)) })))
+        .map(rule => ({ rule, subscription: item, item: scopedItems.get(String(item.id)) })))
         .filter(({ rule, subscription: item }) => (!filters.method || rule.method === filters.method)
             && (!filters.status || ruleStatus(rule, month) === filters.status)
             && departmentMatches(ruleDepartmentIds(rule, item)))
@@ -122,7 +148,7 @@ export function CostAllocationPage() {
     const inPeriodRuleSubscriptions = new Set(savedRuleRows.filter(row => ruleStatus(row.rule, month) === 'active')
         .map(row => row.subscription.id));
     const monthRows = scopedSubscriptions.filter(item => (!filters.method && !filters.status) || filteredRuleSubscriptions.has(item.id))
-        .map(item => ({ subscription: item, item: itemsBySubscription.get(String(item.id)) }));
+        .map(item => ({ subscription: item, item: scopedItems.get(String(item.id)) }));
     // A saved subscription-month can have an estimate or posting even when no rule row represents it.
     const subscriptionRows = filters.method || filters.status ? [] : monthRows.flatMap(row => {
         const id = row.subscription.id;
@@ -133,7 +159,15 @@ export function CostAllocationPage() {
     }).sort((x, y) => subscriptionLabel(x.subscription).localeCompare(subscriptionLabel(y.subscription)));
     const ruleRows = [...savedRuleRows, ...subscriptionRows];
     const overviewItems = monthRows.flatMap(({ item }) => item ? [item] : []);
-    const sample = summarizeSampleAllocations(overviewItems);
+    const sample = summarizeSampleAllocations(overviewItems, month);
+    const official = summarizeOfficialAllocations(overviewItems);
+    const portfolioSamplePreviews = subscription ? [] : overviewItems.flatMap(({ samplePreview: entry }) => {
+        if (entry?.dataClass !== 'sample' || entry.month !== month || !Array.isArray(entry.items)) return [];
+        const items = entry.items.filter(line => departmentMatches([line.departmentId]));
+        return items.length ? [{ items, reason: entry.reason, rollups: {
+            departments: (entry.rollups?.departments ?? []).filter(department => departmentMatches([department.id])),
+        } }] : [];
+    });
     const sampleMonth = overviewItems.flatMap(item => item.sampleMonths ?? []).filter(value => value !== month).sort().at(-1);
     const estimateMissingCount = monthRows.filter(({ subscription, item }) =>
         subscription.status === 'active' && item && !item.isDemo && item.estimate == null).length;
@@ -170,17 +204,30 @@ export function CostAllocationPage() {
     }, [catalogReady, handleSessionError, month, overviewAttempt, validMonth]);
 
     useEffect(() => {
-        if (!selectedQuery) return;
+        if (!ledgerQuery) return;
         const controller = new AbortController();
-        void costAllocationApi.preview(selectedQuery.id, selectedQuery.month, controller.signal).then(data => {
-            if (!controller.signal.aborted) setPreviewResult({ query: selectedQuery, data });
+        void costAllocationApi.ledger(ledgerQuery.id, ledgerQuery.month, controller.signal).then(data => {
+            if (!controller.signal.aborted) setLedgerResult({ query: ledgerQuery, attempt: ledgerAttempt, revision: overviewAttempt, data });
         }).catch(error => {
             if (!controller.signal.aborted && !handleSessionError(error)) {
-                setPreviewResult({ query: selectedQuery, error });
+                setLedgerResult({ query: ledgerQuery, attempt: ledgerAttempt, revision: overviewAttempt, error });
             }
         });
         return () => controller.abort();
-    }, [handleSessionError, selectedQuery]);
+    }, [handleSessionError, ledgerAttempt, ledgerQuery, overviewAttempt]);
+
+    useEffect(() => {
+        if (!selectedQuery) return;
+        const controller = new AbortController();
+        void costAllocationApi.preview(selectedQuery.id, selectedQuery.month, controller.signal).then(data => {
+            if (!controller.signal.aborted) setPreviewResult({ query: selectedQuery, revision: overviewAttempt, data });
+        }).catch(error => {
+            if (!controller.signal.aborted && !handleSessionError(error)) {
+                setPreviewResult({ query: selectedQuery, revision: overviewAttempt, error });
+            }
+        });
+        return () => controller.abort();
+    }, [handleSessionError, overviewAttempt, selectedQuery]);
 
     function updateParams(next) {
         latestParams.current = next;
@@ -243,6 +290,15 @@ export function CostAllocationPage() {
         setQuery(null);
     }
 
+    function sampleUpdated(postedQuery, error) {
+        if (String(postedQuery.id) === latestParams.current.get('subscriptionId')
+            && postedQuery.month === (latestParams.current.get('month') ?? currentMonth)) {
+            setSampleError(error ? { query: postedQuery, message: error } : null);
+            setNotice(error ? '' : 'SAMPLE month posted.');
+        }
+        setOverviewAttempt(value => value + 1);
+    }
+
     const showConfigure = (!subscription || (!subscription.isDemo && !subscription.historical && subscription.status !== 'archived'))
         && subscriptions.some(configurable);
     const overviewLoading = validMonth && !overview;
@@ -264,7 +320,7 @@ export function CostAllocationPage() {
             retry={() => setCatalogAttempt(value => value + 1)}/>}
         {catalog?.data && <>
             {subscriptions.length ? <>
-                <AllocationFilters subscriptions={subscriptions} optionLabel={subscriptionOption}
+                <AllocationFilters subscriptions={subscriptions} searchableSubscriptions={pickerSubscriptions} optionLabel={subscriptionOption}
                     fieldRef={subscriptionField} selectedId={subscriptionId} onSubscriptionChange={chooseSubscription}
                     month={month} onMonthChange={changeMonth}
                     filters={filters} onFiltersChange={setFilters} filterOptions={options}
@@ -277,7 +333,7 @@ export function CostAllocationPage() {
             {overview?.error && <AllocationRequestError error={overview.error} subject="the cost allocation overview"
                 retry={() => setOverviewAttempt(value => value + 1)}/>}
             {overview?.data && <AllocationSummary month={month} asOf={overview.data.asOf}
-                items={overviewItems} estimateMissingCount={estimateMissingCount}/>}
+                items={overviewItems} sample={sample} official={official} estimateMissingCount={estimateMissingCount}/>}
             <div className="allocation-workspace">
                 <section className="admin-records-card allocation-panel allocation-rules-panel" aria-labelledby={rulesHeading}
                     aria-busy={overviewLoading || undefined}>
@@ -309,7 +365,13 @@ export function CostAllocationPage() {
                             : 'Review the filters or selected subscription.'}/>}
                 </section>
                 <AllocationPreviewPanel preview={selectedQuery ? preview ?? {} : null} subscription={subscription} month={month}
-                    sample={sample} sampleMonth={sampleMonth} onMonthChange={changeMonth} missingEstimate={missingEstimate}
+                    official={official.detail} sample={sample} sampleMonth={sampleMonth} samplePreview={samplePreview}
+                    portfolioSamplePreviews={portfolioSamplePreviews}
+                    sampleError={sampleError?.query === ledgerQuery ? sampleError.message : null}
+                    sampleAction={configureAllowed && samplePreview?.canPost === true &&
+                        <SamplePostingAction key={subscriptionId + ':' + month} query={ledgerQuery}
+                            handleSessionError={handleSessionError} onUpdated={sampleUpdated}/>}
+                    onMonthChange={changeMonth} missingEstimate={missingEstimate}
                     onRetry={manualQuery ? undefined : () => previewSubscription(subscription)}/>
             </div>
             {manualQuery && <>
@@ -322,13 +384,15 @@ export function CostAllocationPage() {
             </>}
             <OfficialLedger headingId={monthHeading} month={validMonth ? month : null}
                 rows={overview?.data ? monthRows : null} selected={Boolean(subscription)}>
-                <LedgerDetails query={ledgerQuery} revision={overviewAttempt} canManage={configureAllowed}
-                    handleSessionError={handleSessionError} onUpdated={() => setOverviewAttempt(value => value + 1)}/>
+                <LedgerDetails query={ledgerQuery} ledger={ledger} canManage={configureAllowed}
+                    handleSessionError={handleSessionError} onRetry={() => setLedgerAttempt(value => value + 1)}
+                    onUpdated={() => setOverviewAttempt(value => value + 1)}/>
             </OfficialLedger>
         </>}
         {editor && <AllocationRuleDialog key={(editor.subscriptionId ?? 'new') + '-' + (editor.rule?.id ?? 'add')}
             subscription={editor.subscriptionId != null ? idOf(subscriptions, editor.subscriptionId) : null}
-            choices={subscriptions.filter(configurable)} departments={departments} canSupersede={hasOpenRule}
+            choices={subscriptions.filter(configurable)} unavailable={subscriptions.filter(needsSetup)} labelOf={nameOf}
+            departments={departments} canSupersede={hasOpenRule}
             initialRule={editor.rule ?? undefined} onClose={closeEditor} onSaved={saved} handleSessionError={handleSessionError}/>}
     </div>;
 }

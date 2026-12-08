@@ -484,7 +484,7 @@ it('shows saved active contract terms without including them in a commercial met
     }, { headers: { 'X-CSRF-Token': 'purchase-csrf' } });
 });
 
-it('uses the Domain Draft route for seatless purchase details and required term fields', async () => {
+it('saves an incomplete Domain Draft from the compact form', async () => {
     const browser = userEvent.setup();
     const item = { ...draft, subscriptionName: 'example.test' };
     const get = vi.spyOn(apiClient, 'get').mockImplementation(async path => {
@@ -500,13 +500,20 @@ it('uses the Domain Draft route for seatless purchase details and required term 
     render(<MemoryRouter><SubscriptionEditor domain record={item} workspace="admin"
         onClose={vi.fn()} onSaved={onSaved} handleSessionError={() => false}/></MemoryRouter>);
     const dialog = within(await screen.findByRole('dialog', { name: 'Edit Domain' }));
-    fireEvent.change(await dialog.findByLabelText('Billing start date'), { target: { value: '2026-02-01' } });
-    fireEvent.change(dialog.getByLabelText('Fixed price for the billing cycle'), { target: { value: '999.00' } });
-    fireEvent.change(dialog.getByLabelText('Purchase currency'), { target: { value: 'INR' } });
-    await browser.click(dialog.getByRole('button', { name: 'Save Draft' }));
+    expect(await dialog.findByLabelText('Registration date')).toHaveValue('2026-01-01');
+    expect(dialog.getByLabelText('Expiry/Renewal date')).toHaveValue('');
+    expect(dialog.getByLabelText('Purchase order number')).not.toBeVisible();
+    for (const label of ['Maximum users', 'Plan name', 'License type', 'Purchased quantity', 'Exchange rate', 'Equivalent amount']) {
+        expect(dialog.queryByLabelText(label)).not.toBeInTheDocument();
+    }
+    fireEvent.change(dialog.getByLabelText('Purchase amount'), { target: { value: '999.00' } });
+    await browser.selectOptions(dialog.getByRole('combobox', { name: 'Purchase currency' }), 'INR');
+    await browser.click(dialog.getByRole('button', { name: 'Save Changes' }));
     await vi.waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
     expect(patch).toHaveBeenCalledExactlyOnceWith('/subscriptions/domains/42', expect.objectContaining({
-        billingStartDate: '2026-02-01', purchaseDraft: { pricingModel: 'fixed', fixedPrice: '999.00', currency: 'INR' },
+        revision: item.revision, purchaseDraft: expect.objectContaining({
+            pricingModel: 'fixed', fixedPrice: '999.00', currency: 'INR', verified: false,
+        }),
     }), { headers: { 'X-CSRF-Token': 'purchase-csrf' } });
     expect(get.mock.calls.some(([path]) => path === '/licenses/types')).toBe(false);
     expect(post).not.toHaveBeenCalled();

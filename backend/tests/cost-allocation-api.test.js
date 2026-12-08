@@ -134,7 +134,7 @@ test('cost allocation overview keeps sample postings and draft estimates outside
     { id: 14, status: 'draft', billingCycle: 'one_time' },
   ];
   const samplePeriod = (subscriptionId, fields = {}) => ({
-    subscriptionId, isCurrentTerm: 0, billingCycle: 'monthly', currency: 'INR', monthlyEquivalent: '2.50',
+    id: 100 + subscriptionId, subscriptionId, isCurrentTerm: 0, billingCycle: 'monthly', currency: 'INR', monthlyEquivalent: '2.50',
     effectiveFrom: '2026-10-01', serviceStart: '2026-10-01', ...fields,
   });
   const controls = [
@@ -148,12 +148,12 @@ test('cost allocation overview keeps sample postings and draft estimates outside
     if (sql.includes('from `subscriptions` as `s`')) return subscriptions;
     if (sql.includes('from `subscription_financial_history` as `f`')) {
       if (bindings[0] === 'official') {
-        assert.equal(bindings[1], 13);
+        assert.deepEqual(bindings.slice(0, 3), ['official', 'official', 13]);
         return [{ ...samplePeriod(13), isCurrentTerm: 1, billingCycle: 'yearly',
           monthlyEquivalent: null, totalAmount: '226560.00', taxAmount: '34560.00' }];
       }
-      assert.deepEqual(bindings, ['sample', 11, 12, 13, 14, 'sample']);
-      return [samplePeriod(11), samplePeriod(12), samplePeriod(12, { effectiveFrom: '2026-10-15' }),
+      assert.deepEqual(bindings, ['sample', 'sample', 11, 12, 13, 14, 'sample']);
+      return [samplePeriod(11), samplePeriod(12), samplePeriod(12, { id: 120, effectiveFrom: '2026-10-15' }),
         samplePeriod(14, { billingCycle: 'one_time' })];
     }
     if (sql.includes('from `subscription_cost_allocation_months` as `m`')) {
@@ -168,6 +168,10 @@ test('cost allocation overview keeps sample postings and draft estimates outside
       }))];
     }
     assert.match(sql, /^select /u);
+    if (sql.includes('from `subscription_cost_allocations` as `line`')) {
+      assert.deepEqual(bindings.slice(2, 4), ['sample', 'sample']);
+      return [];
+    }
     if (sql.includes('subscription_cost_allocations') || sql.includes('subscription_cost_allocation_months')) {
       assert.equal(bindings[0], 'official');
     }

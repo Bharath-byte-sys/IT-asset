@@ -1,9 +1,10 @@
-import { Eye, Pencil, Plus, Search, X } from 'lucide-react';
+import { Download, Eye, Pencil, Plus, Search, X } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
 import { ActionIconButton } from '../../components/common/ActionIconButton.jsx';
 import { AdminDataTable } from '../admin/records/AdminDataTable.jsx';
 import { AssetField, AssetFormSection } from './AssetRecordDialogs.jsx';
 import { assetManagementSections as sections, managementExtras, masterSections } from './AssetManagementConfig.js';
+import { today as utcToday } from './AssetReportingData.js';
 
 const status = value => String(value ?? '').trim().toLowerCase();
 const amount = value => Math.round((Number(value) + Number.EPSILON) * 100) / 100;
@@ -49,9 +50,9 @@ function fieldsFor(config, keys) {
     return keys.map(key => config.fields.find(field => field.key === key) ?? managementExtras[key]);
 }
 
-function coverageStatus(record) {
+function coverageStatus(record, current = today()) {
+    if (record.status === 'Superseded' || record.status === 'Void') return record.status;
     if (!record.endDate) return 'Without warranty';
-    const current = today();
     if (record.startDate && record.startDate > current) return 'Upcoming';
     const days = (Date.parse(record.endDate) - Date.parse(current)) / day;
     if (days < 0) return 'Expired';
@@ -60,8 +61,9 @@ function coverageStatus(record) {
     return 'Active';
 }
 
-function matchesCoverage(record, filter) {
+function matchesCoverage(record, filter, group) {
     if (filter === 'All') return true;
+    if (filter === 'Active' && group === 'warranties' && record.coverageStatus.startsWith('Expires')) return true;
     if (filter === 'Expires in 60 days') return record.coverageStatus.startsWith('Expires');
     if (filter === 'Renewals due') {
         return Boolean(record.renewalDate && (Date.parse(record.renewalDate) - Date.parse(today())) / day <= 60);
@@ -69,19 +71,24 @@ function matchesCoverage(record, filter) {
     return record.coverageStatus === filter;
 }
 
-function recordsFor(group, data) {
+function recordsFor(group, data, filter) {
     if (masterSections.includes(group)) return data.masters[group] ?? [];
     const records = data.records[group] ?? [];
     if (group === 'amc') return records.map(record => ({ ...record, coverageStatus: coverageStatus(record) }));
     if (group !== 'warranties') return records;
 
-    const covered = records.map(record => ({ ...record, coverageStatus: coverageStatus(record) }));
-    const uncovered = data.assets.filter(asset => status(asset.status) !== 'disposed'
-        && !records.some(record => record.assetId === asset.id))
+    const current = utcToday();
+    const covered = records.map(record => ({ ...record, coverageStatus: coverageStatus(record, current) }));
+    const currentCoverage = new Set(covered.filter(record =>
+        matchesCoverage(record, 'Active', group)).map(record => record.assetId));
+    const recorded = new Set(records.map(record => record.assetId));
+    const coveredAssets = filter === 'Without warranty' ? currentCoverage : recorded;
+    const uncovered = data.assets.filter(asset => status(asset.status) !== 'disposed' && !coveredAssets.has(asset.id))
         .map(asset => ({
-            id: 'uncovered-' + asset.id, assetId: asset.id, readOnly: true, coverageStatus: 'Without warranty',
+            id: 'uncovered-' + asset.id, assetId: asset.id, isSample: asset.isSample,
+            withoutWarranty: true, readOnly: true, coverageStatus: 'Without warranty',
         }));
-    return [...covered, ...uncovered];
+    return filter === 'Without warranty' ? uncovered : [...covered, ...uncovered];
 }
 
 function rowName(record, assets) {
@@ -133,7 +140,10 @@ function choicesFor(field, record, data, group) {
             if (asset.id === record.assetId || record.assetIds?.includes(asset.id)) return true;
             if (group === 'disposal') return disposalCandidates.has(asset.status) && !asset.employee;
             return group !== 'maintenance' || !['Disposed', 'Retired', 'Lost'].includes(asset.status);
-        }).map(asset => ({ value: asset.id, label: asset.id + ' · ' + asset.name }));
+        }).map(asset => ({
+            value: asset.id,
+            label: asset.id + ' · ' + asset.name + (group === 'warranties' && asset.isSample ? ' (SAMPLE)' : ''),
+        }));
     }
     const masters = data.masters[field.source] ?? [];
     const excluded = field.key === 'parentId' ? excludedParentIds(masters, record.id) : new Set();
@@ -143,13 +153,12 @@ function choicesFor(field, record, data, group) {
         .map(item => ({ value: String(item.id), label: item.name + (masterIsActive(item) ? '' : ' (inactive)') }));
 }
 
-function ManagementField({ field, record, group, data, change, disabled, readOnly, currency }) {
-    const { key, label, type, required, hint, min, max, step, money, maxLength, pattern } = field;
+function ManagementField({ field, record, group, data, change, disabled, currency, onFile }) {
+    const { key, label, type, required, min, max, step, money, maxLength } = field;
     const value = record[key] ?? '';
     const options = (type === 'select' || type === 'multiselect') ? choicesFor(field, record, data, group) : [];
     const labelId = useId();
-    const hintId = hint ? labelId + '-hint' : undefined;
-    const accessibility = { 'aria-labelledby': labelId, 'aria-describedby': hintId };
+    const accessibility = { 'aria-labelledby': labelId };
     const input = { ...accessibility, disabled, required, value, onChange: event => change(key, event.currentTarget.value) };
 
     return <label className="asset-field">
@@ -166,14 +175,19 @@ function ManagementField({ field, record, group, data, change, disabled, readOnl
             {options.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
         </select>}
         {type === 'file' && <>
-            <input type="file" {...accessibility} accept=".pdf,image/*" onChange={event => change(key, event.currentTarget.files[0]?.name ?? '')}/>
-            <small>{value ? 'Selected: ' + value : 'Only the filename is kept in this preview.'}</small>
+            <input type="file" {...accessibility} disabled={disabled} accept={onFile ? '.pdf,.png,.jpg,.jpeg,.xlsx,.csv' : '.pdf,image/*'}
+                onChange={event => {
+                    const file = event.currentTarget.files[0];
+                    if (onFile) onFile(file ?? null);
+                    else change(key, file?.name ?? '');
+                }}/>
+            <small>{onFile ? 'PDF, PNG, JPEG, XLSX, or CSV. Up to 25 MB.'
+                : value ? 'Selected: ' + value : 'Only the filename is kept in this preview.'}</small>
         </>}
         {!['textarea', 'checkbox', 'select', 'multiselect', 'file'].includes(type) && <input type={type} {...input}
             min={type === 'number' ? min ?? 0 : undefined} max={max}
             step={type === 'number' ? step ?? (money ? '0.01' : '1') : undefined}
-            maxLength={type === 'text' ? maxLength ?? 150 : undefined} pattern={pattern} readOnly={readOnly}/>}
-        {hint && <small id={hintId}>{readOnly ? 'Registered assets already use this prefix.' : hint}</small>}
+            maxLength={type === 'text' ? maxLength ?? 150 : undefined}/>}
     </label>;
 }
 
@@ -296,20 +310,69 @@ function initialRecord(group, record) {
     return initial;
 }
 
-function GroupForm({ group, record, data, actions, onClose }) {
-    const config = sections[group];
-    const [values, setValues] = useState(() => initialRecord(group, record));
+function WarrantyDocuments({ id, actions }) {
+    const [documents, setDocuments] = useState(null);
     const [error, setError] = useState('');
-    const [pending, setPending] = useState(false);
-    const advancedSettings = useRef(null);
+    const [downloading, setDownloading] = useState(null);
+
+    useEffect(() => {
+        const controller = new AbortController();
+        actions.warrantyDocuments(id, controller.signal)
+            .then(({ items }) => { if (!controller.signal.aborted) setDocuments(items); })
+            .catch(error => { if (!controller.signal.aborted) setError(error.message); });
+        return () => controller.abort();
+    }, [actions, id]);
+
+    async function download(item) {
+        setError('');
+        setDownloading(item.id);
+        try {
+            const blob = await actions.downloadWarrantyDocument(id, item.id);
+            const url = URL.createObjectURL(blob);
+            const link = document.createElement('a');
+            link.href = url;
+            link.download = item.originalFilename;
+            document.body.appendChild(link);
+            try { link.click(); }
+            finally {
+                link.remove();
+                window.setTimeout(() => URL.revokeObjectURL(url), 0);
+            }
+        } catch (error) {
+            setError(error.message || 'Could not download the warranty document.');
+        } finally {
+            setDownloading(null);
+        }
+    }
+
+    return <section className="asset-form-grid">
+        <h3>Supporting documents</h3>
+        {error && <p role="alert" className="organization-form-error">{error}</p>}
+        {documents ? documents.length ? <ul>
+            {documents.map(item => <li key={item.id}>
+                <button type="button" className="asset-button" disabled={downloading != null} onClick={() => download(item)}>
+                    <Download size={16} aria-hidden="true"/> Download {item.originalFilename}
+                </button>
+            </li>)}
+        </ul> : <p>No supporting documents attached.</p>
+            : !error && <p role="status">Loading supporting documents…</p>}
+    </section>;
+}
+
+function GroupForm({ group, record, initialAssetId, data, actions, onClose, pending, setPending }) {
+    const config = sections[group];
+    const [values, setValues] = useState(() => ({
+        ...initialRecord(group, record),
+        ...(initialAssetId && { assetId: initialAssetId }),
+    }));
+    const [error, setError] = useState('');
     const isMaster = masterSections.includes(group);
+    const isWarranty = group === 'warranties';
+    const [warrantyFile, setWarrantyFile] = useState(null);
+    const [warrantyId, setWarrantyId] = useState(record?.id);
     const fields = sectionFields(config, values);
     const basicFields = config.basicFields ? fields.filter(field => config.basicFields.includes(field.key)) : fields;
     const advancedFields = fields.filter(field => !basicFields.includes(field));
-    const autoPrefix = group === 'categories' && !record && values.assetCodePrefix == null;
-    const formValues = autoPrefix ? {
-        ...values, assetCodePrefix: text(values.code).toUpperCase().replace(/[^A-Z0-9]/gu, '').slice(0, 10),
-    } : values;
     const attributes = group === 'models' ? modelAttributes(data, values) : [];
     const specificationChanges = changedSpecifications(attributes, values, record);
     const selectedAsset = data.assets.find(asset => asset.id === values.assetId);
@@ -357,7 +420,7 @@ function GroupForm({ group, record, data, actions, onClose }) {
 
     async function submit(event) {
         event.preventDefault();
-        const next = normalizedRecord(config, formValues);
+        const next = normalizedRecord(config, values);
         if (specificationChanges.length) next.specifications = specificationChanges;
         if (sectionFields(config, next).some(({ key, required }) => required && (next[key] === '' || next[key] == null))) {
             setError('Complete the required fields.');
@@ -367,11 +430,18 @@ function GroupForm({ group, record, data, actions, onClose }) {
         if (reason) { setError(reason); return; }
 
         setPending(true);
+        let attaching = false;
         try {
             if (isMaster) {
                 await actions.saveMaster(group, next, record?.id);
+            } else if (isWarranty) {
+                const saved = await actions.saveWarranty(next, warrantyId);
+                setWarrantyId(saved.id);
+                if (warrantyFile) {
+                    attaching = true;
+                    await actions.uploadWarrantyDocument(saved.id, warrantyFile);
+                }
             } else {
-                // Preview entries stay in this session and never change a registered asset's status or warranty.
                 if (currencyGroups.has(group)) next.currency = currency;
                 if (group === 'disposal') Object.assign(next, disposalPreview(next), { status: 'Draft' });
                 if (group === 'depreciation') Object.assign(next, depreciationPreview(next), { status: 'Preview' });
@@ -381,25 +451,24 @@ function GroupForm({ group, record, data, actions, onClose }) {
                 }
                 actions.saveRecord(group, next);
             }
-            onClose(true);
+            onClose(true, next.assetId);
         } catch (error) {
-            if (advancedSettings.current && error.code?.startsWith('ASSET_CATEGORY_PREFIX_')) {
-                advancedSettings.current.open = true;
-            }
-            setError(error.message || 'Could not save this record.');
+            setError(attaching ? 'Warranty saved. Attachment failed. ' + (error.message || 'Try Save again.')
+                : error.message || 'Could not save this record.');
             setPending(false);
         }
     }
 
     function renderField(field) {
-        return <ManagementField key={field.key} field={field} record={formValues} group={group} data={data}
-            change={change} currency={currency} disabled={Boolean(record && group === 'maintenance' && field.key === 'assetId')}
-            readOnly={field.key === 'assetCodePrefix' && Boolean(record?.assetCodePrefixLocked)}/>;
+        const assetLocked = field.key === 'assetId' && (isWarranty && warrantyId != null || group === 'maintenance' && record);
+        return <ManagementField key={field.key} field={field} record={values} group={group} data={data}
+            change={change} currency={currency} disabled={Boolean(assetLocked || isWarranty && pending)}
+            onFile={isWarranty ? file => { setWarrantyFile(file); setError(''); } : undefined}/>;
     }
 
     return <form onSubmit={submit}>
         <div className="asset-form-grid">{basicFields.map(renderField)}</div>
-        {advancedFields.length > 0 && <details className="asset-category-advanced" ref={advancedSettings}
+        {advancedFields.length > 0 && <details className="asset-category-advanced"
             onInvalid={event => { event.currentTarget.open = true; }}>
             <summary>Advanced Settings</summary>
             <div className="asset-form-grid">{advancedFields.map(renderField)}</div>
@@ -417,7 +486,7 @@ function GroupForm({ group, record, data, actions, onClose }) {
         {error && <p role="alert" className="organization-form-error">{error}</p>}
         <div className="admin-records-actions">
             <button type="submit" className="asset-button asset-button--primary" disabled={pending}>
-                {pending ? 'Saving…' : config.action || (isMaster ? 'Save' : 'Save preview entry')}
+                {pending ? 'Saving…' : config.action || (isMaster || isWarranty ? 'Save' : 'Save preview entry')}
             </button>
             <button type="button" className="asset-button" onClick={() => onClose(false)} disabled={pending}>Cancel</button>
         </div>
@@ -426,9 +495,11 @@ function GroupForm({ group, record, data, actions, onClose }) {
 
 function ManagementDialog({ group, data, actions, selection, onClose }) {
     const config = sections[group];
-    const { record, mode } = selection;
+    const { record, mode, initialAssetId } = selection;
     const heading = useId();
     const dialog = useRef(null);
+    const [pending, setPending] = useState(false);
+    const dismissDisabled = group === 'warranties' && pending;
     useEffect(() => {
         const element = dialog.current;
         if (element.showModal) element.showModal();
@@ -436,7 +507,7 @@ function ManagementDialog({ group, data, actions, selection, onClose }) {
         return () => { if (element.open) element.close?.(); };
     }, []);
     const detailFields = record == null ? [] : [
-        ...sectionFields(config, record),
+        ...sectionFields(config, record).filter(field => group !== 'warranties' || field.type !== 'file'),
         ...fieldsFor(config, config.columns.filter(key => !config.fields.some(field => field.key === key))),
     ];
     if (group === 'disposal' && record) detailFields.push(managementExtras.gainLoss);
@@ -444,27 +515,32 @@ function ManagementDialog({ group, data, actions, selection, onClose }) {
         ? data.masters.categories.filter(category => String(category.parentId) === String(record.id)) : [];
 
     return <dialog ref={dialog} className="admin-records-dialog" aria-labelledby={heading}
-        onCancel={event => { event.preventDefault(); onClose(false); }}>
+        onCancel={event => { event.preventDefault(); if (!dismissDisabled) onClose(false); }}>
         <div className="admin-records-dialog-content">
             <button type="button" className="admin-records-dialog-dismiss" aria-label="Close dialog"
-                onClick={() => onClose(false)}><X size={20} aria-hidden="true"/></button>
+                onClick={() => onClose(false)} disabled={dismissDisabled}><X size={20} aria-hidden="true"/></button>
             <h2 id={heading}>{mode === 'view' ? rowName(record, data.assets) : (mode === 'edit' ? 'Edit ' : 'Add ') + config.item}</h2>
             {mode === 'view' ? <>
                 <dl className="admin-records-details">
                     {detailFields.map(field => <div key={field.key}>
                         <dt>{field.label}</dt><dd>{valueFor(field, record, data.assets)}</dd>
                     </div>)}
+                    {group === 'warranties' && <div>
+                        <dt>Data classification</dt><dd>{record.isSample ? 'SAMPLE / TEST' : 'Official asset'}</dd>
+                    </div>}
                     {subcategories.length > 0 && <div>
                         <dt>Subcategories</dt><dd>{subcategories.map(category => category.name).join(', ')}</dd>
                     </div>}
                 </dl>
+                {group === 'warranties' && record.assetRecordId && <WarrantyDocuments id={record.id} actions={actions}/>}
                 {group === 'models' && <ModelSpecificationDetails data={data} record={record}/>}
                 {group === 'maintenance' && record.statusHistory?.length > 0 && <section>
                     <h3>Status history</h3>
                     <ul>{record.statusHistory.map((event, index) => <li key={index}>{event.date} · {event.status}</li>)}</ul>
                 </section>}
                 <button type="button" className="asset-button" onClick={() => onClose(false)}>Close</button>
-            </> : <GroupForm group={group} record={record} data={data} actions={actions} onClose={onClose}/>}
+            </> : <GroupForm group={group} record={record} initialAssetId={initialAssetId}
+                data={data} actions={actions} onClose={onClose} pending={pending} setPending={setPending}/>}
         </div>
     </dialog>;
 }
@@ -480,15 +556,27 @@ function ManagementDirectory({ group, data, actions, canEdit }) {
     const searchFields = masterSections.includes(group) ? config.fields : columns;
     const search = status(query);
     const hasCoverage = ['warranties', 'amc'].includes(group);
-    const visible = recordsFor(group, data).filter(record =>
-        (!hasCoverage || matchesCoverage(record, filter))
-        && searchFields.some(field => status(valueFor(field, record, data.assets)).includes(search)));
+    const visible = recordsFor(group, data, filter).filter(record =>
+        (!hasCoverage || matchesCoverage(record, filter, group))
+        && (searchFields.some(field => status(valueFor(field, record, data.assets)).includes(search))
+            || (group === 'categories' && status(record.assetCodePrefix).includes(search))));
     const coverageFilters = ['All', 'Active', 'Expires in 30 days', 'Expires in 60 days', 'Expired',
-        group === 'warranties' ? 'Without warranty' : 'Renewals due'];
+        ...(group === 'warranties' ? ['Upcoming', 'Without warranty'] : ['Renewals due'])];
 
     function open(selection) {
         setSaved(false);
         setSelection(selection);
+    }
+
+    function close(updated, savedAssetId) {
+        if (updated) {
+            setSaved(true);
+            if (selection.initialAssetId) {
+                setFilter('All');
+                setQuery(savedAssetId);
+            }
+        }
+        setSelection(null);
     }
 
     return <section className="asset-panel" aria-labelledby={heading}>
@@ -512,7 +600,8 @@ function ManagementDirectory({ group, data, actions, canEdit }) {
                 </select>
             </label>}
         </div>
-        {saved && <p role="status">{masterSections.includes(group) ? config.item + ' saved.' : 'Preview entry saved for this session.'}</p>}
+        {saved && <p role="status">{masterSections.includes(group) || group === 'warranties'
+            ? config.item + ' saved.' : 'Preview entry saved for this session.'}</p>}
         {visible.length ? <AdminDataTable headingId={heading} columns={[...columns.map(field => config.columnLabels?.[field.key] ?? field.label), 'Actions']}
             paginationKey={[group, query, filter].join('/')}>
             {visible.map(record => <tr key={record.id}>
@@ -520,22 +609,27 @@ function ManagementDirectory({ group, data, actions, canEdit }) {
                     {['status', 'coverageStatus'].includes(field.key)
                         ? <span className="asset-badge">{valueFor(field, record, data.assets)}</span>
                         : valueFor(field, record, data.assets)}
+                    {group === 'warranties' && field.key === 'assetId' && record.isSample
+                        && <span className="asset-sample-badge">SAMPLE</span>}
                 </td>)}
                 <td><div className="admin-records-actions">
-                    <ActionIconButton icon={Eye} label="View" aria-label={'View ' + rowName(record, data.assets)}
-                        onClick={() => open({ mode: 'view', record })}/>
+                    {canEdit && record.withoutWarranty
+                        ? <ActionIconButton icon={Plus} label="Add Warranty" aria-label={'Add Warranty ' + record.assetId}
+                            onClick={() => open({ mode: 'add', initialAssetId: record.assetId })}/>
+                        : <ActionIconButton icon={Eye} label="View" aria-label={'View ' + rowName(record, data.assets)}
+                            onClick={() => open({ mode: 'view', record })}/>}
                     {canEdit && !record.readOnly && <ActionIconButton icon={Pencil} label="Edit" aria-label={'Edit ' + rowName(record, data.assets)}
                         onClick={() => open({ mode: 'edit', record })}/>}
                 </div></td>
             </tr>)}
         </AdminDataTable> : <p className="asset-empty">{query || filter !== 'All' ? 'No records match your filters.'
-            : masterSections.includes(group) ? 'No ' + config.title.toLowerCase() + ' yet.' : 'No preview entries in this session.'}</p>}
-        {selection && <ManagementDialog group={group} data={data} actions={actions} selection={selection}
-            onClose={updated => { setSelection(null); if (updated) setSaved(true); }}/>}
+            : masterSections.includes(group) || group === 'warranties'
+                ? 'No ' + config.title.toLowerCase() + ' yet.' : 'No preview entries in this session.'}</p>}
+        {selection && <ManagementDialog group={group} data={data} actions={actions} selection={selection} onClose={close}/>}
     </section>;
 }
 
-export function AssetManagement({ page, data, actions, canEdit }) {
+export function AssetManagement({ page, data, actions, canEdit, canEditWarranty = canEdit }) {
     const [master, setMaster] = useState('categories');
     const [coverage, setCoverage] = useState('warranties');
     const group = page === 'masters' ? master : page === 'warranty' ? coverage : page;
@@ -546,6 +640,8 @@ export function AssetManagement({ page, data, actions, canEdit }) {
             {tabs.map(tab => <button key={tab} type="button" aria-pressed={group === tab}
                 className={'asset-button' + (group === tab ? ' asset-button--primary' : '')} onClick={() => selectTab(tab)}>{sections[tab].title}</button>)}
         </div>}
-        <ManagementDirectory key={group} group={group} data={data} actions={actions} canEdit={canEdit}/>
+        {group === 'amc' && <p className="asset-sample-notice">AMC preview entries are kept for this session.</p>}
+        <ManagementDirectory key={group} group={group} data={data} actions={actions}
+            canEdit={group === 'warranties' ? canEditWarranty : canEdit}/>
     </>;
 }

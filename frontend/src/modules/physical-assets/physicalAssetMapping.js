@@ -1,4 +1,4 @@
-import { capitalizationLabels, depreciationLabels, sentenceLabel, storedValue, titleLabel } from './physicalAssetData.js';
+import { capitalizationLabels, depreciationLabels, keyForLabel, sentenceLabel, storedValue, titleLabel, warrantyTypeLabels } from './physicalAssetData.js';
 
 const blank = value => value ?? '';
 const idText = value => value == null ? '' : String(value);
@@ -34,8 +34,7 @@ export function mapLookups(lookups) {
             specificationAttributes: masters.specificationAttributes ?? [],
             categories: masters.categories.map(row => ({
                 id: row.id, code: row.code, name: row.name, parentId: idText(row.parentId), parent: blank(row.parentName),
-                assetCodePrefix: blank(row.assetCodePrefix), assetCodePrefixLocked: Boolean(row.assetCodePrefixLocked),
-                description: blank(row.description),
+                description: blank(row.description), assetCodePrefix: blank(row.assetCodePrefix),
                 capitalize: row.capitalizationApplicable, depreciate: row.depreciationApplicable,
                 usefulLife: row.defaultUsefulLifeMonths ?? '', trackAssets: row.trackingRequired,
                 status: sentenceLabel(row.status), assetCount: row.assetCount,
@@ -59,8 +58,10 @@ export function mapLookups(lookups) {
                 id: row.id, code: row.code, name: row.name, description: blank(row.description), status: sentenceLabel(row.status),
             })),
         },
+        receiverName: blank(lookups.receiverName),
         permissions: { masters: Boolean(lookups.actions?.masters), register: Boolean(lookups.actions?.register),
-            assign: Boolean(lookups.actions?.assign), dispose: Boolean(lookups.actions?.dispose) },
+            assign: Boolean(lookups.actions?.assign), dispose: Boolean(lookups.actions?.dispose),
+            warranty: Boolean(lookups.actions?.warranty) },
     };
 }
 
@@ -105,7 +106,7 @@ export function mapAsset(row) {
 
 const lineItem = line => [line.manufacturerName, line.modelName].filter(Boolean).join(' ') || line.description || line.categoryName;
 
-// One row per draft; the table shows the first line and the sum of quantities.
+// One row per draft with the saved purchase lines available for editing.
 export function mapProcurement(row) {
     const lines = row.lines ?? [];
     return {
@@ -113,16 +114,42 @@ export function mapProcurement(row) {
         poNumber: blank(row.purchaseOrderNumber), invoiceNumber: blank(row.invoiceNumber), purchaseDate: blank(row.purchaseDate),
         currency: row.currency || 'INR', assetName: lines.map(lineItem).join(', '),
         category: lines.map(line => line.categoryName).filter(Boolean).join(', '),
+        manufacturer: lines.map(line => line.manufacturerName).filter(Boolean).join(', '),
         quantity: lines.reduce((total, line) => total + Number(line.quantity), 0),
-        unitCost: lines.length === 1 ? amount(lines[0].unitCost) : null, purchaseValue: amount(row.totalAmount),
-        status: sentenceLabel(row.status), createdBy: blank(row.createdByName), lines,
+        unitCost: lines.length === 1 ? lines[0].unitCost : null, purchaseValue: row.totalAmount,
+        status: sentenceLabel(row.status), createdBy: blank(row.createdByName), editable: row.editable, lines,
     };
 }
 
 export function procurementPayload(values) {
     return {
-        vendorId: values.vendorId, purchaseOrderNumber: values.poNumber.trim(), purchaseDate: values.purchaseDate,
-        currency: values.currency, lines: [{ modelId: values.modelId, quantity: values.quantity, unitCost: values.unitCost }],
+        vendorId: values.vendorId, purchaseOrderNumber: values.poNumber.trim() || null,
+        purchaseDate: values.purchaseDate || null, currency: values.currency, lines: values.lines,
+    };
+}
+
+function accessoryOutcome(row, quantityKey, fallback) {
+    if (!row.accessoryResults) return fallback;
+    return row.accessoryResults.filter(item => item[quantityKey] > 0).map(item =>
+        item.quantityReturned + item.quantityMissing > 1 ? item.name + ' ×' + item[quantityKey] : item.name);
+}
+
+function mapWarranty(row) {
+    return {
+        id: row.id, assetId: row.assetCode, assetRecordId: row.assetId, assetName: row.assetName,
+        provider: row.providerName, startDate: row.startDate, endDate: row.endDate,
+        type: warrantyTypeLabels[row.warrantyType] ?? titleLabel(row.warrantyType),
+        reference: blank(row.warrantyReference), supportContact: blank(row.supportContact), notes: blank(row.coverageNotes),
+        status: titleLabel(row.status), readOnly: row.status !== 'active', isSample: Boolean(row.isSample),
+    };
+}
+
+export function warrantyPayload(record, assetId) {
+    return {
+        assetId, providerName: trimmed(record.provider), startDate: record.startDate, endDate: record.endDate,
+        warrantyType: keyForLabel(warrantyTypeLabels, record.type),
+        warrantyReference: trimmed(record.reference), supportContact: trimmed(record.supportContact),
+        coverageNotes: trimmed(record.notes),
     };
 }
 
@@ -139,11 +166,14 @@ export function mapRecords(records) {
             isTest: Boolean(row.isTest), custody: row.isTest ? 'TEST (not genuine custody)' : 'Official',
         })),
         procurement: (records.procurements ?? []).map(mapProcurement),
+        warranties: (records.warranties ?? []).map(mapWarranty),
         returns: records.returns.map(row => ({
             id: row.id, assignmentId: row.assignmentId, assetId: row.assetCode, assetRecordId: row.assetId, assetName: row.assetName,
             serialNumber: row.serialNumber, employee: row.employeeName, employeeId: row.employeeCode, date: row.returnDate,
-            condition: sentenceLabel(row.condition), status: titleLabel(row.outcome), accessories: row.accessoriesReturned,
-            missingAccessories: row.missingAccessories, damage: blank(row.damageDetails), notes: blank(row.inspectionRemarks),
+            condition: sentenceLabel(row.condition), status: titleLabel(row.outcome),
+            accessories: accessoryOutcome(row, 'quantityReturned', row.accessoriesReturned),
+            missingAccessories: accessoryOutcome(row, 'quantityMissing', row.missingAccessories),
+            damage: blank(row.damageDetails), notes: blank(row.inspectionRemarks),
             receivedBy: blank(row.receivedByName), returnStatus: sentenceLabel(row.returnStatus),
             isTest: Boolean(row.isTest), custody: row.isTest ? 'TEST (not genuine custody)' : 'Official',
         })),
@@ -157,7 +187,7 @@ export function masterPayload(group, record) {
             code: trimmed(record.code), name: trimmed(record.name), parentId: nullable(record.parentId), description: trimmed(record.description),
             capitalizationApplicable: Boolean(record.capitalize), depreciationApplicable: Boolean(record.depreciate),
             defaultUsefulLifeMonths: integer(record.usefulLife), trackingRequired: Boolean(record.trackAssets),
-            assetCodePrefix: trimmed(record.assetCodePrefix), status,
+            status,
         };
     }
     if (group === 'manufacturers') {
@@ -198,7 +228,5 @@ export function assetPayload(values, { creating }) {
     payload.depreciationMethod = Object.keys(depreciationLabels).find(key => depreciationLabels[key] === values.depreciationMethod) ?? null;
     payload.usefulLifeMonths = integer(values.usefulLifeMonths);
     if (creating) payload.status = storedValue(values.status) ?? 'available';
-    // Optional: registration also assigns the new asset to this employee through the assignment workflow.
-    if (creating && nullable(values.assignedEmployeeId) != null) payload.assignedEmployeeId = nullable(values.assignedEmployeeId);
     return payload;
 }

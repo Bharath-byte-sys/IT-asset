@@ -7,11 +7,12 @@ const { AuthError } = require('../auth/auth.service.js');
 const { writeAuditEvent } = require('../audit/audit.service.js');
 const { eligibleUser } = require('../approvals/approvals.repository.js');
 const { calculatePurchaseAmounts, periodInputs, readPurchaseDate, validateRenewalDate } = require('../finance/cost-calculation.service.js');
+const { demoCondition, demoWorkflowCondition } = require('../finance/financial-read.service.js');
 const { revisionDate } = require('../licenses/license-capacity-revision.js');
 const { preferBuhNameSql } = require('../organization/buh-name.js');
 const { eligibleCostCenter } = require('../organization/organization-eligibility.js');
-const { draftRevision, isBillingCycle, isDemoLicenseReference, readDraftNotes, readSubscriptionId } = require('./subscription-draft.validation.js');
-const { appendFinancialPeriod } = require('./subscription-financial.repository.js');
+const { draftRevision, isBillingCycle, isDemoLicenseReference, readDraftNotes, readSubscriptionId, serializeDraftNotes } = require('./subscription-draft.validation.js');
+const { appendFinancialPeriod, domainInvoiceEvidence } = require('./subscription-financial.repository.js');
 const { currentSubscriptionTerm, subscriptionRevisionFields } = require('./subscription.repository.js');
 const { requiresImportedPurchaseApproval, isSeatlessPurchase } = require('./subscription-opening-source.js');
 
@@ -54,8 +55,10 @@ function readPurchase(body, demo) {
   if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).some(field => !supported.includes(field))) {
     throw invalid('Use the supported license purchase fields.');
   }
-  const planName = requiredText(body.planName, 'plan name');
-  const isFixedWithoutSeats = !demo && body.licenseTypeId === null && body.purchasedQuantity === 0 && body.pricingModel === 'fixed';
+  const isFixedWithoutSeats = !demo && body.licenseTypeId == null &&
+    (body.purchasedQuantity == null || body.purchasedQuantity === 0) && body.pricingModel === 'fixed';
+  const planName = isFixedWithoutSeats && (body.planName == null || body.planName === '')
+    ? null : requiredText(body.planName, 'plan name');
   const licenseTypeId = isFixedWithoutSeats ? null : positiveInteger(body.licenseTypeId, maxId, 'license type');
   const purchasedQuantity = isFixedWithoutSeats ? 0 : positiveInteger(body.purchasedQuantity, maxFinancialQuantity, 'purchased quantity');
   const currency = typeof body.currency === 'string' ? body.currency.trim().toUpperCase() : '';
@@ -99,11 +102,11 @@ function readPurchasePreview(body) {
     discountAmount: amounts.discount_amount, taxAmount: amounts.tax_amount };
 }
 
-async function knownFinancialRecords(db, id) {
+async function knownFinancialRecords(db, id, { allowInvoices = false } = {}) {
   const [financial, invoices, renewals, allocations] = await Promise.all([
     officialOnly(db('subscription_financial_history as f'), 'f').join('subscription_terms as t', 't.id', 'f.subscription_term_id')
       .where('t.subscription_id', id).first('f.id'),
-    officialOnly(db('subscription_invoices'), 'subscription_invoices').where({ subscription_id: id }).first('id'),
+    allowInvoices ? null : officialOnly(db('subscription_invoices'), 'subscription_invoices').where({ subscription_id: id }).first('id'),
     db('subscription_renewals as r').join('subscription_terms as t', 't.id', 'r.subscription_term_id')
       .where('t.subscription_id', id).first('r.id'),
     officialOnly(db('subscription_cost_allocations'), 'subscription_cost_allocations').where({ subscription_id: id }).first('id'),
@@ -175,7 +178,7 @@ async function purchaseContacts(db, { ownerId, responsibleManagerId }) {
 }
 
 async function prepareOpeningPurchase(db, id, purchase, { demo = false, originalDemo = false, forApproval = false,
-  expectedStatus = 'draft' } = {}) {
+  expectedStatus = 'draft', approvedInvoice = null } = {}) {
   const subscription = await db('subscriptions as s').where('s.id', id)
     .first(...subscriptionRevisionFields, 's.subscription_reference_id as subscriptionReferenceId',
       's.cost_attribution_method as costAttributionMethod', ...(forApproval ? [
@@ -206,30 +209,59 @@ async function prepareOpeningPurchase(db, id, purchase, { demo = false, original
     .first('category.category_name as name', ...(forApproval ? ['v.vendor_name as vendorName', 'p.product_name as productName'] : [])).forShare();
   if (!catalog) throw conflict('Choose a subscription with an active vendor and active product.');
   const isDomain = catalog.name === 'Domain Registration';
-  const isSeatless = isSeatlessPurchase(catalog.name, readDraftNotes(subscription.internalNotes).metadata.provenance);
+  const { metadata } = readDraftNotes(subscription.internalNotes);
+  const isSeatless = isSeatlessPurchase(catalog.name, metadata.provenance);
+  if (isDomain) {
+    // Labelled SAMPLE domains (SMP-) run the normal demo workflow; every official read still excludes them.
+    const record = await db('subscriptions as s').where('s.id', id)
+      .first(db.raw('?? AS isDemo', [demoWorkflowCondition(db)]));
+    if (demo || Number(record?.isDemo) || /^(?:SAMPLE|DEMO)(?:[-_ ]|$)/iu.test(subscription.subscriptionReferenceId ?? '')
+        || metadata.provenance?.dataClass === 'sample') {
+      throw conflict('Sample and demo domains cannot be activated as verified purchases.');
+    }
+  }
   if (isSeatless !== (purchase.licenseTypeId === null)) {
     throw conflict(isSeatless ? (isDomain ? 'Use a fixed-price purchase without seats for domain registration.'
       : 'Use a fixed-price purchase without seats for this service.')
       : 'Confirm the purchased seat entitlement for this subscription.');
   }
-  const term = await currentSubscriptionTerm(db, id).first('id', 'billing_cycle', 'plan_name',
+  if (!isDomain && !purchase.planName) throw invalid('Enter a plan name.');
+  const currentTerm = currentSubscriptionTerm(db, id);
+  if (isDomain) officialOnly(currentTerm, 'subscription_terms');
+  const term = await currentTerm.first('id', 'billing_cycle', 'plan_name',
     db.raw("DATE_FORMAT(start_date, '%Y-%m-%d') as startDate"),
     db.raw("DATE_FORMAT(end_date, '%Y-%m-%d') as endDate"),
     db.raw("DATE_FORMAT(billing_start_date, '%Y-%m-%d') as billingStartDate"),
     db.raw("DATE_FORMAT(renewal_date, '%Y-%m-%d') as renewalDate"),
     'maximum_allowed_users as maximumAllowedUsers', 'purchase_order_number as purchaseOrderNumber',
     ...(forApproval ? ['updated_at as updatedAt', 'auto_renewal as autoRenewal', 'renewal_notice_days as renewalNoticeDays'] : [])).forUpdate();
+  if (isDomain && !term) {
+    throw invalid('Save the actual registration date and expiry or renewal date in an official domain term.');
+  }
   if (originalDemo) purchase = demoPurchaseForSavedTerm(purchase, term);
   if (!demo && expectedStatus === 'draft' && purchase.revision !== draftRevision({ ...subscription, billingCycle: term?.billing_cycle ?? null })) {
     throw conflict('The Draft changed. Reload it and review the purchase details.');
   }
-  if (!demo && (!term?.startDate || !term.billingStartDate)) {
+  if (!demo && !isDomain && (!term?.startDate || !term.billingStartDate)) {
     throw invalid('Save the subscription start date and billing start date before posting this purchase.');
   }
-  if (!demo && term.endDate && (term.endDate <= term.startDate || term.billingStartDate > term.endDate)) {
+  if (!demo && term?.endDate && (term.endDate <= term.startDate || term.billingStartDate > term.endDate)) {
     throw invalid('Review the subscription start, end and billing start dates.');
   }
   const today = await revisionDate(db);
+  if (isDomain) {
+    const expiry = purchase.billingCycle === 'one_time' ? term?.endDate : term?.renewalDate;
+    if (!term?.startDate || !expiry) {
+      throw invalid('Save the actual registration date and expiry or renewal date for this domain.');
+    }
+    if (expiry <= term.startDate || expiry < today) {
+      throw invalid('Enter a domain expiry or renewal date after registration that has not passed.');
+    }
+    if (term.startDate !== purchase.effectiveFrom || term.billing_cycle !== purchase.billingCycle ||
+      (term.renewalDate ?? null) !== purchase.renewalDate) {
+      throw conflict('Verify the purchase against the saved registration date, renewal date and billing cycle.');
+    }
+  }
   if (purchase.effectiveFrom > today) throw invalid('The purchase must already be effective to activate it.');
   if (purchase.renewalDate !== null && purchase.renewalDate < today) {
     throw invalid('Enter a renewal date on or after the current UTC date.');
@@ -242,7 +274,7 @@ async function prepareOpeningPurchase(db, id, purchase, { demo = false, original
   if (term?.maximumAllowedUsers != null && purchase.purchasedQuantity > term.maximumAllowedUsers) {
     throw invalid('Purchased quantity must not exceed the saved maximum allowed users.');
   }
-  if (await knownFinancialRecords(db, id) || (originalDemo && await db('subscription_cost_allocation_rules')
+  if (await knownFinancialRecords(db, id, { allowInvoices: isDomain }) || (originalDemo && await db('subscription_cost_allocation_rules')
     .where({ subscription_id: id }).first('id'))) {
     throw conflict('This subscription already has financial or renewal records. Review its opening purchase separately.');
   }
@@ -270,7 +302,15 @@ async function prepareOpeningPurchase(db, id, purchase, { demo = false, original
 
   const organization = demo ? null : await purchaseOrganization(db, subscription);
   const contacts = demo ? null : await purchaseContacts(db, subscription);
-  return { subscription, catalog, term, type, purchase, existingPool, isDomain, isSeatless, organization, contacts };
+  const invoice = isDomain ? await domainInvoiceEvidence(db, id, {
+    amount: purchase.amounts.total_amount, currency: purchase.currency,
+    invoiceId: approvedInvoice?.id, documentId: approvedInvoice?.documentId, lock: true,
+  }) : null;
+  if (isDomain && !invoice) {
+    throw conflict(approvedInvoice ? 'The approved invoice evidence is unavailable or no longer matches the approved purchase.'
+      : 'Record the actual invoice and attach it in Documents. The invoice total and currency must match the verified purchase.');
+  }
+  return { subscription, catalog, term, type, purchase, existingPool, isDomain, isSeatless, organization, contacts, invoice };
 }
 
 async function postOpeningPurchase(db, id, opening, actorUserId, { originalDemo = false } = {}) {
@@ -322,6 +362,31 @@ async function postOpeningPurchase(db, id, opening, actorUserId, { originalDemo 
   return { subscriptionId: id, status: 'active', termId, financialPeriodId, poolId, purchasedQuantity: purchase.purchasedQuantity };
 }
 
+async function activateDomain(db, id, opening, actorUserId, { ipAddress, approvalRequestId = null } = {}) {
+  const { subscription, term, invoice, purchase } = opening;
+  const { original, metadata } = readDraftNotes(subscription.internalNotes);
+  const verifiedDomainPurchase = {
+    amount: String(invoice.amount), currency: invoice.currency, invoiceId: invoice.id, invoiceNumber: invoice.number,
+    invoiceDate: invoice.date, documentId: String(invoice.documentId), approvalRequestId, registrationDate: term.startDate,
+  };
+  if (subscription.status === 'draft') {
+    const pending = await db('subscriptions').where({ id, status: 'draft' }).update({ status: 'pending_approval' });
+    if (pending !== 1) throw conflict('The Draft changed before activation. Reload and review it again.');
+  }
+  const activated = await db('subscriptions').where({ id, status: 'pending_approval' }).update({
+    status: 'active', internal_notes: serializeDraftNotes(original, { ...metadata, verifiedDomainPurchase }),
+  });
+  if (activated !== 1) throw conflict('The domain changed before activation. Reload and review it again.');
+  await writeAuditEvent(db, {
+    actorUserId, module: 'subscriptions', action: 'domain_purchase_verified_and_activated', recordId: id,
+    previousValues: { status: subscription.status },
+    newValues: { status: 'active', termId: term.id, ...verifiedDomainPurchase,
+      expiryDate: term.endDate, renewalDate: term.renewalDate },
+    remarks: purchase.reason, ipAddress,
+  });
+  return { subscriptionId: id, status: 'active', termId: term.id, financialPeriodId: null, poolId: null, purchasedQuantity: 0 };
+}
+
 async function activatePurchase(db, id, purchase, actorUserId, demo, originalDemo = false, audit = null) {
   const opening = await prepareOpeningPurchase(db, id, purchase, { demo, originalDemo });
   if (!demo) {
@@ -334,6 +399,7 @@ async function activatePurchase(db, id, purchase, actorUserId, demo, originalDem
       throw new AuthError(409, 'PURCHASE_APPROVAL_REQUIRED', 'Submit this purchase for approval before activating it.');
     }
   }
+  if (opening.isDomain) return activateDomain(db, id, opening, actorUserId, audit ?? undefined);
   const result = await postOpeningPurchase(db, id, opening, actorUserId, { originalDemo });
   if (audit) await writeAuditEvent(db, {
     actorUserId, module: 'subscriptions', action: 'opening_purchase_activated', recordId: id,
@@ -379,12 +445,18 @@ function createSubscriptionPurchaseService(database = getDatabase) {
     async activate(id, body, actorUserId, audit = {}) {
       const subscriptionId = readSubscriptionId(id);
       const operator = readSubscriptionId(actorUserId);
-      const purchase = readPurchase(body, false);
+      const approved = body != null && Object.keys(body).length === 1 && Object.hasOwn(body, 'revision');
+      if (approved && (typeof body.revision !== 'string' || !/^[a-f0-9]{64}$/u.test(body.revision))) {
+        throw invalid('Reload the domain and use its current revision.');
+      }
+      const purchase = approved ? null : readPurchase(body, false);
       try {
-        return await database().transaction(
-          db => activatePurchase(db, subscriptionId, purchase, operator, false, false, audit),
-          { isolationLevel: 'read committed' },
-        );
+        return await database().transaction(async db => {
+          if (!approved) return activatePurchase(db, subscriptionId, purchase, operator, false, false, audit);
+          const { prepareApprovedDomainPurchase } = require('../approvals/approval-subscription.service.js');
+          const { opening, approvalRequestId } = await prepareApprovedDomainPurchase(db, subscriptionId, body.revision);
+          return activateDomain(db, subscriptionId, opening, operator, { ...audit, approvalRequestId });
+        }, { isolationLevel: 'read committed' });
       } catch (error) {
         if (['ER_LOCK_DEADLOCK', 'ER_LOCK_WAIT_TIMEOUT', 'ER_DUP_ENTRY', 'ER_NO_REFERENCED_ROW_2'].includes(error?.code)) {
           throw conflict('The purchase or its related records changed. Reload and review it again.');

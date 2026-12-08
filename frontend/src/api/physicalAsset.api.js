@@ -2,15 +2,21 @@ import { apiClient } from './client.js';
 
 const base = '/physical-assets';
 const assetPath = id => base + '/' + encodeURIComponent(id);
+const warrantyPath = id => base + '/warranties/' + encodeURIComponent(id);
+const warrantyDocumentPath = id => warrantyPath(id) + '/documents';
+const warrantyFileTypes = {
+    pdf: 'application/pdf', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg',
+    xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', csv: 'text/csv',
+};
 
 async function read(path, signal) {
     const { data } = await apiClient.get(path, { signal });
     return data;
 }
 
-async function write(method, path, payload) {
+async function write(method, path, payload, headers = {}) {
     const { data: { csrfToken } } = await apiClient.get('/auth/csrf');
-    const { data } = await apiClient[method](path, payload, { headers: { 'X-CSRF-Token': csrfToken } });
+    const { data } = await apiClient[method](path, payload, { headers: { ...headers, 'X-CSRF-Token': csrfToken } });
     return data;
 }
 
@@ -36,6 +42,7 @@ export const physicalAssetApi = {
     async records(signal) {
         const data = await read(base + '/records', signal);
         if (!Array.isArray(data?.assignments) || !Array.isArray(data.returns)) throw new Error('The API returned invalid asset history.');
+        if (!Array.isArray(data.warranties)) throw new Error('The API did not return the warranty list.');
         return data;
     },
     async getAsset(id, signal) {
@@ -47,6 +54,25 @@ export const physicalAssetApi = {
     createAsset: async payload => item(await write('post', base, payload), 'asset'),
     updateAsset: async (id, payload) => item(await write('put', assetPath(id), payload), 'asset'),
     createProcurement: async payload => item(await write('post', base + '/procurements', payload), 'procurement draft'),
+    updateProcurement: async (id, payload) =>
+        item(await write('put', base + '/procurements/' + encodeURIComponent(id), payload), 'procurement draft'),
+    createWarranty: async payload => item(await write('post', base + '/warranties', payload), 'warranty'),
+    updateWarranty: async (id, payload) => item(await write('put', warrantyPath(id), payload), 'warranty'),
+    warrantyDocuments: (id, signal) => read(warrantyDocumentPath(id), signal),
+    async uploadWarrantyDocument(id, file) {
+        const extension = file.name.split('.').pop().toLowerCase();
+        const mimeType = warrantyFileTypes[extension];
+        if (!mimeType) throw new Error('Choose a PDF, PNG, JPEG, XLSX, or CSV file.');
+        return item(await write('post', warrantyDocumentPath(id), file, {
+            'Content-Type': mimeType,
+            'X-Document-Filename': encodeURIComponent(file.name),
+        }), 'warranty document');
+    },
+    async downloadWarrantyDocument(id, documentId) {
+        const path = warrantyDocumentPath(id) + '/' + encodeURIComponent(documentId) + '/download';
+        const { data } = await apiClient.get(path, { responseType: 'blob' });
+        return data;
+    },
     assignAsset: (id, payload) => write('post', assetPath(id) + '/assignments', payload),
     returnAsset: (id, payload) => write('post', assetPath(id) + '/returns', payload),
     // Transfer and disposal approval workflow (Phase 2 PRD §5.8, §5.15). Decisions need a configured approver.

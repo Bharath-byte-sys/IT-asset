@@ -34,6 +34,7 @@ function cellValue(item, field) {
         return <span className="admin-records-status-badge" data-status={item.status}>{approvalStatuses[item.status]}</span>;
     }
     if (field === 'submittedAt') return approvalDate(item.submittedAt);
+    if (field === 'subscriptionName' && item.isSample) return approvalText(item.subscriptionName) + ' · SAMPLE';
     return approvalText(item[field]);
 }
 

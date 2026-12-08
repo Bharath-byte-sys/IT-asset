@@ -224,15 +224,17 @@ function ColumnVisibility({ columns, shown, onChange }) {
       </fieldset>
     </div>;
 }
-export function RecordActions({ name, canEdit, onView, onEdit, showEdit = true, onActivate, onSubmit, onPrepare }) {
+export function RecordActions({ name, canEdit, onView, onEdit, showEdit = true, onActivate, onSubmit, onPrepare,
+    activateLabel = 'Save & Activate',
+}) {
     return <div className="admin-records-actions admin-records-nowrap-actions">
         <ActionIconButton icon={Eye} label="View" aria-haspopup="dialog" aria-label={'View ' + name} onClick={onView}/>
         {showEdit && <ActionIconButton icon={Pencil} label="Edit" aria-label={'Edit ' + name}
             aria-haspopup={canEdit ? 'dialog' : undefined} disabled={!canEdit} onClick={onEdit}/>}
         {onPrepare && <ActionIconButton icon={ShoppingCart} label="Opening Purchase" aria-haspopup="dialog"
             aria-label={'Opening Purchase for ' + name} onClick={onPrepare}/>}
-        {onActivate && <ActionIconButton icon={CircleCheck} label="Save & Activate" aria-haspopup="dialog"
-            aria-label={'Save & Activate ' + name} onClick={onActivate}/>}
+        {onActivate && <ActionIconButton icon={CircleCheck} label={activateLabel} aria-haspopup="dialog"
+            aria-label={activateLabel + ' ' + name} onClick={onActivate}/>}
         {onSubmit && <ActionIconButton icon={Send} label="Submit for Approval" aria-haspopup="dialog"
             aria-label={'Submit ' + name + ' for approval'} onClick={onSubmit}/>}
     </div>;

@@ -168,12 +168,11 @@ function selectRecurringPeriod(query) {
 function activeVendorPeriods(db, vendorId) {
   return forVendor(subscriptionPrices(db)
     .where('s.status', 'active')
-    .whereRaw('NOT ??', [demoCondition(db)])
-    .select('s.vendor_id as vendorId')
+    .select('s.vendor_id as vendorId', db.raw('?? AS isDemo', [demoCondition(db)]))
     .modify(selectRecurringPeriod), 's.vendor_id', vendorId);
 }
 
-function verifiedMonthlyCosts(rows) {
+function monthlyCostsByVendor(rows) {
   const byVendor = new Map();
   for (const period of rows) {
     const { vendorId, billingCycle } = period;
@@ -322,7 +321,8 @@ async function vendorRows(db, vendorId, filters = {}, status) {
   }
   const countsByVendor = new Map(counts.map(row => [row.vendorId, Number(row.subscriptionCount)]));
   const draftsByVendor = new Map(counts.map(row => [row.vendorId, Number(row.draftCount ?? 0)]));
-  const costsByVendor = verifiedMonthlyCosts(costRows);
+  const costsByVendor = monthlyCostsByVendor(costRows.filter(row => !Number(row.isDemo)));
+  const demoCostsByVendor = monthlyCostsByVendor(costRows.filter(row => Number(row.isDemo)));
   const coverageByVendor = vendorCostCoverage(sourceRows);
   return vendors.map(vendor => ({
     ...vendor,
@@ -332,6 +332,7 @@ async function vendorRows(db, vendorId, filters = {}, status) {
     // monthlyCost stays the verified figure for existing clients; verifiedMonthlyCost names it explicitly.
     monthlyCost: costsByVendor.get(vendor.id) ?? null,
     verifiedMonthlyCost: costsByVendor.get(vendor.id) ?? null,
+    demoMonthlyCost: demoCostsByVendor.get(vendor.id) ?? null,
     ...(coverageByVendor.get(vendor.id) ?? emptyCoverage),
     verifiedCostReasons: costsByVendor.get(vendor.id)?.length ? []
       : verifiedCostReasons(sourceRows.filter(row => row.vendorId === vendor.id), countsByVendor.get(vendor.id) ?? 0, policyState),
@@ -357,7 +358,7 @@ async function vendorDetail(db, vendorId) {
     products: relatedProducts,
     subscriptions: subscriptions.map(period => {
       const { id, subscriptionName, productId, productName, billingCycle, status, currency, totalAmount, isDemo } = period;
-      const cost = currency === null || Number(isDemo) ? null : {
+      const cost = currency === null ? null : {
         currency, totalAmount,
         monthlyEquivalent: calculateRecordedRecurringCosts(period)?.monthlyEquivalentCost ?? null,
       };

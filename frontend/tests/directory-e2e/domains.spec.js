@@ -1,9 +1,9 @@
 import { expect, test } from '@playwright/test';
+import { staffDashboardGrants } from '../staff-dashboard-fixture.js';
 import { catalogChoices } from './catalog-choices.fixture.js';
 
 const allUrl = '/dashboard/admin/subscriptions';
 const domainsUrl = allUrl + '/domains';
-const user = { id: 'domains-test', email: 'domains@example.test', displayName: 'Domains test admin', role: 'admin' };
 const vendors = [
     { id: 61, vendorName: 'GoDaddy', status: 'active' },
     { id: 62, vendorName: 'Hostinger PTE', status: 'active' },
@@ -101,8 +101,11 @@ function directory(table, query) {
     };
 }
 
-async function useDomainResponses(page) {
-    const state = { domains: originalDomains(), reads: [], writes: [], catalogs: 0, unavailable: false, canEdit: true,
+async function useDomainResponses(page, role = 'admin') {
+    const user = { id: 'domains-test', email: 'domains@example.test', displayName: 'Domains test user', role };
+    const workspace = role === 'it_manager' ? 'it-manager' : 'admin';
+    const state = { domains: originalDomains(), reads: [], detailReads: [], writes: [], catalogs: 0, unavailable: false, canEdit: true,
+        readiness: new Map(), detailUnavailable: false,
         otherServices: [
             { id: 901, subscriptionName: 'Website fixture', vendorName: 'WIX', productName: 'Website Subscription',
                 categoryName: 'Website Services', status: 'draft' },
@@ -118,9 +121,10 @@ async function useDomainResponses(page) {
         const url = new URL(request.url());
         const endpoint = url.pathname.slice('/api/v1'.length);
         const send = (data, status = 200) => route.fulfill({ status, json: data });
-        const actions = { create: state.canEdit, edit: state.canEdit };
+        const actions = { create: state.canEdit, edit: state.canEdit, preparePurchase: state.canPrepare,
+            activateDomain: state.canActivate };
         if (endpoint === '/auth/me') return send({ user, passwordChangeRequired: false });
-        if (endpoint === '/dashboards/admin') return send({ user, role: 'admin', capabilities: ['dashboard.admin.view', 'requests.monitor'] });
+        if (endpoint === '/dashboards/' + workspace) return send({ user, role, capabilities: staffDashboardGrants[role] });
         if (endpoint === '/auth/csrf') return send({ csrfToken: 'domains-test-csrf' });
         if (endpoint === '/notifications') return send({ items: [], unreadCount: 0, availableTypes: [],
             configuration: { paymentReminderConfigured: false, unusedCapacityConfigured: false, missing: [] },
@@ -190,14 +194,27 @@ async function useDomainResponses(page) {
             return send({ status: item.status, actions: { cancel: item.status === 'active' },
                 impact: { cancellationDate: nextRenewal, financialThroughDate: nextRenewal } });
         }
+        if (endpoint === '/subscriptions/200/activate-license-purchase' && method === 'POST') {
+            const domain = state.domains.find(item => item.id === 200);
+            expect(domain.purchaseApprovalStatus).toBe('approved');
+            expect(request.headers()['x-csrf-token']).toBe('domains-test-csrf');
+            const body = request.postDataJSON();
+            expect(body).toEqual({ revision: domain.revision });
+            state.writes.push({ method, action: 'activate', id: domain.id, body });
+            domain.status = 'active';
+            return send({ item: { subscriptionId: domain.id, status: domain.status, purchasedQuantity: 0,
+                poolId: null, financialPeriodId: null } });
+        }
         const id = endpoint.startsWith(root + '/') ? Number(endpoint.slice(root.length + 1)) : null;
         const current = state.domains.find(item => item.id === id);
         if (id && method === 'GET') {
+            state.detailReads.push(id);
+            if (state.detailUnavailable) return send({ error: { code: 'UNAVAILABLE', message: 'Draft reasons are temporarily unavailable.' } }, 503);
             if (!current) return send({ error: { code: 'NOT_FOUND', message: 'Domain not found.' } }, 404);
             const sourceEntries = current.billingCycle === 'two_year'
                 ? [{ sourceKey: 'ROW-024', billingCycle: '2 Year', twoYear: '21107.92', yearlyInrAmount: '10553.96' }]
                 : undefined;
-            return send({ item: { ...current, sourceEntries }, actions });
+            return send({ item: { ...current, sourceEntries, purchaseReadiness: state.readiness.get(id) }, actions });
         }
         if ((endpoint === root && method === 'POST') || (id && method === 'PATCH')) {
             expect(request.headers()['x-csrf-token']).toBe('domains-test-csrf');
@@ -274,8 +291,8 @@ test('Domains uses category data, summary counts, server filters and pagination 
     await expect(table.getByRole('cell', { name: 'Website fixture', exact: true })).toHaveCount(0);
     await expect(table.getByRole('cell', { name: 'Software fixture', exact: true })).toHaveCount(0);
     const firstRow = table.getByRole('row').filter({ hasText: longDomain });
-    await expect(firstRow.getByRole('cell', { name: '\u20b9120.50 / month \u00b7 Unverified estimate', exact: true })).toBeVisible();
-    await expect(firstRow.getByRole('cell').nth(5)).toHaveText('Not set');
+    await expect(firstRow.getByRole('cell').nth(4)).toContainText('\u20b9120.50 / month \u00b7 Unverified estimate');
+    await expect(firstRow.getByRole('cell').nth(5)).toContainText('Not set');
     const view = firstRow.getByRole('button', { name: 'View ' + longDomain });
     const edit = firstRow.getByRole('button', { name: 'Edit ' + longDomain });
     await expect(view.locator('svg.lucide-eye')).toHaveAttribute('aria-hidden', 'true');
@@ -288,7 +305,7 @@ test('Domains uses category data, summary counts, server filters and pagination 
     await pagination.getByRole('button', { name: 'Page 3', exact: true }).click();
     await expect(rowsOf(page)).toHaveCount(1);
     await expect(table.getByRole('cell', { name: 'host-07.example', exact: true })).toBeVisible();
-    await expect(rowsOf(page).first().getByRole('cell').nth(4)).toHaveText('Not set');
+    await expect(rowsOf(page).first().getByRole('cell').nth(4)).toContainText('Not set');
 
     await page.getByRole('combobox', { name: 'Vendor', exact: true }).selectOption({ label: 'GoDaddy' });
     await expect(rowsOf(page)).toHaveCount(15);
@@ -374,6 +391,158 @@ test('Domains uses category data, summary counts, server filters and pagination 
     expect((await view.boundingBox()).y).toBe((await edit.boundingBox()).y);
 });
 
+test('Domains shows illustrative amounts and renewals inline alongside genuine Draft fields and actions', async ({ page }) => {
+    await page.clock.setFixedTime(new Date('2026-12-08T12:00:00Z'));
+    const state = await useDomainResponses(page);
+    state.canPrepare = true;
+    state.canActivate = true;
+    state.domains.find(item => item.id === 104).renewalDate = '2027-09-30';
+    state.domains.find(item => item.id === 201).status = 'pending_approval';
+    const savedDomains = structuredClone(state.domains);
+    await page.goto(domainsUrl);
+    const draftName = 'g-d-05.example';
+    const draft = rowsOf(page).filter({ hasText: draftName });
+    const statusOf = row => row.getByRole('cell').nth(6);
+    const status = page.getByRole('combobox', { name: 'Status', exact: true });
+    const upcoming = page.getByText('Upcoming Renewals', { exact: true }).locator('..');
+    await expect(page.getByText('DEMO labels mark illustrative values for Draft domains.', { exact: true })).toBeVisible();
+    await expect(statusOf(draft).getByText('Draft', { exact: true })).toBeVisible();
+    await expect(statusOf(draft).getByText(/Active/u)).toHaveCount(0);
+    await expect(draft.getByRole('cell').nth(4)).toContainText('\u20b9120.50 / month \u00b7 Unverified estimate');
+    await expect(draft.getByRole('cell').nth(4).getByText('\u20b9120.50 / month \u00b7 DEMO', { exact: true })).toBeVisible();
+    await expect(draft.getByRole('cell').nth(5)).toContainText('2027-09-30');
+    await expect(draft.getByRole('cell').nth(5).getByText('2026-12-28 \u00b7 DEMO', { exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: /DEMO preview/iu })).toHaveCount(0);
+    await expect(page.getByRole('region', { name: /Renewal preview/iu })).toHaveCount(0);
+    await expect(status.getByRole('option', { name: 'Active \u00b7 DEMO', exact: true })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Add Domain', exact: true })).toBeEnabled();
+    await expect(draft.getByRole('button', { name: 'Edit ' + draftName, exact: true })).toBeEnabled();
+    await expect(draft.getByRole('button', { name: 'Opening Purchase for ' + draftName, exact: true })).toBeEnabled();
+    await expect(draft.getByRole('button', { name: 'Why Draft? for ' + draftName, exact: true })).toBeEnabled();
+    await draft.getByRole('button', { name: 'View ' + draftName, exact: true }).click();
+    const real = page.getByRole('dialog', { name: draftName, exact: true });
+    await expect(real.getByText('Status', { exact: true }).locator('xpath=following-sibling::dd')).toHaveText('Draft');
+    await expect(real.getByText('Renewal Date', { exact: true }).locator('xpath=following-sibling::dd')).toHaveText('2027-09-30');
+    await expect(real.getByText('Simulated status', { exact: true })).toHaveCount(0);
+    await real.getByRole('button', { name: 'Close details', exact: true }).click();
+    await page.reload();
+    await expect(page).toHaveURL(new RegExp(domainsUrl + '$', 'u'));
+    await expect(draft.getByRole('cell').nth(5).getByText('2026-12-28 \u00b7 DEMO', { exact: true })).toBeVisible();
+
+    await status.selectOption({ label: 'Draft' });
+    await page.getByRole('combobox', { name: 'Vendor', exact: true }).selectOption({ label: 'GoDaddy' });
+    await page.getByRole('combobox', { name: 'Billing cycle', exact: true }).selectOption('yearly');
+    await searchDomains(page, draftName);
+    await expect(rowsOf(page)).toHaveCount(1);
+    await expect(upcoming.locator('dd').first()).toHaveText('1');
+    await expect(upcoming.getByText('DEMO \u00b7 1 in the next 90 days', { exact: true })).toBeVisible();
+    expect(state.reads).toContainEqual(expect.objectContaining({
+        status: 'draft', vendorId: '61', billingCycle: 'yearly', q: draftName,
+    }));
+
+    await page.getByRole('button', { name: 'Clear search and filters', exact: true }).click();
+    await status.selectOption({ label: 'Pending approval' });
+    const pending = rowsOf(page).filter({ hasText: 'host-02.example' });
+    await expect(statusOf(pending)).toHaveText('Pending approval');
+    await expect(pending.getByText(/\u00b7 DEMO/u)).toHaveCount(0);
+    await expect(pending.getByRole('button', { name: 'Verify & Activate host-02.example', exact: true })).toBeEnabled();
+    await status.selectOption({ label: 'Active' });
+    const active = rowsOf(page).filter({ hasText: 'g-d-24.example' });
+    await expect(statusOf(active)).toHaveText('Active');
+    await expect(active.getByRole('cell').nth(4)).toHaveText('\u20b9879.50 / month');
+    await expect(active.getByRole('cell').nth(5)).toHaveText(nextRenewal);
+    await expect(active.getByText(/\u00b7 DEMO/u)).toHaveCount(0);
+    expect(state.domains).toEqual(savedDomains);
+    expect(state.writes).toHaveLength(0);
+});
+
+test('Why Draft opens the selected genuine Draft reasons without changing purchase actions or data', async ({ page }) => {
+    const state = await useDomainResponses(page);
+    const draftName = 'g-d-05.example';
+    const draftId = 104;
+    state.detailUnavailable = true;
+    state.domains.find(item => item.id === 105).status = 'archived';
+    state.domains.find(item => item.id === 201).status = 'pending_approval';
+    state.readiness.set(draftId, {
+        missing: 3, total: 4, complete: 1,
+        items: [
+            { key: 'startDate', label: 'Registration date', done: false, detail: 'Enter the actual registration date in Edit Domain.', owner: 'requester' },
+            { key: 'documents', label: 'Actual invoice evidence', done: false, detail: 'Attach the supplier invoice to its record in Invoices.', owner: 'finance' },
+            { key: 'approvalPolicy', label: 'Purchase approval configured', done: false, detail: 'An IT Admin must configure an eligible purchase approver in Application Settings.', owner: 'admin' },
+            { key: 'billingCycle', label: 'Billing cycle', done: true, detail: 'Saved yearly cycle.', owner: 'requester' },
+        ],
+    });
+    const savedDomains = structuredClone(state.domains);
+    await page.goto(domainsUrl);
+    const draft = rowsOf(page).filter({ hasText: draftName });
+    const whyDraft = draft.getByRole('button', { name: 'Why Draft? for ' + draftName, exact: true });
+    await expect(whyDraft).toBeVisible();
+    await expect(draft.getByRole('button', { name: 'Edit ' + draftName, exact: true })).toBeEnabled();
+    await expect(rowsOf(page).filter({ hasText: 'g-d-06.example' }).getByRole('button', { name: /^Why Draft\?/u })).toHaveCount(0);
+    expect(state.detailReads).toEqual([]);
+
+    await whyDraft.click();
+    const dialog = page.getByRole('dialog', { name: 'Why Draft? \u00b7 ' + draftName, exact: true });
+    await expect(dialog.getByRole('alert')).toContainText('temporarily unavailable');
+    const failedReads = state.detailReads.length;
+    expect(failedReads).toBeGreaterThan(0);
+    state.detailUnavailable = false;
+    await dialog.getByRole('button', { name: /Retry/u }).click();
+    for (const [label, detail, owner] of [
+        ['Registration date', 'Enter the actual registration date in Edit Domain.', 'Requester'],
+        ['Actual invoice evidence', 'Attach the supplier invoice to its record in Invoices.', 'Finance'],
+        ['Purchase approval configured', 'An IT Admin must configure an eligible purchase approver in Application Settings.', 'IT Admin'],
+    ]) {
+        const reason = dialog.getByRole('listitem').filter({ hasText: label });
+        await expect(reason.getByText(detail, { exact: true })).toBeVisible();
+        await expect(reason.getByText(owner, { exact: true })).toBeVisible();
+    }
+    await expect(dialog.getByText('3 of 4 saved checks still need attention.', { exact: true })).toBeVisible();
+    await expect(dialog.getByText('Saved yearly cycle.', { exact: true })).toHaveCount(0);
+    await expect(dialog.getByRole('button')).toHaveCount(1);
+    expect(state.detailReads.length).toBeGreaterThan(failedReads);
+    await page.keyboard.press('Escape');
+    await expect(dialog).toHaveCount(0);
+
+    const status = page.getByRole('combobox', { name: 'Status', exact: true });
+    for (const [label, name] of [['Active', 'g-d-24.example'], ['Pending approval', 'host-02.example']]) {
+        await status.selectOption({ label });
+        const row = rowsOf(page).filter({ hasText: name });
+        await expect(row).toBeVisible();
+        await expect(row.getByRole('button', { name: /^Why Draft\?/u })).toHaveCount(0);
+    }
+    await status.selectOption({ label: 'Draft' });
+    await expect(draft.getByText('Draft', { exact: true })).toBeVisible();
+    await expect(draft.getByText(/Active/u)).toHaveCount(0);
+    await whyDraft.click();
+    await expect(dialog.getByText('Actual invoice evidence', { exact: true })).toBeVisible();
+    await expect(dialog.getByText('Simulated status', { exact: true })).toHaveCount(0);
+    await dialog.getByRole('button', { name: 'Close', exact: true }).click();
+    const firstChecklist = state.readiness.get(draftId);
+    state.readiness.set(draftId, { missing: 0, complete: firstChecklist.total, total: firstChecklist.total,
+        items: firstChecklist.items.map(item => ({ ...item, done: true })) });
+    await whyDraft.click();
+    await expect(dialog.getByText('All saved checks are complete. The domain is still Draft until activation is completed.',
+        { exact: true })).toBeVisible();
+    await expect(dialog.getByRole('button')).toHaveText(['Close']);
+    expect(new Set(state.detailReads)).toEqual(new Set([draftId]));
+    expect(state.domains).toEqual(savedDomains);
+    expect(state.writes).toHaveLength(0);
+});
+
+test('IT Manager sees inline DEMO beside a genuine Draft and permitted actions', async ({ page }) => {
+    const state = await useDomainResponses(page, 'it_manager');
+    state.canPrepare = true;
+    await page.goto('/dashboard/it-manager/subscriptions/domains');
+    const row = rowsOf(page).filter({ hasText: 'g-d-05.example' });
+    await expect(row.getByText('Draft', { exact: true })).toBeVisible();
+    await expect(row.getByText(/Active/u)).toHaveCount(0);
+    await expect(row.getByRole('button', { name: 'Edit g-d-05.example', exact: true })).toBeEnabled();
+    await expect(row.getByRole('button', { name: 'Opening Purchase for g-d-05.example', exact: true })).toBeEnabled();
+    await expect(page.getByRole('button', { name: /DEMO preview/iu })).toHaveCount(0);
+    expect(state.writes).toHaveLength(0);
+});
+
 test('Add, View and Edit use a domain-only catalog and scoped mutations while All Subscriptions keeps other services', async ({ page }) => {
     const state = await useDomainResponses(page);
     await page.goto(domainsUrl);
@@ -417,7 +586,7 @@ test('Add, View and Edit use a domain-only catalog and scoped mutations while Al
     const table = tableOf(page);
     const row = table.getByRole('row').filter({ hasText: 'aa-new-domain.example' });
     await expect(row.getByRole('cell', { name: 'Additional Registrar', exact: true })).toBeVisible();
-    await expect(row.getByRole('cell', { name: 'Draft', exact: true })).toBeVisible();
+    await expect(row.getByRole('cell').nth(6).getByText('Draft', { exact: true })).toBeVisible();
     const openView = row.getByRole('button', { name: 'View aa-new-domain.example', exact: true });
     await openView.click();
     const view = page.getByRole('dialog', { name: 'aa-new-domain.example', exact: true });
@@ -429,11 +598,12 @@ test('Add, View and Edit use a domain-only catalog and scoped mutations while Al
     const edit = page.getByRole('dialog', { name: 'Edit Domain', exact: true });
     await expect(edit.getByRole('combobox', { name: 'Vendor', exact: true })).toHaveValue('Additional Registrar');
     await expect(edit.getByRole('combobox', { name: 'Product', exact: true })).toHaveValue('Domain Registration Plus');
-    await expect(edit.getByRole('combobox', { name: 'Subscription owner', exact: true })).toBeVisible();
+    await expect(edit.getByRole('combobox', { name: 'Owner', exact: true })).toBeVisible();
+    await expect(edit.getByLabel('Purchase order number', { exact: true })).toBeHidden();
+    await edit.getByText('Advanced details', { exact: true }).click();
     await expect(edit.getByLabel('Purchase order number', { exact: true })).toBeVisible();
-    await expect(edit.getByText('Additional details', { exact: true })).toBeVisible();
     await edit.getByLabel('Domain name', { exact: true }).fill('aa-renamed-domain.example');
-    await edit.getByRole('button', { name: 'Save Draft', exact: true }).click();
+    await edit.getByRole('button', { name: 'Save Changes', exact: true }).click();
     await expect(edit).toBeHidden();
     expect(state.writes.at(-1)).toMatchObject({ method: 'PATCH', id: 301, draft: {
         subscriptionName: 'aa-renamed-domain.example', vendorId: 63, productId: 73, revision: 'domain-test-301',
@@ -498,8 +668,39 @@ test('Add Domain filters Employee Name by BUH, division and department and saves
     await page.reload();
     await page.getByRole('button', { name: 'Edit ' + name, exact: true }).click();
     const edit = page.getByRole('dialog', { name: 'Edit Domain', exact: true });
-    await expect(edit.getByRole('combobox', { name: 'Subscription owner', exact: true })).toHaveValue('Research Fixture');
+    await expect(edit.getByRole('combobox', { name: 'Owner', exact: true })).toHaveValue('Research Fixture');
     await expect(edit.getByRole('combobox', { name: 'Department', exact: true })).toHaveValue('32');
+});
+
+test('Verify & Activate shows the approval blocker and refreshes the approved active domain', async ({ page }) => {
+    const state = await useDomainResponses(page);
+    const name = 'host-01.example';
+    const domain = state.domains.find(item => item.id === 200);
+    domain.status = 'pending_approval';
+    domain.purchaseApprovalStatus = 'pending';
+    state.canActivate = true;
+
+    await page.goto(domainsUrl);
+    await searchDomains(page, name);
+    const row = tableOf(page).getByRole('row').filter({ hasText: name });
+    const action = row.getByRole('button', { name: 'Verify & Activate ' + name, exact: true });
+    const activation = page.getByRole('dialog', { name: 'Verify & Activate Domain', exact: true });
+    await action.click();
+    await expect(activation.getByText(/authorized approver must approve/u)).toBeVisible();
+    await expect(activation.getByRole('button', { name: 'Verify & Activate', exact: true })).toHaveCount(0);
+    await activation.getByRole('button', { name: 'Close', exact: true }).click();
+    expect(state.writes).toEqual([]);
+
+    // The separate Approvals workflow has recorded its authorized decision.
+    domain.purchaseApprovalStatus = 'approved';
+    await action.click();
+    await activation.getByRole('button', { name: 'Verify & Activate', exact: true }).click();
+    await expect(row.getByRole('cell', { name: 'Active', exact: true })).toBeVisible();
+    await page.reload();
+    await searchDomains(page, name);
+    await expect(row.getByRole('cell', { name: 'Active', exact: true })).toBeVisible();
+    await expect(action).toHaveCount(0);
+    expect(state.writes).toEqual([{ method: 'POST', action: 'activate', id: domain.id, body: { revision: domain.revision } }]);
 });
 
 test('Admin cancels an active domain through the shared lifecycle transition', async ({ page }) => {

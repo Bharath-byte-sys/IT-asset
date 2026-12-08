@@ -90,7 +90,7 @@ test('live Draft estimates and November SAMPLE postings render separately in a G
   }
   const catalog = await get(costPath + '/catalog');
   assert.equal(catalog.status, 200);
-  const { subscriptions } = await catalog.json();
+  const { subscriptions, departments } = await catalog.json();
   const drafts = subscriptions.filter(item => item.status === 'draft' && !item.isDemo);
   assert.ok(drafts.length >= 49, 'Draft subscriptions missing from the catalog');
 
@@ -116,12 +116,19 @@ test('live Draft estimates and November SAMPLE postings render separately in a G
   assert.deepEqual(novemberOverview.totals.unallocated, []);
   assert.deepEqual(decemberOverview.totals.posted, []);
   assert.deepEqual(decemberOverview.totals.unallocated, []);
+  const recordedLines = db('subscription_cost_allocations').where('data_class', 'sample')
+    .whereIn('posting_id', recordedSamples.map(row => row.id));
+  const [lineCount, totals, scopedTotals] = await Promise.all([
+    recordedLines.clone().count('* as total').first(),
+    recordedLines.clone().select('currency').sum('amount as amount').groupBy('currency').orderBy('currency'),
+    recordedLines.clone().whereNotNull('buh_id').select('buh_id as buhId', 'currency').sum('amount as amount')
+      .groupBy('buh_id', 'currency').orderBy('currency'),
+  ]);
+  assert.ok(recordedSamples.length > 0 && Number(lineCount.total) > 0);
   assert.deepEqual(novemberOverview.sample, {
-    dataClass: 'sample', month, subscriptionMonthCount: 10, lineCount: 15,
-    totals: [{ currency: 'INR', amount: '63333.33' }, { currency: 'USD', amount: '490.00' }],
+    dataClass: 'sample', month, subscriptionMonthCount: recordedSamples.length, lineCount: Number(lineCount.total), totals,
   });
   const sampleItems = novemberOverview.items.filter(item => item.sample);
-  assert.equal(recordedSamples.length, 10);
   assert.equal(sampleItems.length, recordedSamples.length);
   const bySubscription = new Map(recordedSamples.map(row => [Number(row.subscription_id), Number(row.id)]));
   for (const item of sampleItems) {
@@ -131,8 +138,9 @@ test('live Draft estimates and November SAMPLE postings render separately in a G
     assert.deepEqual(item.posted, []);
     assert.deepEqual(item.unallocated, []);
     assert.ok(item.sample.amounts.length);
+    assert.equal(item.sample.items.length, item.sample.lineCount);
   }
-  assert.equal(sampleItems.reduce((total, item) => total + item.sample.lineCount, 0), 15);
+  assert.equal(sampleItems.reduce((total, item) => total + item.sample.lineCount, 0), Number(lineCount.total));
   assert.deepEqual(decemberOverview.sample, {
     dataClass: 'sample', month: december, subscriptionMonthCount: 0, lineCount: 0, totals: [],
   });
@@ -142,6 +150,12 @@ test('live Draft estimates and November SAMPLE postings render separately in a G
   const browser = await chromium.launch({ channel: 'chrome' });
   t.after(() => browser.close());
   const page = await browser.newPage();
+  page.on('pageerror', error => t.diagnostic('Browser error: ' + error.message));
+  page.on('response', response => {
+    if (response.status() >= 500 && response.url().startsWith(origin + '/')) {
+      t.diagnostic('Browser HTTP ' + response.status() + ' ' + new URL(response.url()).pathname);
+    }
+  });
   await page.route('**/api/v1/**', async route => {
     const browserRequest = route.request();
     const url = new URL(browserRequest.url());
@@ -166,8 +180,20 @@ test('live Draft estimates and November SAMPLE postings render separately in a G
   const breakdown = page.getByRole('complementary', { name: 'Department Cost Breakdown', exact: true });
   const samplePanel = breakdown.getByRole('region', { name: 'Illustrative allocation', exact: true });
   const sampleNotice = samplePanel.getByText('Illustrative \u2014 not officially posted', { exact: true });
-  const postedSummary = page.getByText('Official Posted Cost', { exact: true }).locator('..');
-  const sampleTotals = ['INR 63,333.33', 'USD 490.00'];
+  const summary = page.locator('dl[aria-label="Cost allocation summary"]');
+  const postedSummary = summary.getByText('Posted Cost', { exact: true }).locator('..');
+  const postedAmounts = postedSummary.locator('.allocation-money-line');
+  const demoTag = postedSummary.getByText('DEMO', { exact: true });
+  const formatAmount = new Intl.NumberFormat('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const displayTotals = rows => rows.map(({ currency, amount }) => currency + ' ' + formatAmount.format(Number(amount)));
+  const sampleTotals = displayTotals(totals);
+
+  await page.getByLabel('Allocation month').fill(december);
+  const projected = breakdown.getByRole('region', { name: 'SAMPLE preview', exact: true });
+  await expect(projected).toBeVisible();
+  await expect(projected.getByRole('list', { name: /SAMPLE preview department split in INR/u })).toBeVisible();
+  await expect(postedSummary.getByText('Not posted', { exact: true })).toBeVisible();
+  await page.getByLabel('Allocation month').fill(month);
 
   async function selectSubscription(subscriptionId) {
     await picker.click();
@@ -175,15 +201,40 @@ test('live Draft estimates and November SAMPLE postings render separately in a G
   }
 
   await expect(sampleNotice).toBeVisible();
+  await expect(postedSummary).toHaveCount(1);
+  await expect(demoTag).toBeVisible();
+  await expect(postedAmounts).toHaveText(sampleTotals);
+  await expect(summary.getByText(/^(Official|SAMPLE) Posted Cost$/u)).toHaveCount(0);
   for (const total of sampleTotals) {
     await expect(samplePanel.getByText(total, { exact: true }).first()).toBeVisible();
-    await expect(postedSummary.getByText(total, { exact: true })).toHaveCount(0);
   }
-  await expect(postedSummary.getByText('Not posted', { exact: true })).toBeVisible();
+
+  await page.locator('summary').getByText('Advanced Filters', { exact: true }).click();
+  const buhFilter = page.getByRole('combobox', { name: 'BUH', exact: true });
+  const buhIds = [...new Set(departments.map(department => department.buhId).filter(id => id != null))];
+  assert.equal(buhIds.length, 7);
+  for (const buhId of buhIds) {
+    await buhFilter.selectOption(String(buhId));
+    const expected = displayTotals(scopedTotals.filter(row => Number(row.buhId) === Number(buhId)));
+    if (expected.length) {
+      await expect(demoTag).toBeVisible();
+      await expect(postedAmounts, 'Posted amounts for BUH ' + buhId).toHaveText(expected);
+    } else {
+      await expect(postedSummary.getByText('Not posted', { exact: true })).toBeVisible();
+      await expect(demoTag).toHaveCount(0);
+    }
+  }
+  await buhFilter.selectOption('');
+  await expect(postedAmounts).toHaveText(sampleTotals);
 
   const sampleItem = sampleItems.find(item => item.sample.departments.length);
   assert.ok(sampleItem, 'No attributed SAMPLE line to verify in the browser');
   await selectSubscription(sampleItem.subscriptionId);
+  const selectedTotals = await recordedLines.clone().where('posting_id', Number(sampleItem.sample.postingId))
+    .select('currency').sum('amount as amount').groupBy('currency').orderBy('currency');
+  const selectedPostedAmounts = displayTotals(selectedTotals);
+  await expect(demoTag).toBeVisible();
+  await expect(postedAmounts).toHaveText(selectedPostedAmounts);
   await expect(sampleNotice).toBeVisible();
   const department = sampleItem.sample.departments[0];
   const departmentList = samplePanel.getByRole('list', { name: 'Illustrative department split in ' + department.currency });
@@ -191,7 +242,8 @@ test('live Draft estimates and November SAMPLE postings render separately in a G
   await page.reload();
   await expect(sampleNotice).toBeVisible();
   await expect(departmentList.getByText(department.name, { exact: true })).toBeVisible();
-  await expect(postedSummary.getByText('Not posted', { exact: true })).toBeVisible();
+  await expect(demoTag).toBeVisible();
+  await expect(postedAmounts).toHaveText(selectedPostedAmounts);
   const ledgerSummary = ledger.locator('details > summary').first();
   await expect(ledgerSummary.locator('..')).toHaveJSProperty('open', false);
   await ledgerSummary.click();
@@ -214,8 +266,12 @@ test('live Draft estimates and November SAMPLE postings render separately in a G
   await expect(sampleLedger.getByText('No sample posting this month', { exact: true })).toBeVisible();
   await expect(sampleLedger.getByRole('table')).toHaveCount(0);
   await expect(postedSummary.getByText('Not posted', { exact: true })).toBeVisible();
+  await expect(demoTag).toHaveCount(0);
+  await expect(postedAmounts).toHaveCount(0);
   await viewNovember.click();
   await expect(sampleNotice).toBeVisible();
+  await expect(demoTag).toBeVisible();
+  await expect(postedAmounts).toHaveText(selectedPostedAmounts);
 
   const rulesTable = page.getByRole('table', { name: 'Allocation Rules', exact: true });
   async function ruleCell(heading) {
@@ -237,6 +293,13 @@ test('live Draft estimates and November SAMPLE postings render separately in a G
     currency: 'INR', amount: '590.00', basis: 'imported_workbook', verified: false,
   });
   assert.deepEqual(rowData(decemberOverview, evolveId).posted, []);
+  const evolveLedger = await get(costPath + '/subscriptions/' + evolveId + '/ledger?month=' + december);
+  assert.equal(evolveLedger.status, 200);
+  const evolveProjection = (await evolveLedger.json()).samplePreview;
+  assert.equal(evolveProjection.dataClass, 'sample');
+  assert.equal(evolveProjection.canPost, false);
+  assert.deepEqual(evolveProjection.items.map(line => [line.bucket, line.departmentId ?? null, line.amount]).sort(),
+    [['allocated', 13, '435.48'], ['unattributed', null, '64.52']]);
 
   const brightlineRow = rowData(novemberOverview, brightline.id);
   assert.equal(brightlineRow.isDemo, true);
@@ -263,14 +326,16 @@ test('live Draft estimates and November SAMPLE postings render separately in a G
   await expect(evolveEstimate).toContainText('INR 590.00');
   await expect(evolveEstimate).toContainText('UNVERIFIED');
   await expect(await ruleCell('Posted')).toHaveText('No posting');
+  await expect(projected.getByText('INR 435.48', { exact: true }).first()).toBeVisible();
+  await expect(projected.getByText('INR 64.52', { exact: true })).toBeVisible();
+  await expect(projected.getByText(evolveProjection.reason, { exact: true })).toBeVisible();
 
   await selectSubscription(claude.id);
   await expect(await ruleCell('Method')).toHaveText('No saved rule');
   await expect(await ruleCell('Posted')).toHaveText('No posting');
   await page.getByLabel('Allocation month').fill(month);
-  const illustrative = page.getByRole('group', { name: 'Illustrative posted', exact: true });
+  const illustrative = page.getByRole('group', { name: 'SAMPLE Posted', exact: true });
   const illustrativeCell = rulesTable.getByRole('cell').filter({ has: illustrative });
-  const formatAmount = new Intl.NumberFormat('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
   for (const { subscriptionId, sample } of sampleItems) {
     await selectSubscription(subscriptionId);
@@ -330,5 +395,5 @@ test('live Draft estimates and November SAMPLE postings render separately in a G
   }
   assert.ok(estimates >= 49, 'Fewer than 49 estimates rendered');
   t.diagnostic(estimates + ' workbook estimates rendered and ' + missing + ' missing-estimate states verified.');
-  t.diagnostic('Verified all 10 November SAMPLE Posted cells against the API. Their 15 lines total INR 63,333.33 and USD 490.00.');
+  t.diagnostic('Verified ' + recordedSamples.length + ' November SAMPLE postings and ' + lineCount.total + ' lines against MySQL.');
 });

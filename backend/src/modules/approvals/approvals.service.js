@@ -7,7 +7,7 @@ const { readMoney } = require('../finance/cost-calculation.service.js');
 const { writeNotifications } = require('../notifications/notification.repository.js');
 const {
   policyKey, requestBy, eligibleUser, eligibleAdmins, readPolicy, readRequests, readRequestDetail,
-  readSubscriptionHistory, readNotifications,
+  readSubscriptionHistory, readNotifications, isDemoRequest,
 } = require('./approvals.repository.js');
 const {
   outcomes, readApprovalId, readUserId, readApprovalQuery, readPolicyInput, readDecision, approvalAmount, approvalCurrency,
@@ -112,7 +112,11 @@ async function appendEvent(db, request, {
     },
     timestamp, remarks, ipAddress, historyId,
   });
-  if (recipients.length) {
+  // SAMPLE (SMP-) requests keep their history and audit rows but never notify anyone.
+  const subscription = request.subscriptionId == null ? null
+    : await db('subscriptions').where('id', request.subscriptionId).first('subscription_reference_id as reference');
+  const sample = /^SMP-/u.test(subscription?.reference ?? '');
+  if (recipients.length && !sample) {
     await writeNotifications(db, {
       recipientIds: recipients,
       type: action === 'submitted' || action === 'resubmitted' ? 'approval_requested' : action,
@@ -200,6 +204,9 @@ function createApprovalsService({ database = getDatabase } = {}) {
       if (!await canDecideFor(db, actor, { lock: true })) throw forbidden();
     }
     if (request.status !== 'pending') throw conflict('APPROVAL_ALREADY_FINALIZED', 'This request is no longer pending.');
+    if (await isDemoRequest(db, request.id)) {
+      throw conflict('DEMO_APPROVAL_READ_ONLY', 'Demo approval history is read-only.');
+    }
     const remarks = readDecision(body, outcome);
 
     if (request.requestType === 'renewal') {
@@ -274,6 +281,9 @@ function createApprovalsService({ database = getDatabase } = {}) {
         const request = { id: null, requestType: 'subscription', subscriptionId: id, renewalId: null, termId: null,
           requesterId: actor.id, ...prepared };
         if (!requiresApproval(policy, request.requestedAmount, request.currency, { importedPurchase })) {
+          if (request.snapshot.domainPurchase) {
+            throw conflict('DOMAIN_ACTIVATION_REQUIRED', 'Use Verify & Activate for a domain purchase that does not require approval.');
+          }
           await activateSubmittedSubscription(db, request, actor.id);
           await writeAudit(db, {
             actorId: actor.id, moduleName: 'subscriptions', action: 'activated_by_approval_policy', recordId: id,

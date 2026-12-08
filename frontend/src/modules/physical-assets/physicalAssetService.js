@@ -1,7 +1,7 @@
 import { physicalAssetApi } from '../../api/physicalAsset.api.js';
 import { vendorApi } from '../../api/vendor.api.js';
 import { emptyAssetData, previewKinds } from './physicalAssetData.js';
-import { assetPayload, mapAsset, mapLookups, mapRecords, masterPayload, procurementPayload } from './physicalAssetMapping.js';
+import { assetPayload, mapAsset, mapLookups, mapRecords, masterPayload, procurementPayload, warrantyPayload } from './physicalAssetMapping.js';
 
 const nextPreviewId = (items, kind) => {
     let sequence = items.length + 1;
@@ -14,20 +14,24 @@ const nextPreviewId = (items, kind) => {
 export function createPhysicalAssetStore({ api = physicalAssetApi, vendors = vendorApi, initialData } = {}) {
     let data = initialData ?? emptyAssetData();
     const listeners = new Set();
+    let loadVersion = 0;
+
     function publish(next) {
         data = next;
         listeners.forEach(listener => listener());
     }
 
     async function load(signal) {
-        if (data.status !== 'ready') publish({ ...data, status: 'loading', error: '' });
+        if (signal?.aborted) return;
+        const version = ++loadVersion;
+        publish({ ...data, status: 'loading', error: '' });
         try {
             const [lookups, assets, records] = await Promise.all([api.lookups(signal), api.listAssets(signal), api.records(signal)]);
-            if (signal?.aborted) return;
+            if (signal?.aborted || version !== loadVersion) return;
             publish({ ...data, ...mapLookups(lookups), assets: assets.map(mapAsset),
                 records: { ...data.records, ...mapRecords(records) }, status: 'ready', error: '' });
         } catch (error) {
-            if (signal?.aborted || error?.name === 'CanceledError') return;
+            if (signal?.aborted || version !== loadVersion || error?.name === 'CanceledError') return;
             publish({ ...data, status: 'error', error: error.message || 'Could not load physical assets.' });
         }
     }
@@ -51,7 +55,19 @@ export function createPhysicalAssetStore({ api = physicalAssetApi, vendors = ven
         },
         assignAsset: async (recordId, payload) => afterWrite(await api.assignAsset(recordId, payload)),
         returnAsset: async (recordId, payload) => afterWrite(await api.returnAsset(recordId, payload)),
-        saveProcurement: async values => afterWrite(await api.createProcurement(procurementPayload(values))),
+        async saveProcurement(values, draftId) {
+            const payload = procurementPayload(values);
+            return afterWrite(draftId == null ? await api.createProcurement(payload) : await api.updateProcurement(draftId, payload));
+        },
+        async saveWarranty(record, id) {
+            const asset = data.assets.find(item => item.id === record.assetId);
+            if (!asset?.recordId) throw new Error('Select a registered asset.');
+            const payload = warrantyPayload(record, asset.recordId);
+            return afterWrite(id == null ? await api.createWarranty(payload) : await api.updateWarranty(id, payload));
+        },
+        warrantyDocuments: (id, signal) => api.warrantyDocuments(id, signal),
+        uploadWarrantyDocument: (id, file) => api.uploadWarrantyDocument(id, file),
+        downloadWarrantyDocument: (id, documentId) => api.downloadWarrantyDocument(id, documentId),
         // New vendors go through the existing Vendor API; the reload brings them into the active vendor list.
         addVendor: async payload => afterWrite(await vendors.addVendor(payload)),
         assetHistory: async (recordId, signal) => (await api.getAsset(recordId, signal)).history,

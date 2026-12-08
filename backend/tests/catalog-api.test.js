@@ -583,8 +583,8 @@ test('vendor reads normalize posted recurring costs and require complete verifie
     { ...yearly, billingCycle: 'quarterly', currency: 'inr', totalAmount: '35400.00', taxAmount: '5400.00' },
     { ...yearly, billingCycle: 'monthly', currency: 'USD', totalAmount: '118.00', taxAmount: '18.00' },
     { ...yearly, billingCycle: 'one_time', monthlyEquivalent: '1000.00' },
-    { ...yearly, vendorId: 2 },
-    { vendorId: 2, billingCycle: 'yearly', currency: null },
+    { ...yearly, vendorId: 2, isDemo: 1 },
+    { vendorId: 2, billingCycle: 'yearly', currency: null, isDemo: 0 },
     { ...yearly, vendorId: 3, billingCycle: 'one_time', monthlyEquivalent: null },
     { ...yearly, vendorId: 4, monthlyEquivalent: '0.00' },
   ];
@@ -647,6 +647,9 @@ test('vendor reads normalize posted recurring costs and require complete verifie
   assert.deepEqual(items.map(item => item.monthlyCost), [verified, null, null, [{ currency: 'INR', amount: '0.00' }], null, null]);
   assert.equal(items[4].draftSubscriptionCount, 1);
   assert.deepEqual(items.map(item => item.verifiedMonthlyCost), items.map(item => item.monthlyCost));
+  assert.deepEqual(items.map(item => item.demoMonthlyCost), [
+    null, [{ currency: 'INR', amount: '10000.00' }], null, null, null, null,
+  ]);
   assert.deepEqual(items.map(item => [item.sourceMonthlyEstimate, item.sourceEstimateSubscriptionCount,
     item.costUnavailableSubscriptionIds, item.sampleSubscriptionCount]), [
     [null, 0, [], 0],
@@ -673,7 +676,8 @@ test('vendor reads normalize posted recurring costs and require complete verifie
   const { item } = await detail.json();
   assert.deepEqual(item.monthlyCost, verified);
   assert.deepEqual(item.subscriptions.map(row => row.cost), [
-    { currency: 'INR', totalAmount: '141600.00', monthlyEquivalent: '10000.00' }, null,
+    { currency: 'INR', totalAmount: '141600.00', monthlyEquivalent: '10000.00' },
+    { currency: 'INR', totalAmount: '141600.00', monthlyEquivalent: '10000.00' },
   ]);
   assert.deepEqual(item.subscriptions.map(row => [row.isSample, row.sourceEstimate]), [[false, null], [true, null]]);
 });

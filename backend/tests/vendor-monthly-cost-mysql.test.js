@@ -162,13 +162,25 @@ test('main MySQL read-only: selected subscriptions keep verified, estimated, sam
           metadata: readDraftNotes(row.internalNotes).metadata }).reason ?? 'estimated';
         (statuses[status] ??= []).push(id);
       }
-      assert.deepEqual(statuses.sample, [75, 76, 77, 78, 79, 80, 81]);
-      assert.deepEqual(statuses.missing, [48, 82]);
+      assert.deepEqual(statuses.sample, [75, 76, 77, 78, 79, 80, 81, 82]);
+      assert.deepEqual(statuses.missing, [48]);
       assert.equal(statuses.estimated.length, 49);
       assert.equal(statuses.verified, undefined, 'No real subscription is activated yet.');
 
       // Vendor totals equal the sum of their subscriptions' estimates, per currency.
       const vendors = await createCatalogRepository(() => trx).listVendors({});
+      const namedVendors = new Map(vendors.map(vendor => [vendor.vendorName, vendor]));
+      assert.deepEqual([
+        ['Brightline Software', namedVendors.get('Brightline Software')],
+        ['Kestrel Security Systems', namedVendors.get('Kestrel Security Systems')],
+        ['Lumen Analytics Inc', namedVendors.get('Lumen Analytics Inc')],
+        ['BROWNARC ENTERPRISES PRIVATE LIMITED', namedVendors.get('BROWNARC ENTERPRISES PRIVATE LIMITED')],
+      ].map(([name, vendor]) => [name, vendor.subscriptionCount, vendor.verifiedMonthlyCost, vendor.demoMonthlyCost]), [
+        ['Brightline Software', 2, null, [{ currency: 'INR', amount: '33750.00' }]],
+        ['Kestrel Security Systems', 1, null, [{ currency: 'INR', amount: '7500.00' }]],
+        ['Lumen Analytics Inc', 1, null, [{ currency: 'INR', amount: '15000.00' }]],
+        ['BROWNARC ENTERPRISES PRIVATE LIMITED', 0, null, null],
+      ]);
       const rows = await trx('subscriptions').whereIn('status', ['draft', 'pending_approval']).select('id', 'vendor_id as vendorId', 'status', 'internal_notes as internalNotes');
       for (const vendor of vendors) {
         const estimates = [];

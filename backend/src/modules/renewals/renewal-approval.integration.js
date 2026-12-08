@@ -34,7 +34,8 @@ function renewalApprovalView(row, request, principal) {
     approvalRequestId: canViewRequest ? request?.id ?? null : null, approvalRequestStatus: request?.status ?? null,
     canSubmit: canReview && Number(row.workflowVersion) === 1 && row.renewalStatus === 'review_required'
       && row.previousFinancialPeriodId != null,
-    canComplete: row.current && !row.isDemo && renewableSubscription(row.subscriptionStatus) && row.renewalStatus === 'renewal_approved'
+    canComplete: row.current && !row.isDemo && !row.isDomain && renewableSubscription(row.subscriptionStatus)
+      && row.renewalStatus === 'renewal_approved'
       && Number(row.workflowVersion) === 1 && request?.decisionActorId != null && request.decisionAt != null
       && Number(request.decisionActorId) === Number(row.decidedBy) && linkedApproval,
   };

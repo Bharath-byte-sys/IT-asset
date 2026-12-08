@@ -267,12 +267,17 @@ function createSubscriptionDocumentService({ database = getDatabase, settings = 
         if (filters.documentType) list.where('d.document_type', filters.documentType);
         if (filters.relatedRecordId) list.where('d.' + targetColumns[filters.documentType], filters.relatedRecordId);
         const [rows, targets] = await Promise.all([list, getTargets(db, subscriptionId, types)]);
-        const canUpload = filters.documentType ? types.includes(filters.documentType) : types.length > 0;
-        const uploadBlocker = canUpload ? null : subscription.status === 'archived'
-          ? 'Archived subscriptions retain read access to their documents.'
-          : filters.documentType === 'financial_adjustment'
-            ? 'An authorized administrator can upload financial adjustment evidence.'
-            : 'A staff member authorized to update this subscription can upload documents.';
+        const hasWriteAccess = filters.documentType ? types.includes(filters.documentType) : types.length > 0;
+        const targetAvailable = filters.relatedRecordId == null ||
+          targets[filters.documentType]?.some(target => target.id === filters.relatedRecordId) === true;
+        const canUpload = hasWriteAccess && targetAvailable;
+        let uploadBlocker = null;
+        if (subscription.status === 'archived') uploadBlocker = 'Archived subscriptions retain read access to their documents.';
+        else if (!hasWriteAccess) uploadBlocker = filters.documentType === 'financial_adjustment'
+          ? 'An authorized administrator can upload financial adjustment evidence.'
+          : 'A staff member authorized to update this subscription can upload documents.';
+        else if (!targetAvailable) uploadBlocker = rows.some(row => row.data_class === SAMPLE)
+          ? 'SAMPLE documents are read-only.' : 'The selected record is unavailable for document uploads.';
         return { items: rows.map(publicDocument), actions: { upload: canUpload }, uploadBlocker,
           options: { maxBytes, mimeTypes: MIME_TYPES, targets, allowedDocumentTypes: types } };
       });
@@ -307,7 +312,7 @@ function createSubscriptionDocumentService({ database = getDatabase, settings = 
           }
           const target = await targetValues(tx, subscriptionId, documentType, relatedRecordId);
           // The subscription lock makes file retries safe without a new unique index.
-          const existing = await documents(tx).where({
+          const existing = await officialOnly(documents(tx), 'd').where({
             'd.subscription_id': subscriptionId, 'd.document_type': documentType, 'd.mime_type': mimeType,
             'd.sha256': checksum, ['d.' + targetColumns[documentType]]: relatedRecordId ?? null,
           }).orderBy('d.id').first();
@@ -340,4 +345,4 @@ function createSubscriptionDocumentService({ database = getDatabase, settings = 
   };
 }
 
-module.exports = { createSubscriptionDocumentService, readDocumentSettings };
+module.exports = { createSubscriptionDocumentService, readDocumentSettings, writePrivateFile, loadPrivateFile };

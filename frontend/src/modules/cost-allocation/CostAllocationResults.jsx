@@ -2,7 +2,7 @@ import { SampleNotice } from '../finance/SampleBadge.jsx';
 import {
     BadgeCheck, CalendarClock, ClipboardCheck, CreditCard, Package, Users,
 } from 'lucide-react';
-import { useEffect, useId, useRef, useState } from 'react';
+import { useId, useRef, useState } from 'react';
 import { costAllocationApi } from '../../api/cost-allocation.api.js';
 import { AdminDataTable } from '../admin/records/AdminDataTable.jsx';
 import { formatSubscriptionMoney, subscriptionBillingLabel } from '../admin/records/subscriptionPresentation.js';
@@ -400,7 +400,7 @@ const monthActions = {
 
 // Labelled SAMPLE posting for the same month: display only, never part of the official ledger or its actions.
 function SampleLedger({ sample, month, headingId }) {
-    const statuses = { posted: 'Posted (sample)', closed: 'Locked (sample)', unposted: 'No sample posting this month' };
+    const statuses = { posted: 'SAMPLE Posted', closed: 'SAMPLE Posted and locked', unposted: 'No sample posting this month' };
     return <section className="sample-section" aria-label="Sample ledger" data-testid="sample-ledger">
         <SampleNotice label={sample.label}/>
         <dl className="admin-records-details allocation-card-body allocation-ledger-metadata">
@@ -416,25 +416,48 @@ function SampleLedger({ sample, month, headingId }) {
     </section>;
 }
 
-export function LedgerDetails({ query, revision, canManage, handleSessionError, onUpdated }) {
+export function SamplePostingAction({ query, handleSessionError, onUpdated }) {
+    const mutationLock = useRef(false);
+    const [confirming, setConfirming] = useState(false);
+    const [pending, setPending] = useState(false);
+
+    async function submit() {
+        if (mutationLock.current) return;
+        mutationLock.current = true;
+        setPending(true);
+        try {
+            await costAllocationApi.postSampleMonth(query.id, query.month);
+            setConfirming(false);
+            onUpdated(query);
+        } catch (failure) {
+            if (!handleSessionError(failure)) {
+                setConfirming(false);
+                onUpdated(query, failure.message || 'Could not confirm the SAMPLE posting. Check the ledger before retrying.');
+            }
+        } finally {
+            mutationLock.current = false;
+            setPending(false);
+        }
+    }
+
+    return <>
+        {confirming ? <>
+            <p>Save the fictional SAMPLE allocation for {query.month}.</p>
+            <div className="allocation-row-actions">
+                <button type="button" className="admin-records-button admin-records-primary" disabled={pending}
+                    onClick={submit}>Confirm SAMPLE posting</button>
+                <button type="button" className="admin-records-button" disabled={pending}
+                    onClick={() => setConfirming(false)}>Cancel</button>
+            </div>
+        </> : <button type="button" className="admin-records-button admin-records-primary"
+            onClick={() => setConfirming(true)}>Post SAMPLE Month</button>}
+    </>;
+}
+
+export function LedgerDetails({ query, ledger, canManage, handleSessionError, onUpdated, onRetry }) {
     const ledgerHeading = useId();
     const mutationLock = useRef(false);
-    const [attempt, setAttempt] = useState(0);
-    const [result, setResult] = useState(null);
     const [operation, setOperation] = useState(null);
-
-    useEffect(() => {
-        if (!query) return;
-        const controller = new AbortController();
-        void costAllocationApi.ledger(query.id, query.month, controller.signal).then(data => {
-            if (!controller.signal.aborted) setResult({ query, attempt, revision, data });
-        }).catch(error => {
-            if (!controller.signal.aborted && !handleSessionError(error)) setResult({ query, attempt, revision, error });
-        });
-        return () => controller.abort();
-    }, [handleSessionError, attempt, query, revision]);
-
-    const ledger = result?.query === query && result.attempt === attempt && result.revision === revision ? result : null;
     const actions = ledger?.data?.actions;
     const availableAction = canManage && (actions?.post === true ? monthActions.post : actions?.close === true ? monthActions.close : null);
     const current = operation?.query === query ? operation : null;
@@ -458,7 +481,7 @@ export function LedgerDetails({ query, revision, canManage, handleSessionError, 
         } catch (error) {
             if (!handleSessionError(error)) {
                 setOperation({ query, error: error.message || 'The month change could not be confirmed. Check the ledger before retrying.' });
-                setAttempt(value => value + 1);
+                onRetry();
             }
         } finally {
             mutationLock.current = false;
@@ -474,7 +497,7 @@ export function LedgerDetails({ query, revision, canManage, handleSessionError, 
         </div>
         {!ledger && <p className="allocation-status" role="status">Loading official ledger&hellip;</p>}
         {ledger?.error && <AllocationRequestError error={ledger.error} subject="the monthly ledger"
-            retry={() => setAttempt(value => value + 1)}/>}
+            retry={onRetry}/>}
         {ledger?.data && (ledger.data.items.length || ledger.data.postingId != null
             ? <>
                 <dl className="admin-records-details allocation-card-body allocation-ledger-metadata">

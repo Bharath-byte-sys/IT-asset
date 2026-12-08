@@ -70,41 +70,20 @@
 
 .admin-sidebar-header .admin-brand { flex: 1; }
 
-.admin-sidebar-toggle {
-  flex: none;
-  display: grid;
-  place-items: center;
-  width: 32px;
-  height: 32px;
-  margin-inline-end: 12px;
-  padding: 0;
-  color: var(--ui-muted);
-  background: transparent;
-  border: 1px solid var(--admin-border);
-  border-radius: var(--ui-radius-sm);
-  cursor: pointer;
-}
-
-.admin-sidebar-toggle:hover {
-  color: var(--ui-text);
-  background: var(--ui-hover);
-}
-
-.admin-shell--collapsed .admin-desktop-sidebar .admin-sidebar-header {
-  flex-direction: column;
-  padding-bottom: 5px;
-}
-
-.admin-shell--collapsed .admin-desktop-sidebar .admin-sidebar-toggle { margin-inline-end: 0; }
-
 .admin-brand {
   display: flex;
   align-items: center;
   gap: 11px;
   min-height: 79px;
+  width: 100%;
   padding: 0 17px;
   color: inherit;
+  background: transparent;
+  border: 0;
+  font: inherit;
+  text-align: left;
   text-decoration: none;
+  cursor: pointer;
 }
 
 .admin-brand:focus-visible { outline-offset: -4px; }

@@ -1,5 +1,5 @@
 import { useId, useState } from 'react';
-import { ChevronDown, PanelLeftClose, PanelLeftOpen, ShieldCheck } from 'lucide-react';
+import { ChevronDown, ShieldCheck } from 'lucide-react';
 import { Link, NavLink } from 'react-router-dom';
 export function AdminSidebar({ layout, activePage, collapsed = false, onToggleCollapse, onNavigate }) {
     const { home, navigation, workspaceLabel, navigationLabel } = layout;
@@ -21,15 +21,15 @@ export function AdminSidebar({ layout, activePage, collapsed = false, onToggleCo
     }
     return (<div className="admin-sidebar-inner">
       <div className="admin-sidebar-header">
-        <Link className="admin-brand" to={home} aria-label="IT Asset Management home" onClick={onNavigate}>
-          <span className="admin-brand-mark"><ShieldCheck size={23} strokeWidth={1.8} aria-hidden="true"/></span>
-          <span className="admin-brand-label"><strong>IT Asset Management</strong><small>{workspaceLabel}</small></span>
-        </Link>
-        {onToggleCollapse && <button type="button" className="admin-sidebar-toggle"
+        {onToggleCollapse ? <button type="button" className="admin-brand"
             aria-label={collapseLabel} title={collapseLabel} aria-controls={id + '-links'}
             aria-expanded={!collapsed} onClick={onToggleCollapse}>
-            {collapsed ? <PanelLeftOpen size={17} aria-hidden="true"/> : <PanelLeftClose size={17} aria-hidden="true"/>}
-        </button>}
+          <span className="admin-brand-mark"><ShieldCheck size={23} strokeWidth={1.8} aria-hidden="true"/></span>
+          <span className="admin-brand-label"><strong>IT Asset Management</strong><small>{workspaceLabel}</small></span>
+        </button> : <Link className="admin-brand" to={home} aria-label="IT Asset Management home" onClick={onNavigate}>
+          <span className="admin-brand-mark"><ShieldCheck size={23} strokeWidth={1.8} aria-hidden="true"/></span>
+          <span className="admin-brand-label"><strong>IT Asset Management</strong><small>{workspaceLabel}</small></span>
+        </Link>}
       </div>
       <nav className="admin-nav" id={id + '-links'} aria-label={navigationLabel}>
         {navigation.map(({ label, icon: Icon, pages }, index) => {

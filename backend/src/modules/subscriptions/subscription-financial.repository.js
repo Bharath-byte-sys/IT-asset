@@ -1,8 +1,30 @@
 'use strict';
-const { officialOnly } = require('../finance/financial-data-class.js');
+const { officialOn, officialOnly } = require('../finance/financial-data-class.js');
 
 const { AuthError } = require('../auth/auth.service.js');
 const { calculatePurchaseAmounts } = require('../finance/cost-calculation.service.js');
+const { dateColumn } = require('../finance/financial-read.service.js');
+
+async function domainInvoiceEvidence(db, id, { amount, currency, invoiceId, documentId, lock = false } = {}) {
+  const query = officialOnly(db('subscription_invoices as i'), 'i')
+    .join('subscription_documents as d', join => {
+      join.on('d.invoice_id', '=', 'i.id').andOn('d.subscription_id', '=', 'i.subscription_id')
+        .andOnVal('d.document_type', '=', 'invoice');
+      officialOn(join, 'd');
+    })
+    .where('i.subscription_id', id)
+    .where('i.invoice_date', '>=', '1000-01-01').where('i.invoice_date', '<=', db.raw('UTC_DATE()'))
+    .whereRaw("CHAR_LENGTH(TRIM(i.invoice_number)) > 0 AND REGEXP_LIKE(i.currency, '^[A-Z]{3}$', 'c')")
+    .where('i.invoice_amount', '>=', 0)
+    .orderBy('i.id').orderBy('d.id')
+    .first('i.id', 'i.invoice_number as number', dateColumn(db, 'i.invoice_date', 'date'),
+      'i.currency', 'i.invoice_amount as amount', 'd.id as documentId', 'd.sha256');
+  if (amount != null) query.where('i.invoice_amount', amount);
+  if (currency != null) query.where('i.currency', currency);
+  if (invoiceId != null) query.where('i.id', invoiceId);
+  if (documentId != null) query.where('d.id', documentId);
+  return lock ? query.forShare() : query;
+}
 
 // A price is usable only when exactly one saved period is currently effective.
 function currentFinancialRecord(db) {
@@ -36,4 +58,4 @@ async function appendFinancialPeriod(db, subscriptionId, values) {
   return db('subscription_financial_history').insert(values);
 }
 
-module.exports = { appendFinancialPeriod, calculatePurchaseAmounts, closeOpenFinancialPeriod, currentFinancialRecord };
+module.exports = { appendFinancialPeriod, calculatePurchaseAmounts, closeOpenFinancialPeriod, currentFinancialRecord, domainInvoiceEvidence };

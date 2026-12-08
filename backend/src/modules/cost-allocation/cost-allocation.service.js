@@ -17,6 +17,7 @@ const { isSeatlessPurchase, isWorkbookPurchase, openingPurchaseSource } = requir
 const { currentFinancialRecord } = require('../subscriptions/subscription-financial.repository.js');
 const { createCostAllocationRepository, requireCompletedMonth } = require('./cost-allocation.repository.js');
 const { readMonthBody, readMonthQuery, readRule } = require('./cost-allocation.validation.js');
+const { buildSamplePreview } = require('./cost-allocation-sample.js');
 
 const fixtureApprovalPrefix = 'DASHBOARD-FIXTURE-NOT-ACTUAL-';
 
@@ -227,7 +228,7 @@ function sampleOverview(rows, month) {
       moneyTotals(lines.filter(line => line.bucket === bucket)).map(amount => ({ ...amount, bucket })));
     byId.set(id, {
       sampleMonths: [...months].sort(),
-      sample: posting && { ...posting, lineCount: lines.length, amounts, departments: attributionRollups(lines).departments },
+      sample: posting && { ...posting, lineCount: lines.length, amounts, items: lines, departments: attributionRollups(lines).departments },
     });
   }
   return {
@@ -263,7 +264,7 @@ function recordedMonthlyEstimate(period) {
 // Keep recorded monthly equivalents separate from amounts recognized in an approved posting.
 async function readOverview(db, repository, month) {
   const subscriptions = await planningRows(db)
-    .select('s.id', 's.status', db.raw('?? AS isDemo', [demoCondition(db)]));
+    .select('s.id', 's.status', 's.department_id as departmentId', db.raw('?? AS isDemo', [demoCondition(db)]));
   const ids = subscriptions.map(row => Number(row.id));
   const isDemo = new Map(subscriptions.map(row => [Number(row.id), Boolean(Number(row.isDemo))]));
   const [[{ today }]] = await db.raw("SELECT DATE_FORMAT(UTC_DATE(), '%Y-%m-%d') AS today");
@@ -286,7 +287,7 @@ async function readOverview(db, repository, month) {
   const periodsBySubscription = groupFinancialPeriods(periods);
   const samplePeriodsBySubscription = groupFinancialPeriods(samplePeriods);
   const monthById = new Map(months.map(row => [row.subscriptionId, row]));
-  const items = subscriptions.map(subscription => {
+  const items = await Promise.all(subscriptions.map(async subscription => {
     const id = Number(subscription.id);
     const subscriptionStatus = subscription.status;
     const isSample = isDemo.get(id);
@@ -316,12 +317,17 @@ async function readOverview(db, repository, month) {
     const unallocated = posted.map(({ currency }) => ({
       currency, amount: sumMoney(amounts.filter(row => row.currency === currency && row.bucket !== 'allocated').map(row => row.amount)),
     }));
+    const sampleEntry = samplesBySubscription.get(id);
+    const projected = sampleEntry?.sample ? null : await buildSamplePreview(db, { id, departmentId: subscription.departmentId, month, today,
+      periods: samplePeriodsBySubscription.get(id) ?? [], rules: rules.filter(rule => rule.subscriptionId === id) });
     return {
       subscriptionId: id, isDemo: isSample, isOfficial, legacy, monthStatus: status, approvalReference, postedAt, closedAt,
+      ...(projected && { samplePreview: { ...projected, rollups: attributionRollups(projected.items) } }),
       estimate, estimateIssue, posted, unallocated, unverifiedEstimate, sampleEstimate, sampleEstimateIssue,
-      ...(samplesBySubscription.get(id) ?? { sampleMonths: [], sample: null }),
+      ...(isOfficial && { postedItems: amounts.map(({ postingId, ...line }) => line) }),
+      ...(sampleEntry ?? { sampleMonths: [], sample: null }),
     };
-  });
+  }));
   return {
     month, asOf, rules, items, sample, sampleMonths,
     totals: {
@@ -376,6 +382,16 @@ function createCostAllocationService({
         'Monthly posting and closing require an approved accounting policy.');
     }
     return reference.trim();
+  }
+
+  async function previewSample(trx, subscription, month, posted) {
+    if (!sampleDataEnabled() || posted?.postedAt) return null;
+    const id = subscription.id;
+    const [[{ today }]] = await trx.raw("SELECT DATE_FORMAT(UTC_DATE(), '%Y-%m-%d') AS today");
+    const periods = await periodRows(trx, [id], SAMPLE).where('t.data_class', SAMPLE);
+    if (!periods.length) return null;
+    return buildSamplePreview(trx, { id, departmentId: subscription.departmentId, month, today, periods,
+      rules: await rulesFor(trx, id), posted });
   }
 
   async function buildPosting(trx, id, month, approvalReference, subscription) {
@@ -465,7 +481,9 @@ function createCostAllocationService({
         const ledger = await repository(() => trx).readMonth(id, month, trx);
         const actions = includeActions ? await monthActions(trx, id, month, subscription, ledger) : null;
         const sample = await repository(() => trx).readSampleMonth?.(id, month, trx) ?? null;
-        return { ...ledger, sample: sample && { ...sample, rollups: attributionRollups(sample.items) }, isOfficial: hasOfficialPosting(ledger, subscription.isDemo, ledger.items), isDemo: subscription.isDemo,
+        const projected = await previewSample(trx, subscription, month, sample);
+        return { ...ledger, ...(projected && { samplePreview: { ...projected, canPost: canManage && projected.canPost,
+          rollups: attributionRollups(projected.items) } }), sample: sample && { ...sample, rollups: attributionRollups(sample.items) }, isOfficial: hasOfficialPosting(ledger, subscription.isDemo, ledger.items), isDemo: subscription.isDemo,
           rollups: attributionRollups(ledger.items), ...(actions && {
           actions: canManage ? actions : { ...actions, post: false, close: false },
         }) };
@@ -478,6 +496,16 @@ function createCostAllocationService({
       const approvalReference = await requirePolicy(id, month);
       return safe(() => repository(database).postMonth(id, month, actorId, async trx =>
         buildPosting(trx, id, month, approvalReference, await readSubscription(trx, id)), audit));
+    },
+    async postSample(rawId, body, rawActorId, audit) {
+      const id = readSubscriptionId(rawId);
+      const actorId = readSubscriptionId(rawActorId);
+      const month = readMonthBody(body);
+      return safe(async () => {
+        const posted = await repository(database).postSampleMonth(id, month, actorId, async trx =>
+          previewSample(trx, await readSubscription(trx, id), month), audit);
+        return { ...posted, rollups: attributionRollups(posted.items) };
+      });
     },
     async close(rawId, body, rawActorId, audit) {
       const id = readSubscriptionId(rawId);

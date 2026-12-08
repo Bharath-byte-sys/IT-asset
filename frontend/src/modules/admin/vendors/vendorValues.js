@@ -63,32 +63,36 @@ export function sourceEstimateState(vendor) {
 
 export const estimatedBadge = 'Estimated';
 
-// Monthly Cost: the posted cost of Active subscriptions plus, until they are activated, the prices saved on Drafts.
-// Currencies stay separate; an amount that includes Draft prices carries the Estimated badge.
+// Keep official, DEMO and estimated amounts separate; currencies stay grouped within each source.
 export function monthlyCostState(vendor) {
     const verified = vendor.verifiedMonthlyCost ?? vendor.monthlyCost ?? [];
+    const demo = vendor.demoMonthlyCost ?? [];
     const estimate = vendor.sourceMonthlyEstimate ?? [];
-    if (!estimate.length) return verifiedCostState(vendor);
-    const totals = new Map();
-    for (const { currency, amount } of [...verified, ...estimate]) {
-        const [whole, fraction = ''] = String(amount).split('.');
-        totals.set(currency, (totals.get(currency) ?? 0n) + BigInt(whole + fraction.padEnd(2, '0').slice(0, 2)));
-    }
-    const combined = [...totals.keys()].sort().map(currency => {
-        const cents = String(totals.get(currency)).padStart(3, '0');
-        return { currency, amount: cents.slice(0, -2) + '.' + cents.slice(-2) };
+    if (!verified.length && !demo.length && !estimate.length) return verifiedCostState(vendor);
+    const costGroups = [];
+    if (verified.length) costGroups.push({ badge: 'OFFICIAL', text: monthlyCostText(verified) });
+    if (demo.length) costGroups.push({
+        badge: 'DEMO', text: monthlyCostText(demo), note: 'Sample data, excluded from official reporting',
     });
-    const count = vendor.sourceEstimateSubscriptionCount ?? 0;
-    const missing = vendor.costUnavailableSubscriptionIds ?? [];
-    return {
-        text: monthlyCostText(combined), badge: estimatedBadge,
-        note: [
-            (verified.length ? 'Includes ' : 'From ') + 'the unverified price saved on ' + plural(count, 'Draft subscription')
+    if (estimate.length) {
+        const estimateState = sourceEstimateState(vendor);
+        const count = vendor.sourceEstimateSubscriptionCount ?? 0;
+        const missing = vendor.costUnavailableSubscriptionIds ?? [];
+        const note = [
+            (verified.length || demo.length ? 'Estimate from the unverified price saved on ' : 'From the unverified price saved on ')
+                + plural(count, 'Draft subscription')
                 + '; it becomes the confirmed cost once the purchase is approved and activated',
             missing.length ? 'No price saved for subscription ' + missing.map(id => '#' + id).join(', ') : '',
-        ].filter(Boolean).join('. '),
-        reasons: (vendor.verifiedCostReasons ?? []).map(reason => reason.message).filter(Boolean),
-        reasonsLabel: 'Why this is still an estimate',
+        ].filter(Boolean).join('. ');
+        costGroups.push({
+            badge: estimatedBadge, text: estimateState.text, note,
+            reasons: (vendor.verifiedCostReasons ?? []).map(reason => reason.message).filter(Boolean),
+            reasonsLabel: 'Why this is still an estimate',
+        });
+    }
+    return {
+        text: costGroups.map(({ badge, text }) => badge + ': ' + text).join('; '),
+        costGroups,
     };
 }
 

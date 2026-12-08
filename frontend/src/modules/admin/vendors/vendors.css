@@ -43,6 +43,16 @@
   white-space: nowrap;
 }
 
+.vendor-cost-groups {
+  display: inline-grid;
+  justify-items: end;
+  gap: 4px;
+}
+
+.vendor-cost-group {
+  display: block;
+}
+
 .vendor-cost-pending {
   /* Contains the screen-reader note so it cannot widen the page outside the scrolling table. */
   position: relative;

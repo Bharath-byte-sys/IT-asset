@@ -36,6 +36,8 @@ const recordedSeatSnapshot = {
 
 const recordedPicker = page => page.getByRole('combobox', { name: 'Subscription', exact: true });
 const calculateButton = page => page.getByRole('button', { name: /^Preview Calculation$/i });
+const allocationSummary = page => page.locator('dl[aria-label="Cost allocation summary"]');
+const summaryCard = (page, label) => allocationSummary(page).getByText(label, { exact: true }).locator('..');
 const organizationCharts = ['Department Expenditure', 'Division Expenditure', 'BUH Expenditure'];
 
 const officialLedger = page => page.getByRole('region', { name: 'Official Ledger', exact: true });
@@ -57,10 +59,13 @@ async function chooseRecordedSubscription(page, label) {
 
 async function allocationFixture(page, { role = 'admin', deny = false,
     seatSnapshot = recordedSeatSnapshot, includeSavedSeatRule = false, includePlanningAndSample = false,
-    includeRuleVersions = false } = {}) {
+    includeRuleVersions = false, enableSamplePosting = false } = {}) {
     const slug = { admin: 'admin', it_manager: 'it-manager', business_user: 'business-user' }[role];
     const user = { id: 'fixture-user', email: 'fixture@example.test', displayName: 'Fixture Operator', role };
     const requests = { catalogReads: 0, writes: [], preview: [], ledger: [], overview: [] };
+    let samplePosted = false;
+    const sampleLedgerItems = [{ id: 1, ...amount(engineering, '70.00') }, { id: 2, ...amount(null, '30.00', 'unused') }];
+    const sampleDepartments = [{ id: 11, name: 'Engineering', currency: 'INR', amount: '70.00' }];
     const rules = { 41: [{ id: 401, method: 'equal', effectiveFrom: '2026-09-01', effectiveTo: null,
         targets: [{ departmentId: 11, percentage: null, amount: null }] }] };
     if (includeSavedSeatRule) rules[42] = [{ id: 403, method: 'seat_based', effectiveFrom: '2026-11-01',
@@ -117,6 +122,13 @@ async function allocationFixture(page, { role = 'admin', deny = false,
                     postedAt: role !== 'admin' && item.id === 42 ? '2026-12-02T12:00:00.000Z' : null,
                     closedAt: role !== 'admin' && item.id === 42 ? '2026-12-03T12:00:00.000Z' : null,
                     estimate: item.id === 41 ? { currency: 'INR', amount: '10000.00' } : null,
+                    ...(enableSamplePosting && item.id === 41 && month === '2026-12' && { samplePreview: {
+                        dataClass: 'sample', month, items: sampleLedgerItems,
+                        reason: 'December SAMPLE posting opens January 1, 2027 UTC.', rollups: { departments: sampleDepartments },
+                    } }),
+                    ...(enableSamplePosting && item.id === 41 && samplePosted && { sampleMonths: ['2026-11'],
+                        sample: month === '2026-11' ? { dataClass: 'sample', status: 'posted', month, lineCount: 2,
+                            amounts: sampleLedgerItems, departments: sampleDepartments } : null }),
                     ...(includePlanningAndSample && item.id === 44 && { unverifiedEstimate: planning,
                         sampleMonths: ['2026-11'], sample: month === '2026-11' ? sample : null }),
                     posted: role !== 'admin' && item.id === 42 ? [{ currency: 'INR', amount: '3920.00' }] : [],
@@ -131,6 +143,18 @@ async function allocationFixture(page, { role = 'admin', deny = false,
                     unallocated: [] })),
                 totals: { estimatedMonthly: [{ currency: 'INR', amount: '10000.00' }], posted: [], unallocated: [] },
             } });
+        }
+        if (enableSamplePosting && path === '/cost-allocation/subscriptions/41/ledger/sample-post') {
+            expect(role).toBe('admin');
+            expect(request.method()).toBe('POST');
+            expect(request.headers()['x-csrf-token']).toBe('cost-allocation-csrf');
+            expect(samplePosted).toBe(false);
+            const payload = request.postDataJSON();
+            expect(payload).toEqual({ month: '2026-11' });
+            requests.writes.push({ action: 'sample-post', payload });
+            samplePosted = true;
+            return route.fulfill({ status: 201, json: { subscriptionId: 41, dataClass: 'sample', status: 'posted',
+                month: payload.month, items: sampleLedgerItems } });
         }
         const match = /^\/cost-allocation\/subscriptions\/(\d+)\/(rules|preview|ledger)$/.exec(path);
         expect(match).not.toBeNull();
@@ -156,7 +180,17 @@ async function allocationFixture(page, { role = 'admin', deny = false,
             } } : { status: 'closed', isOfficial: true, postingId: 70, approvalReference: 'FIXTURE-APPROVED-01',
                 postedBy: 5, postedAt: '2026-12-02T12:00:00.000Z', closedBy: 9, closedAt: '2026-12-03T12:00:00.000Z',
                 items: [{ id: 500, ...amount(engineering, '3920.00'), isLocked: true, calculatedAt: '2026-12-02T11:55:00.000Z' }] };
-            return route.fulfill({ json: { subscriptionId: id, month, ...ledger } });
+            const sampleState = enableSamplePosting && id === 41 && month === '2026-11'
+                ? samplePosted ? { sample: { dataClass: 'sample', status: 'posted', month, months: ['2026-11'],
+                    items: sampleLedgerItems, rollups: { departments: sampleDepartments } } }
+                    : { samplePreview: { dataClass: 'sample', label: 'SAMPLE preview for completed month', month,
+                        canPost: role === 'admin', items: sampleLedgerItems, rollups: { departments: sampleDepartments } } }
+                : enableSamplePosting && id === 41 && month === '2026-12' ? { samplePreview: {
+                    dataClass: 'sample', label: 'SAMPLE preview for open month', month, canPost: false,
+                    reason: 'December SAMPLE posting opens January 1, 2027 UTC.', items: sampleLedgerItems,
+                    rollups: { departments: sampleDepartments },
+                } } : {};
+            return route.fulfill({ json: { subscriptionId: id, month, ...ledger, ...sampleState } });
         }
         expect(url.searchParams.get('recognitionMethod')).toBe('calendar_days');
         if (id === 44 || id === 45) return route.fulfill({ json: {
@@ -227,8 +261,8 @@ for (const [role, navigationName] of [['admin', 'Admin navigation'], ['it_manage
         await verifyCostAllocation();
         const sidebarHeader = page.locator('.admin-desktop-sidebar .admin-sidebar-header');
         const collapse = sidebarHeader.getByRole('button', { name: 'Collapse sidebar', exact: true });
-        await expect(collapse).toHaveText('');
-        await collapse.click();
+        await expect(sidebarHeader.locator('.admin-sidebar-toggle')).toHaveCount(0);
+        await collapse.locator('.admin-brand-label').click();
         await expect(page.locator('.admin-desktop-sidebar .admin-sidebar-footer')).toHaveCount(0);
         const expanded = sidebarHeader.getByRole('button', { name: 'Expand sidebar', exact: true });
         await expect(expanded).toHaveAttribute('aria-expanded', 'false');
@@ -236,7 +270,7 @@ for (const [role, navigationName] of [['admin', 'Admin navigation'], ['it_manage
         await expect(activeGroup).toHaveClass(/admin-nav-item--group-active/);
         await expect(activeGroup).toHaveAttribute('title', 'Subscriptions');
         await expect(link).toBeHidden();
-        await expanded.press('Enter');
+        await expanded.locator('.admin-brand-mark').click();
         await expect(collapse).toHaveAttribute('aria-expanded', 'true');
         await verifyCostAllocation();
         await page.reload();
@@ -388,7 +422,7 @@ test('keeps imported estimates separate from the ledger and leaves unconfirmed p
     await expect(page.getByText(/Confirm the pricing model before configuring shared allocation rules/)).toBeVisible();
     await page.getByRole('button', { name: 'Configure Allocation' }).click();
     await expect(rule.getByLabel('Allocation method')).toBeDisabled();
-    await expect(rule.getByLabel('Subscription').getByRole('option', { name: 'Fixture Unconfirmed Contract' })).toHaveCount(0);
+    await expect(rule.getByLabel('Subscription').getByRole('option', { name: /^Fixture Unconfirmed Contract/ })).toBeDisabled();
     await rule.getByRole('button', { name: 'Cancel' }).click();
     await calculateButton(page).click();
     await expect(recorded.getByText('No recognized cost is available for this month.')).toBeVisible();
@@ -524,10 +558,12 @@ test('approved allocation posts and closes in isolated MySQL', async ({ page }) 
     await expect(ledger.getByText('Closed at', { exact: true }).locator('..').locator('time')).toHaveAttribute('datetime', /T/);
     const summary = page.locator('dl[aria-label="Cost allocation summary"]');
     for (const [label, value] of [
-        ['Estimated Monthly Cost', 'INR 10,000.00'], ['Official Posted Cost', 'INR 10,000.00'], ['Unallocated Cost', 'INR 0.00'],
+        ['Estimated Monthly Cost', 'INR 10,000.00'], ['Posted Cost', 'INR 10,000.00'], ['Unallocated Cost', 'INR 0.00'],
     ]) {
-        await expect(summary.locator('dt', { hasText: label }).locator('xpath=following-sibling::dd[1]')).toHaveText(value);
+        await expect(summaryCard(page, label).locator('.allocation-money-line')).toHaveText(value);
     }
+    await expect(summaryCard(page, 'Posted Cost').getByText('OFFICIAL', { exact: true })).toBeVisible();
+    await expect(summary.getByText(/^(Official|SAMPLE) Posted Cost$/u)).toHaveCount(0);
     const rules = page.getByRole('table', { name: 'Allocation Rules', exact: true });
     const newRule = rules.getByRole('row', { name: /Fixed shared percentage.*2025-05-01/ });
     await newRule.getByText('Rule record', { exact: true }).click();
@@ -753,7 +789,7 @@ test('shows rule overview, filters, department preview panel, rule versioning, a
         .locator('xpath=following-sibling::dd[1]');
     await expect(summary.getByText('Active Rules', { exact: true })).toHaveCount(0);
     await expect(card('Estimated Monthly Cost')).toHaveText('INR 10,000.00');
-    await expect(card('Official Posted Cost')).toHaveText('Not posted');
+    await expect(summaryCard(page, 'Posted Cost').getByText('Not posted', { exact: true })).toBeVisible();
     await expect(summary).toContainText('No months posted for 2026-11');
 
     const table = page.getByRole('table', { name: /^Allocation Rules$/i });
@@ -818,7 +854,11 @@ test('Configure Allocation lets an admin choose an eligible subscription first',
     await page.getByRole('button', { name: 'Configure Allocation' }).click();
     const dialog = page.getByRole('dialog', { name: 'Add allocation rule' });
     await expect(dialog.getByLabel('Subscription', { exact: true }).getByRole('option'))
-        .toHaveText(['Select a subscription', 'Fixture Fixed Subscription', 'Fixture Seat Subscription', 'Fixture Imported Domain']);
+        .toHaveText(['Select a subscription', 'Fixture Fixed Subscription', 'Fixture Seat Subscription', 'Fixture Imported Domain',
+            'Fixture Unconfirmed Contract — set pricing model or owning department']);
+    // A live subscription with no applicable method stays listed but cannot be chosen.
+    await expect(dialog.getByRole('option', { name: /^Fixture Unconfirmed Contract/ })).toBeDisabled();
+    await expect(dialog.getByText('1 subscription needs a pricing model or owning department')).toBeVisible();
     await expect(dialog.getByLabel('Allocation method')).toBeDisabled();
     await dialog.getByLabel('Subscription', { exact: true }).selectOption({ label: 'Fixture Seat Subscription' });
     await dialog.getByLabel('Allocation method').selectOption('seat_based');
@@ -882,8 +922,10 @@ test('shows saved illustrative amounts by currency and automatically loads Draft
     const panel = page.getByRole('complementary', { name: 'Department Cost Breakdown' });
     const sample = panel.getByRole('region', { name: 'Illustrative allocation' });
     const summary = page.locator('dl[aria-label="Cost allocation summary"]');
-    const official = summary.getByText('Official Posted Cost', { exact: true }).locator('xpath=following-sibling::dd[1]');
-    await expect(official).toHaveText('Not posted');
+    const postedCost = summaryCard(page, 'Posted Cost');
+    const unallocatedCost = summaryCard(page, 'Unallocated Cost');
+    await expect(postedCost.getByText('Not posted', { exact: true })).toBeVisible();
+    await expect(postedCost.getByText('DEMO', { exact: true })).toHaveCount(0);
     await expect(sample).toHaveCount(0);
     await panel.getByRole('button', { name: 'View 2026-11 illustrative allocations' }).click();
     await expect(page.getByLabel('Allocation month')).toHaveValue('2026-11');
@@ -894,7 +936,11 @@ test('shows saved illustrative amounts by currency and automatically loads Draft
     await expect(unallocated.locator('.allocation-money-line')).toHaveText(['INR 30.00', 'USD 0.00']);
     await expect(sample.getByRole('list', { name: 'Illustrative department split in INR' })).toContainText('INR 70.00');
     await expect(sample.getByRole('list', { name: 'Illustrative department split in USD' })).toContainText('USD 5.00');
-    await expect(official).toHaveText('Not posted');
+    await expect(postedCost).toHaveCount(1);
+    await expect(postedCost.getByText('DEMO', { exact: true })).toBeVisible();
+    await expect(postedCost.locator('.allocation-money-line')).toHaveText(['INR 100.00', 'USD 5.00']);
+    await expect(unallocatedCost.locator('.allocation-money-line')).toHaveText(['INR 30.00', 'USD 0.00']);
+    await expect(summary.getByText(/^(Official|SAMPLE) Posted Cost$/u)).toHaveCount(0);
 
     await chooseRecordedSubscription(page, 'Fixture Imported Domain (Draft)');
     await expect(panel.getByText('UNVERIFIED / NOT POSTED', { exact: true })).toBeVisible();
@@ -904,7 +950,8 @@ test('shows saved illustrative amounts by currency and automatically loads Draft
     await expect(split).toContainText('Engineering / Technology / Business Services');
     await expect(split).toContainText('INR 800.00');
     await expect(panel.getByText('INR 79.50', { exact: true })).toBeVisible();
-    await expect(official).toHaveText('Not posted');
+    await expect(postedCost.getByText('DEMO', { exact: true })).toBeVisible();
+    await expect(postedCost.locator('.allocation-money-line')).toHaveText(['INR 100.00', 'USD 5.00']);
     await expect(page.getByRole('region', { name: 'Monthly allocation preview' })).toHaveCount(0);
     expect(fixture.requests.preview).toEqual([{ id: 44, month: '2026-11' }]);
     expect(fixture.requests.writes).toHaveLength(0);
@@ -922,11 +969,17 @@ test('rule amounts respect effective periods, approved status, and one total per
     const earlier = seat.filter({ hasText: '2026-11-01' });
     await expect(estimated(latest)).toHaveText('INR 4,000.00');
     await expect(posted(latest).getByRole('group', { name: 'Official posted', exact: true })).toContainText('INR 3,920.00');
-    await expect(posted(latest).getByRole('group', { name: 'Illustrative posted', exact: true })).toContainText('USD 14.00');
+    await expect(posted(latest).getByRole('group', { name: 'SAMPLE Posted', exact: true })).toContainText('USD 14.00');
     await expect(estimated(earlier)).toHaveText('See monthly total on rule #404');
     await expect(posted(earlier)).toHaveText('See monthly total on rule #404');
     await expect(seat.getByText('INR 3,920.00', { exact: true })).toHaveCount(1);
     await expect(seat.getByText('USD 14.00', { exact: true })).toHaveCount(1);
+    const postedCost = summaryCard(page, 'Posted Cost');
+    await expect(postedCost).toHaveCount(1);
+    await expect(postedCost.getByText('OFFICIAL', { exact: true })).toBeVisible();
+    await expect(postedCost.getByText('DEMO', { exact: true })).toHaveCount(0);
+    await expect(postedCost.locator('.allocation-money-line')).toHaveText(['INR 3,920.00']);
+    await expect(summaryCard(page, 'Unallocated Cost').locator('.allocation-money-line')).toHaveCount(0);
 
     const sample = rows('Fixture Imported Domain');
     await expect(sample.getByText('No saved rule', { exact: true })).toBeVisible();
@@ -934,7 +987,7 @@ test('rule amounts respect effective periods, approved status, and one total per
     await expect(estimated(sample)).toContainText('UNVERIFIED');
     await expect(posted(sample)).not.toContainText('No posting');
     await expect(posted(sample).getByRole('group', { name: 'Official posted', exact: true })).toHaveCount(0);
-    await expect(posted(sample).getByRole('group', { name: 'Illustrative posted', exact: true })
+    await expect(posted(sample).getByRole('group', { name: 'SAMPLE Posted', exact: true })
         .locator('.allocation-money-line')).toHaveText(['INR 100.00', 'USD 5.00']);
     const demo = rows('Fixture Demo Subscription');
     await expect(estimated(demo)).toContainText('INR 2,500.00');
@@ -947,8 +1000,43 @@ test('rule amounts respect effective periods, approved status, and one total per
     await expect(posted(scheduled)).toHaveText('Outside selected period');
     await page.getByLabel('Allocation month').fill('2026-12');
     await expect(estimated(scheduled)).toHaveText('Missing price');
-    await expect(posted(scheduled).getByRole('group', { name: 'Illustrative posted', exact: true }))
+    await expect(posted(scheduled).getByRole('group', { name: 'SAMPLE Posted', exact: true }))
         .toContainText('Posted amount unavailable');
     await expect(posted(sample)).toHaveText('No posting');
+    await page.getByLabel('Allocation month').fill('2026-11');
+    await chooseRecordedSubscription(page, 'Fixture Imported Domain (Draft)');
+    await expect(postedCost.getByText('DEMO', { exact: true })).toBeVisible();
+    await expect(postedCost.locator('.allocation-money-line')).toHaveText(['INR 100.00', 'USD 5.00']);
     expect(fixture.requests.writes).toHaveLength(0);
+});
+
+test('keeps an open SAMPLE month read-only and refreshes a completed SAMPLE posting separately', async ({ page }) => {
+    const fixture = await allocationFixture(page, { enableSamplePosting: true });
+    await page.goto(fixture.url + '?month=2026-12');
+    const preview = page.getByRole('region', { name: 'SAMPLE preview', exact: true });
+    await expect(preview.getByRole('list', { name: 'SAMPLE preview department split in INR' })).toContainText('INR 70.00');
+    await chooseRecordedSubscription(page, 'Fixture Fixed Subscription');
+    await expect(preview.getByText('December SAMPLE posting opens January 1, 2027 UTC.')).toBeVisible();
+    await expect(preview.getByRole('list', { name: 'SAMPLE preview department split in INR' })).toContainText('INR 70.00');
+    await expect(preview.getByText('INR 30.00', { exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Post SAMPLE Month' })).toHaveCount(0);
+    expect(fixture.requests.writes).toEqual([]);
+
+    await page.getByLabel('Allocation month').fill('2026-11');
+    await preview.getByRole('button', { name: 'Post SAMPLE Month' }).click();
+    await preview.getByRole('button', { name: 'Confirm SAMPLE posting' }).click();
+    await expect(page.getByText('SAMPLE month posted.', { exact: true })).toBeVisible();
+    const postedCost = summaryCard(page, 'Posted Cost');
+    const unallocatedCost = summaryCard(page, 'Unallocated Cost');
+    await expect(postedCost).toHaveCount(1);
+    await expect(postedCost.getByText('DEMO', { exact: true })).toBeVisible();
+    await expect(postedCost.locator('.allocation-money-line')).toHaveText('INR 100.00');
+    await expect(unallocatedCost.locator('.allocation-money-line')).toHaveText('INR 30.00');
+    await expect(allocationSummary(page).getByText(/^(Official|SAMPLE) Posted Cost$/u)).toHaveCount(0);
+    const ledger = await openSelectedLedger(page);
+    await expect(ledger.getByRole('region', { name: 'Sample ledger', exact: true })).toContainText('INR 70.00');
+    await expect(page.getByRole('button', { name: 'Post SAMPLE Month' })).toHaveCount(0);
+    await expect(page.getByLabel('Allocation month')).toHaveValue('2026-11');
+    await expect(recordedPicker(page)).toHaveValue('Fixture Fixed Subscription');
+    expect(fixture.requests.writes).toEqual([{ action: 'sample-post', payload: { month: '2026-11' } }]);
 });

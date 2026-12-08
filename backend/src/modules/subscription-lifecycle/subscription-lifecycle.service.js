@@ -51,7 +51,7 @@ async function subscriptionAndTerm(db, id, lock = false) {
     // Allocations and renewals take the pool lock before their subscription lock.
     await db('subscription_license_pools').where('subscription_id', id).select('id').orderBy('id').forUpdate();
   }
-  const subscriptionQuery = db('subscriptions').where({ id }).first('id', 'status', 'subscription_name',
+  const subscriptionQuery = db('subscriptions').where({ id }).first('id', 'status', 'subscription_name', 'subscription_reference_id',
     'responsible_it_manager_user_id', dateColumn(db, 'cancelled_on', 'cancelledOn'));
   const subscription = await (lock ? subscriptionQuery.forUpdate() : subscriptionQuery);
   if (!subscription) throw new AuthError(404, 'SUBSCRIPTION_NOT_FOUND', 'The subscription could not be found.');
@@ -160,6 +160,7 @@ async function notifyLifecycle(db, subscription, term, action, auditId, impact) 
   const type = eventNames[action];
   const label = action === 'reactivate' ? 'reactivated' : transitions[action].to;
   const manager = subscription.responsible_it_manager_user_id;
+  if (/^SMP-/u.test(subscription.subscription_reference_id ?? '')) return; // SAMPLE actions never notify
   await writeNotifications(db, {
     recipientIds: await eligibleRecipientIds(db, { includeAdmins: true, userIds: manager == null ? [] : [manager] }),
     type, title: 'Subscription ' + label,

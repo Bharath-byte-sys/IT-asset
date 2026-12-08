@@ -1,6 +1,8 @@
 'use strict';
 
 const { AuthError } = require('../auth/auth.service.js');
+const { officialSql } = require('../finance/financial-data-class.js');
+const { demoWorkflowCondition, sampleCondition } = require('../finance/financial-read.service.js');
 const { statuses, filters, readPolicyInput } = require('./approvals.validation.js');
 
 const policyKey = 'purchase_approval';
@@ -11,6 +13,7 @@ const publicFields = [
   'taxAmount', 'totalAmount', 'monthlyEquivalent', 'currency', 'ownerId', 'ownerName', 'responsibleManagerId',
   'responsibleManagerName', 'buhId', 'buhName', 'divisionId', 'divisionName', 'departmentId', 'departmentName',
   'scopeType', 'expectedRenewalCost', 'renewalCurrency', 'expectedSeats', 'renewalId', 'termId',
+  'domainPurchase', 'invoiceId', 'invoiceNumber', 'invoiceDate', 'invoiceDocumentId',
 ];
 const snapshotNames = ['subscriptionName', 'vendorName', 'productName', 'buhName', 'divisionName', 'departmentName'];
 
@@ -86,18 +89,32 @@ function snapshotValue(db, key, numeric = false) {
   return db.raw('JSON_VALUE(ar.snapshot, ?' + (numeric ? ' RETURNING UNSIGNED' : '') + ')', ['$.' + key]);
 }
 
+function withDemoFlag(db, query) {
+  return query.join('subscriptions as s', 's.id', 'ar.subscription_id')
+    .leftJoin('subscription_terms as approval_term', 'approval_term.id', 'ar.subscription_term_id')
+    .select(db.raw('(?? OR COALESCE(NOT (' + officialSql('approval_term') + '), FALSE)) AS isDemo', [demoWorkflowCondition(db)]),
+      db.raw('?? AS isSample', [sampleCondition(db)]));
+}
+
+async function isDemoRequest(db, id) {
+  const request = await withDemoFlag(db, db('approval_requests as ar').where('ar.id', id)).first();
+  return Number(request?.isDemo) === 1;
+}
+
 function requestFields(db, query) {
-  return query.select('ar.*', 'requester_employee.full_name as requesterName', 'decider_employee.full_name as decisionActorName',
+  return withDemoFlag(db, query).select('ar.*', 'requester_employee.full_name as requesterName', 'decider_employee.full_name as decisionActorName',
     utcColumn(db, 'ar.submitted_at', 'submittedAt'), utcColumn(db, 'ar.decision_at', 'decisionAt'));
 }
 
 function requestView(row, actor, authorized) {
   const { snapshot, ...request } = requestRecord(row);
-  const pending = request.status === 'pending';
+  const isDemo = Number(row.isDemo) === 1;
+  const isSample = Number(row.isSample) === 1;
+  const pending = request.status === 'pending' && !isDemo;
   const own = Number(request.requesterId) === Number(actor.id);
   const decide = pending && authorized && !own;
   return {
-    ...request, requestedAmount: String(request.requestedAmount), requesterName: row.requesterName,
+    ...request, ...(isDemo && { isDemo }), ...(isSample && { isSample }), requestedAmount: String(request.requestedAmount), requesterName: row.requesterName,
     submittedAt: row.submittedAt, decisionAt: row.decisionAt, decisionActorName: row.decisionActorName,
     ...Object.fromEntries(snapshotNames.map(key => [key, snapshot[key] ?? null])),
     actions: { approve: decide, reject: decide, return: decide, withdraw: pending && own },
@@ -178,5 +195,5 @@ async function readNotifications(db, actorId) {
 
 module.exports = {
   policyKey, requestBy, activeUsers, eligibleUser, eligibleAdmins, readPolicy, readRequests,
-  readRequestDetail, readSubscriptionHistory, readNotifications, json,
+  readRequestDetail, readSubscriptionHistory, readNotifications, isDemoRequest, json,
 };

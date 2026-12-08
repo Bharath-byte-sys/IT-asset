@@ -34,14 +34,15 @@ function makeRows(total, domain = false) {
 async function setup(page, firstUser = manager, { extraGrants = [], domainPurchase = false } = {}) {
     const state = { calls: [], writes: [], items: makeRows(17), domains: makeRows(31, true), user: firstUser };
     const actions = { create: true, edit: true };
-    const domainActions = { ...actions, ...(domainPurchase && { submit: true, activate: false }) };
+    const domainActions = { ...actions, ...(domainPurchase && { preparePurchase: true, submit: true, activate: false }) };
     const orgActions = { view: true, edit: extraGrants.includes('org.manage') };
     state.items.at(-1).status = 'active';
     if (domainPurchase) {
         // Submission requires saved contacts, scope and start dates (SubscriptionOpeningPurchase openingDraftRequirement).
         const today = new Date().toISOString().slice(0, 10);
         Object.assign(state.domains[0], { revision: 'a'.repeat(64), ownerEmployeeId: 1, responsibleManagerUserId: 2,
-            scopeType: 'organization', startDate: today, billingStartDate: today });
+            scopeType: 'organization', startDate: today, billingStartDate: today,
+            renewalDate: new Date(Date.now() + 60 * 86400_000).toISOString().slice(0, 10) });
     }
     await page.route('**/api/v1/**', async route => {
         const request = route.request();
@@ -281,25 +282,21 @@ test('Manager with org.manage can use the delegated Department status action', a
 test('Manager submits a verified fixed-price domain purchase through approval without license seats', async ({ page }) => {
     const state = await setup(page, manager, { domainPurchase: true });
     await page.goto(home + '/subscriptions/domains');
-    await page.getByRole('button', { name: 'Submit fixture-domain-01.test for approval' }).click();
-    const dialog = page.getByRole('dialog', { name: 'Submit domain for approval' });
-    await expect(dialog.getByLabel('License type')).toHaveCount(0);
-    await expect(dialog.getByLabel('Purchased quantity')).toHaveCount(0);
-    await expect(dialog.getByRole('button', { name: 'Save & Activate' })).toHaveCount(0);
-    await dialog.getByLabel('Plan', { exact: true }).fill('Registration');
-    await dialog.getByRole('combobox', { name: 'Billing cycle', exact: true }).selectOption('monthly');
-    await dialog.getByLabel('Fixed price for the billing cycle').fill('250');
+    await page.getByRole('button', { name: 'Opening Purchase for fixture-domain-01.test' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Opening Purchase' });
+    for (const label of ['License type', 'Purchased quantity', 'Plan', 'Billing cycle', 'Effective date (UTC)', 'Renewal date (UTC)']) {
+        await expect(dialog.getByLabel(label, { exact: true })).toHaveCount(0);
+    }
+    await expect(dialog.getByRole('button', { name: 'Verify & Activate' })).toHaveCount(0);
+    await dialog.getByLabel('Purchase amount', { exact: true }).fill('250');
     await dialog.getByLabel('Currency', { exact: true }).fill('INR');
-    const today = new Date().toISOString().slice(0, 10);
-    const renewal = new Date(Date.now() + 60 * 86400_000).toISOString().slice(0, 10);
-    await dialog.getByLabel('Effective date (UTC)').fill(today);
-    await dialog.getByLabel('Renewal date (UTC)').fill(renewal);
+    const { startDate: today, renewalDate: renewal } = state.domains[0];
     await dialog.getByLabel('Purchase reference or reason').fill('Verified registration');
-    await dialog.getByLabel('I verified the domain purchase amount').check();
+    await dialog.getByLabel(/I verified the supplier invoice/u).check();
     await dialog.getByRole('button', { name: 'Submit for Approval', exact: true }).click();
     await expect(page.getByText('Domain submitted for approval.')).toBeVisible();
     expect(state.writes).toEqual([{ method: 'POST', path: '/subscriptions/101/submit', payload: {
-        revision: 'a'.repeat(64), planName: 'Registration', licenseTypeId: null, purchasedQuantity: 0, currency: 'INR',
+        revision: 'a'.repeat(64), currency: 'INR',
         billingCycle: 'monthly', effectiveFrom: today, renewalDate: renewal, verified: true,
         reason: 'Verified registration', fixedPrice: '250', pricingModel: 'fixed',
     } }]);
@@ -437,10 +434,10 @@ test('Manager browses all 17 non-domain and 31 domain fixture records and saves 
     await page.getByRole('button', { name: 'Search', exact: true }).click();
     await page.getByRole('button', { name: 'Edit new-fixture-domain.test' }).click();
     const editDomain = page.getByRole('dialog', { name: 'Edit Domain' });
-    await expect(editDomain.getByRole('combobox', { name: 'Currency', exact: true })).toHaveValue('INR');
-    await expect(editDomain.getByLabel('Monthly amount', { exact: true })).toHaveValue('');
+    await expect(editDomain.getByRole('combobox', { name: 'Purchase currency', exact: true })).toHaveValue('');
+    await expect(editDomain.getByLabel('Purchase amount', { exact: true })).toHaveValue('');
     await editDomain.getByLabel('Domain name').fill('updated-fixture-domain.test');
-    await editDomain.getByRole('button', { name: 'Save Draft' }).click();
+    await editDomain.getByRole('button', { name: 'Save Changes' }).click();
     await expect(editDomain).not.toBeVisible();
     expect(state.writes.slice(-2).map(({ path, method }) => [path, method])).toEqual([
         ['/subscriptions/domains', 'POST'], ['/subscriptions/domains/200', 'PATCH'],

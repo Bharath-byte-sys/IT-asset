@@ -45,7 +45,7 @@ it('saves masters through the API, shows its duplicate error and sends master re
     const advanced = dialog.getByText('Advanced Settings', { exact: true });
     expect(advanced.closest('details')).not.toHaveAttribute('open');
     for (const field of ['Name', 'Code', 'Status']) expect(dialog.getByLabelText(field, { exact: true })).toBeVisible();
-    expect(dialog.getByLabelText(/^Asset ID prefix/)).not.toBeVisible();
+    expect(dialog.queryByLabelText(/^Asset ID prefix/)).not.toBeInTheDocument();
     expect(dialog.getByLabelText('Parent category')).not.toBeVisible();
     editField(dialog, 'Name', 'Media equipment');
     editField(dialog, 'Code', 'lap');
@@ -54,27 +54,27 @@ it('saves masters through the API, shows its duplicate error and sends master re
 
     editField(dialog, 'Code', 'media.equipment');
     await user.click(advanced);
-    const prefix = dialog.getByLabelText(/^Asset ID prefix/);
-    expect(prefix).toHaveValue('MEDIAEQUIP');
+    expect(dialog.queryByLabelText(/^Asset ID prefix/)).not.toBeInTheDocument();
     expect(dialog.getByLabelText('Capitalization applicable')).not.toBeChecked();
     expect(dialog.getByLabelText('Depreciation applicable')).not.toBeChecked();
-    fireEvent.change(prefix, { target: { value: 'med' } });
     editField(dialog, 'Code', 'MEDIA');
-    expect(prefix).toHaveValue('med');
     editField(dialog, 'Parent category', '1');
     await user.click(dialog.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     expect(api.calls.at(-1)).toEqual(['createMaster', 'categories', expect.objectContaining({
-        code: 'MEDIA', name: 'Media equipment', parentId: '1', assetCodePrefix: 'med', status: 'active',
+        code: 'MEDIA', name: 'Media equipment', parentId: '1', status: 'active',
         capitalizationApplicable: false, depreciationApplicable: false, defaultUsefulLifeMonths: null })]);
+    expect(api.calls.at(-1)[2]).not.toHaveProperty('assetCodePrefix');
     expect(store.getSnapshot().masters.categories).toContainEqual(expect.objectContaining({
-        name: 'Media equipment', code: 'MEDIA', assetCodePrefix: 'MED', parent: 'Laptop', status: 'Active' }));
+        name: 'Media equipment', code: 'MEDIA', parent: 'Laptop', status: 'Active' }));
+    expect(api.state.categories.find(item => item.code === 'MEDIA')).toHaveProperty('assetCodePrefix', 'MEDIA');
     expect(screen.getByRole('status')).toHaveTextContent('Category saved.');
 
     await user.type(screen.getByRole('searchbox', { name: 'Search categories' }), 'LTP');
     expect(screen.getByRole('row', { name: /LAP Laptop Active/ })).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'View Laptop', exact: true }));
     dialog = within(screen.getByRole('dialog', { name: 'Laptop' }));
+    expect(dialog.queryByText('Asset ID prefix', { exact: true })).not.toBeInTheDocument();
     expect(dialog.getByText('Subcategories')).toBeInTheDocument();
     expect(dialog.getByText('Media equipment')).toBeInTheDocument();
     await user.click(dialog.getByRole('button', { name: 'Close', exact: true }));
@@ -96,7 +96,7 @@ it('saves masters through the API, shows its duplicate error and sends master re
         manufacturerId: '2', categoryId: '1', status: 'end_of_sale' })]);
 });
 
-it('keeps an assigned prefix and saved advanced settings when editing a category code', async () => {
+it('preserves the stored prefix and advanced settings when editing a category code without a prefix field', async () => {
     const api = createFakePhysicalAssetApi({ masters: fixtureMasters });
     Object.assign(api.state.categories[0], { assetCodePrefixLocked: true, description: 'Saved hardware policy' });
     const store = createPhysicalAssetStore({ api });
@@ -110,9 +110,7 @@ it('keeps an assigned prefix and saved advanced settings when editing a category
     expect(advanced.closest('details')).not.toHaveAttribute('open');
     editField(dialog, 'Code', 'LAPTOP');
     await user.click(advanced);
-    const prefix = dialog.getByLabelText(/^Asset ID prefix/);
-    expect(prefix).toHaveValue('LTP');
-    expect(prefix).toHaveAttribute('readonly');
+    expect(dialog.queryByLabelText(/^Asset ID prefix/)).not.toBeInTheDocument();
     expect(dialog.getByLabelText('Capitalization applicable')).toBeChecked();
     expect(dialog.getByLabelText('Depreciation applicable')).toBeChecked();
     expect(dialog.getByLabelText('Default useful life (months)')).toHaveValue(36);
@@ -120,9 +118,11 @@ it('keeps an assigned prefix and saved advanced settings when editing a category
     await user.click(dialog.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     expect(api.calls.at(-1)).toEqual(['updateMaster', 'categories', 1, expect.objectContaining({
-        code: 'LAPTOP', assetCodePrefix: 'LTP', capitalizationApplicable: true, depreciationApplicable: true,
+        code: 'LAPTOP', capitalizationApplicable: true, depreciationApplicable: true,
         defaultUsefulLifeMonths: 36, description: 'Saved hardware policy', trackingRequired: true,
     })]);
+    expect(api.calls.at(-1)[3]).not.toHaveProperty('assetCodePrefix');
+    expect(api.state.categories[0]).toHaveProperty('assetCodePrefix', 'LTP');
     expect(screen.getByRole('row', { name: /LAPTOP Laptop Active/ })).toBeInTheDocument();
 });
 

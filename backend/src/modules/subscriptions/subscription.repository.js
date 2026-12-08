@@ -1,5 +1,5 @@
 'use strict';
-const { officialOnly } = require('../finance/financial-data-class.js');
+const { FINANCIAL_TABLES, officialOnly } = require('../finance/financial-data-class.js');
 
 const { buhDisplayLabelSql } = require('../organization/buh-display-label.js');
 
@@ -9,7 +9,7 @@ const { AuthError } = require('../auth/auth.service.js');
 const { writeAuditEvent } = require('../audit/audit.service.js');
 const { activeUsers, eligibleAdmins, readPolicy } = require('../approvals/approvals.repository.js');
 const { eligibleBuh, eligibleDivision, eligibleDepartment, eligibleCostCenter } = require('../organization/organization-eligibility.js');
-const { currentFinancialRecord } = require('./subscription-financial.repository.js');
+const { currentFinancialRecord, domainInvoiceEvidence } = require('./subscription-financial.repository.js');
 const { demoCondition } = require('../finance/financial-read.service.js');
 const { calculateRecordedRecurringCosts } = require('../finance/cost-calculation.service.js');
 const { sourceMonthlyEstimate } = require('../finance/source-monthly-estimate.js');
@@ -72,6 +72,22 @@ function monthlyCostFields(row, metadata, isSample) {
   return { verifiedMonthlyCost: null, sourceMonthlyEstimate: estimate, costStatus: estimate ? 'estimated' : reason };
 }
 
+const isSampleReference = value => typeof value === 'string' && /^SMP-/u.test(value);
+
+// An activated domain keeps its verified invoice amount in verifiedDomainPurchase, not in financial history.
+// SAMPLE (SMP-) domains show it labelled as sample; official reports never read this field.
+function verifiedDomainCostFields(row, purchase, isSample) {
+  let recurring = null;
+  try {
+    recurring = calculateRecordedRecurringCosts({ billingCycle: row.billingCycle, totalAmount: purchase.amount, billingMonths: null });
+  } catch { recurring = null; }
+  return {
+    verifiedMonthlyCost: recurring ? { currency: purchase.currency, amount: recurring.monthlyEquivalentCost } : null,
+    sourceMonthlyEstimate: null,
+    costStatus: isSample ? 'sample' : recurring ? 'verified' : row.billingCycle === 'one_time' ? 'one_time' : 'missing',
+  };
+}
+
 function toSubscription(row, { includeSourceIdentifier = false, includeInternalNotes = false, includePurchaseDraft = false,
   domainOnly = false, nonDomainOnly = false } = {}) {
   const { currency, totalAmount, monthlyEquivalent, financialBillingMonths, isSampleFinancial, internalNotes, updatedAt, savedBuhId, savedDivisionId, purchaseCategory,
@@ -100,7 +116,11 @@ function toSubscription(row, { includeSourceIdentifier = false, includeInternalN
     cost: currency == null ? null : { currency, totalAmount, monthlyEquivalent,
       ...(financialBillingMonths != null && { billingMonths: financialBillingMonths }) },
     sourceCost: metadata.sourceCost ?? null,
-    ...monthlyCostFields(row, metadata, Boolean(Number(isSampleFinancial)) || isDemoLicenseReference(subscription.subscriptionReferenceId)),
+    ...(domainOnly && metadata.verifiedDomainPurchase && { verifiedDomainPurchase: metadata.verifiedDomainPurchase }),
+    ...(domainOnly && row.status === 'active' && currency == null && metadata.verifiedDomainPurchase
+      ? verifiedDomainCostFields(row, metadata.verifiedDomainPurchase, isSampleReference(subscription.subscriptionReferenceId))
+      : monthlyCostFields(row, metadata, Boolean(Number(isSampleFinancial)) || isDemoLicenseReference(subscription.subscriptionReferenceId))),
+    ...(isSampleReference(subscription.subscriptionReferenceId) && { isSample: true }),
     sourceCostAttribution: metadata.provenance?.sourceCostAttribution ?? null,
     sourceScope: metadata.provenance?.sourceScope ?? null,
     expenseClassification: metadata.provenance?.expenseClassification ?? null,
@@ -134,6 +154,16 @@ function scopeCategory(query, { domainOnly, nonDomainOnly } = {}, categoryColumn
     .where('pc.category_name', domainOnly ? '=' : '<>', 'Domain Registration');
 }
 
+// Subscription-row variant. Retired SAMPLE domains stay archived for their immutable approval history but never
+// appear in Domains (list, counts, filters, view, edit or workflow actions).
+function scopeSubscriptions(query, options) {
+  scopeCategory(query, options);
+  if (options?.domainOnly) {
+    query.whereRaw("NOT (s.status = 'archived' AND COALESCE(CAST(s.subscription_reference_id AS BINARY) LIKE 'SMP-%', FALSE))");
+  }
+  return query;
+}
+
 function currentTerms(query, db) {
   return query.leftJoin('subscription_terms as t', join => join.on('t.subscription_id', '=', 's.id')
     .andOn(db.raw("TRIM(t.status) = 'current'")));
@@ -151,13 +181,13 @@ async function readDomainPage(db, filters, { hideEmployeeBuhCodes } = {}) {
   // Read totals and rows from the same snapshot when a draft changes concurrently.
   return db.transaction(async tx => {
     const scope = { domainOnly: true };
-    const domains = currentTerms(scopeCategory(linkedCatalog(tx), scope), tx);
+    const domains = currentTerms(scopeSubscriptions(linkedCatalog(tx), scope), tx);
     const { total: count } = await filterDomains(domains.clone(), filters).count({ total: 's.id' }).first();
     const total = Number(count);
     const { pageSize } = filters;
     const totalPages = Math.max(1, Math.ceil(total / pageSize));
     const page = Math.min(filters.page, totalPages);
-    const rows = await filterDomains(scopeCategory(subscriptions(tx, hideEmployeeBuhCodes, false), scope), filters)
+    const rows = await filterDomains(scopeSubscriptions(subscriptions(tx, hideEmployeeBuhCodes, false), scope), filters)
       .orderBy('s.subscription_name').orderBy('s.id').limit(pageSize).offset((page - 1) * pageSize);
     const vendors = await domains.select('v.id', 'v.vendor_name as name').count({ count: 's.id' })
       .count({ upcomingRenewals: tx.raw(
@@ -471,7 +501,7 @@ async function readRegisterPage(db, { q, page: requested, pageSize, sort, direct
 }
 
 async function readItem(db, id, options) {
-  const query = scopeCategory(subscriptions(db, options?.hideEmployeeBuhCodes, !options?.domainOnly), options)
+  const query = scopeSubscriptions(subscriptions(db, options?.hideEmployeeBuhCodes, !options?.domainOnly), options)
     .select(...commercialFields, ...termSelections(db, 't.'));
   if (options?.domainOnly || options?.nonDomainOnly) query.select('pc.category_name as purchaseCategory');
   query.leftJoin('users as manager', 'manager.id', 's.responsible_it_manager_user_id')
@@ -680,18 +710,22 @@ async function insertDraft(transaction, draft, vendors, options, importEntry) {
   return item;
 }
 
-async function hasDownstreamRecords(transaction, id) {
-  const termRecord = table => officialOnly(transaction(table + ' as child'), 'child')
-    .join('subscription_terms as term', 'term.id', 'child.subscription_term_id').select('child.id')
+async function hasDownstreamRecords(transaction, id, includeInvoices = true) {
+  function relatedRows(table) {
+    const rows = transaction(table + ' as child').select('child.id');
+    return FINANCIAL_TABLES.includes(table) ? officialOnly(rows, 'child') : rows;
+  }
+  const termRecord = table => relatedRows(table)
+    .join('subscription_terms as term', 'term.id', 'child.subscription_term_id')
     .whereColumn('term.subscription_id', 's.id');
-  const subscriptionRecord = table => officialOnly(transaction(table + ' as child'), 'child').select('child.id').whereColumn('child.subscription_id', 's.id');
+  const subscriptionRecord = table => relatedRows(table).whereColumn('child.subscription_id', 's.id');
   return Boolean(await transaction('subscriptions as s').where('s.id', id).where(function () {
     this.whereExists(termRecord('subscription_financial_history'))
       .orWhereExists(termRecord('subscription_renewals'))
-      .orWhereExists(subscriptionRecord('subscription_invoices'))
       .orWhereExists(subscriptionRecord('subscription_cost_allocation_rules'))
       .orWhereExists(subscriptionRecord('subscription_cost_allocations'))
       .orWhereExists(subscriptionRecord('subscription_license_pools'));
+    if (includeInvoices) this.orWhereExists(subscriptionRecord('subscription_invoices'));
   }).first('s.id'));
 }
 
@@ -769,21 +803,32 @@ function createSubscriptionRepository(database = getDatabase) {
       }
       if (!readinessStatuses.has(item.status)) return item;
       // Evidence is read only; the checklist never changes the Draft. The proposed price itself stays private to editors.
+      const domain = options?.domainOnly === true;
       const [invoices, documents, approval, policy, notes] = await Promise.all([
         officialOnly(db('subscription_invoices'), 'subscription_invoices').where('subscription_id', item.id).count('* as n').first(),
         officialOnly(db('subscription_documents'), 'subscription_documents').where('subscription_id', item.id)
           .whereIn('document_type', ['contract', 'invoice']).count('* as n').first(),
-        db('approval_requests').where({ subscription_id: item.id, request_type: 'subscription' }).orderBy('id', 'desc').first('status'),
+        db('approval_requests').where({ subscription_id: item.id, request_type: 'subscription' }).orderBy('id', 'desc')
+          .first('status', ...(domain ? ['requested_amount as amount', 'currency', 'snapshot'] : [])),
         purchasePolicyReadiness(db, item.importedPurchase === true),
         db('subscriptions').where('id', item.id).first('internal_notes as internalNotes'),
       ]);
       const { purchaseDraft } = readDraftNotes(notes?.internalNotes).metadata;
       const proposedType = item.purchaseDraft?.licenseTypeId != null
         ? await db('license_types').where('id', item.purchaseDraft.licenseTypeId).first('name') : null;
+      const snapshot = typeof approval?.snapshot === 'string' ? JSON.parse(approval.snapshot) : approval?.snapshot;
+      const pendingDomain = domain && item.status === 'pending_approval';
+      const savedInvoice = pendingDomain && snapshot?.domainPurchase === true ? snapshot.invoiceEvidence : null;
+      const evidence = domain && (!pendingDomain || savedInvoice) ? await domainInvoiceEvidence(db, item.id,
+        savedInvoice ? { amount: approval.amount, currency: approval.currency, invoiceId: savedInvoice.id,
+          documentId: savedInvoice.documentId } : {}) : null;
       return { ...item, ...(proposedType && { purchaseLicenseTypeName: proposedType.name }),
+        ...(domain && { purchaseApprovalStatus: approval?.status ?? null }),
         purchaseReadiness: purchaseReadiness({ ...item, purchaseDraft }, {
           invoiceCount: Number(invoices?.n ?? 0), documentCount: Number(documents?.n ?? 0),
-          ...policy, approvalStatus: approval?.status ?? null,
+          ...policy, approvalStatus: approval?.status ?? null, domain,
+          invoiceEvidence: savedInvoice && evidence?.sha256 !== savedInvoice.sha256 ? null : evidence,
+          submittedPurchase: savedInvoice ? approval : null,
         }) };
     },
     createDraft(draft, options) {
@@ -805,7 +850,7 @@ function createSubscriptionRepository(database = getDatabase) {
         if (!lookup) throw new AuthError(404, 'SUBSCRIPTION_NOT_FOUND', 'The subscription could not be found.');
         const vendors = await lockVendors(transaction, [lookup.vendor_id, draft.vendorId]);
         const scoped = options?.domainOnly || options?.nonDomainOnly;
-        const records = scoped ? scopeCategory(linkedCatalog(transaction), options) : transaction('subscriptions as s');
+        const records = scoped ? scopeSubscriptions(linkedCatalog(transaction), options) : transaction('subscriptions as s');
         const previous = await records.where('s.id', id)
           .select(...savedFields, ...commercialFields).first().forUpdate();
         if (!previous && scoped) {
@@ -837,11 +882,11 @@ function createSubscriptionRepository(database = getDatabase) {
         const scope = await checkScope(transaction, draft, previousScope);
         const costCenterId = await resolveCostCenter(transaction, draft, scope.department_id, previous);
         const centerChanged = (previous.costCenterId ?? null) !== costCenterId;
-        const linksChanged = previous.vendorId !== draft.vendorId || previous.productId !== draft.productId
-          || previousScope.scopeType !== draft.scopeType || previousScope.scopeId !== draft.scopeId;
+        const catalogChanged = previous.vendorId !== draft.vendorId || previous.productId !== draft.productId;
+        const linksChanged = catalogChanged || previousScope.scopeType !== draft.scopeType || previousScope.scopeId !== draft.scopeId;
         const sourceChanged = JSON.stringify(previousIntake.sourceCost ?? null) !== JSON.stringify(draft.sourceCost);
         if ((linksChanged || centerChanged || sourceChanged || Object.keys(termChanges).length) &&
-          await hasDownstreamRecords(transaction, id)) {
+          await hasDownstreamRecords(transaction, id, !options?.domainOnly || catalogChanged)) {
           throw new AuthError(409, 'SUBSCRIPTION_HAS_POSTED_RECORDS', 'The related billing or scope is locked by existing subscription records.');
         }
         await rejectDuplicate(transaction, draft, id);
@@ -868,7 +913,7 @@ function createSubscriptionRepository(database = getDatabase) {
     updateSourceEntries(id, input, options) {
       return database().transaction(async db => {
         const category = { ...options, nonDomainOnly: true };
-        const record = await scopeCategory(linkedCatalog(db), category).where('s.id', id)
+        const record = await scopeSubscriptions(linkedCatalog(db), category).where('s.id', id)
           .first(...savedFields, ...commercialFields).forUpdate();
         if (!record) throw new AuthError(404, 'SUBSCRIPTION_NOT_FOUND', 'The subscription could not be found.');
         const { original, metadata } = readDraftNotes(record.internalNotes);
@@ -896,7 +941,7 @@ function createSubscriptionRepository(database = getDatabase) {
     updateMetadata(id, input, options = {}) {
       return database().transaction(async db => {
         const category = options.domainOnly ? { domainOnly: true } : { nonDomainOnly: true };
-        const record = await scopeCategory(linkedCatalog(db), category).where('s.id', id)
+        const record = await scopeSubscriptions(linkedCatalog(db), category).where('s.id', id)
           .first(...savedFields, ...commercialFields).forUpdate();
         if (!record) throw new AuthError(404, 'SUBSCRIPTION_NOT_FOUND', 'The subscription could not be found.');
         if (record.status !== 'active' || isDemoLicenseReference(record.subscriptionReferenceId)) {

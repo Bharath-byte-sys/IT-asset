@@ -1,18 +1,25 @@
 'use strict';
 
 const assert = require('node:assert/strict');
-const { randomBytes } = require('node:crypto');
+const { randomBytes, randomUUID } = require('node:crypto');
 const { readdirSync } = require('node:fs');
+const { mkdtemp, readdir, rmdir, unlink } = require('node:fs/promises');
+const { tmpdir } = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 const knex = require('knex');
 const { readDatabaseConfig } = require('../src/config/database.js');
 const { loadEnvironment } = require('../src/config/env.js');
+const { detectFinancialDataClass } = require('../src/modules/finance/financial-data-class.js');
 const { prepareSubscriptionSubmission, activateSubmittedSubscription, markSubscriptionPending,
   returnSubmittedSubscription } = require('../src/modules/approvals/approval-subscription.service.js');
 const { createSubscriptionRepository } = require('../src/modules/subscriptions/subscription.repository.js');
 const { createSubscriptionService } = require('../src/modules/subscriptions/subscription.service.js');
 const { createSubscriptionPurchaseService } = require('../src/modules/subscriptions/subscription-purchase.service.js');
+const { createApprovalsService } = require('../src/modules/approvals/approvals.service.js');
+const { createRenewalService } = require('../src/modules/renewals/renewal.service.js');
+const { createSubscriptionDocumentService } = require('../src/modules/subscription-documents/subscription-document.service.js');
+const { createSubscriptionFinancialOperations } = require('../src/modules/subscriptions/subscription-financial-operations.service.js');
 
 async function migrateSubscriptionFixture(db) {
   const directory = path.resolve(__dirname, '../database/migrations');
@@ -28,9 +35,9 @@ async function migrateSubscriptionFixture(db) {
   });
 }
 
-test('isolated MySQL protects staged purchases and posts one exact opening period only after the approval adapter activates', {
+test('isolated MySQL protects staged purchases and separately activates verified domains after approval', {
   skip: process.env.APPROVAL_SUBSCRIPTION_MYSQL_TEST !== '1',
-}, async () => {
+}, async t => {
   const config = readDatabaseConfig(loadEnvironment());
   assert.ok(['localhost', '127.0.0.1', '::1'].includes(config.connection.host), 'Use local MySQL for approval fixtures.');
   const { database: _main, ...connection } = config.connection;
@@ -44,6 +51,7 @@ test('isolated MySQL protects staged purchases and posts one exact opening perio
     const [[database]] = await db.raw('SELECT DATABASE() AS selected');
     assert.equal(database.selected, schema);
     await migrateSubscriptionFixture(db);
+    assert.equal(await detectFinancialDataClass(db), true);
 
     const [ownerId] = await db('employees').insert({ employee_code: 'APPROVAL-OWNER', full_name: 'Approval Fixture Owner',
       work_email: 'approval-owner@example.invalid' });
@@ -59,6 +67,7 @@ test('isolated MySQL protects staged purchases and posts one exact opening perio
     const [buhId] = await db('buh_master').insert({ buh_code: 'APPROVAL-FIXTURE-BUH' });
     const [divisionId] = await db('divisions').insert({ division_name: 'Approval Division', buh_id: buhId });
     const [departmentId] = await db('departments').insert({ department_name: 'Approval Department', division_id: divisionId });
+    await db('employees').where({ id: ownerId }).update({ department_id: departmentId });
     const [vendorId] = await db('vendors').insert({ vendor_name: 'Approval Fixture Vendor' });
     const [categoryId] = await db('product_categories').insert({ category_name: 'Approval Fixture Software' });
     const [productId] = await db('products').insert({ vendor_id: vendorId, category_id: categoryId, product_name: 'Approval Product' });
@@ -152,50 +161,127 @@ test('isolated MySQL protects staged purchases and posts one exact opening perio
     assert.equal((await db('subscription_financial_history').where('id', exempted.financialPeriodId).first('changed_by')).changed_by, manager);
 
     const [domainCategory] = await db('product_categories').insert({ category_name: 'Domain Registration' });
-    const [domainProduct] = await db('products').insert({ vendor_id: vendorId, category_id: domainCategory, product_name: 'Domain registration' });
-    const domainOptions = { userId: manager, domainOnly: true };
-    const domainDraft = await subscriptions.createDraft({
-      subscriptionName: 'approval-fixture.example.test', vendorId, productId: domainProduct, billingCycle: 'quarterly',
-      scopeType: 'department', scopeId: departmentId, ownerEmployeeId: ownerId, responsibleManagerUserId: manager,
-      startDate: dates.today, billingStartDate: dates.today,
-    }, domainOptions);
-    const domainPurchase = {
-      revision: domainDraft.revision, planName: 'Quarterly registration', licenseTypeId: null, purchasedQuantity: 0,
-      currency: 'USD', billingCycle: 'quarterly', effectiveFrom: dates.today, renewalDate: dates.renewalDate,
-      pricingModel: 'fixed', fixedPrice: '120.00', verified: true, reason: 'Verified domain contract evidence',
+    const [domainProduct] = await db('products').insert({ vendor_id: vendorId, category_id: domainCategory,
+      product_name: 'Domain registration' });
+    const domainOptions = { userId: manager, domainOnly: true, includeInternalNotes: true };
+    const name = 'approval-fixture.example.test';
+    const { id: domainId } = await subscriptions.createDraft({ subscriptionName: name, vendorId, productId: domainProduct },
+      domainOptions);
+    const refreshedDomain = () => subscriptions.get(domainId, domainOptions);
+    const incomplete = await refreshedDomain();
+    const [[{ expiry }]] = await db.raw("SELECT DATE_FORMAT(DATE_ADD(UTC_DATE(), INTERVAL 10 DAY), '%Y-%m-%d') AS expiry");
+    const purchaseDraft = { pricingModel: 'fixed', fixedPrice: '120.00', currency: 'USD', verified: false };
+    const fields = {
+      subscriptionName: name, vendorId, productId: domainProduct, billingCycle: 'quarterly', scopeType: 'department',
+      scopeId: departmentId, ownerEmployeeId: ownerId, responsibleManagerUserId: manager, purchaseDraft,
+      startDate: dates.today, billingStartDate: dates.today, endDate: expiry, renewalDate: expiry, autoRenewal: true,
     };
-    const domainRequest = await db.transaction(async tx => {
-      const prepared = await prepareSubscriptionSubmission(tx, domainDraft.id, domainPurchase, manager);
-      const request = { ...prepared, id: 18, subscriptionId: domainDraft.id, renewalId: null, requesterId: manager, status: 'pending' };
-      await markSubscriptionPending(tx, request);
-      return request;
-    }, txOptions);
-    assert.equal(domainRequest.snapshot.licenseTypeId, null);
-    assert.equal(domainRequest.snapshot.licenseTypeName, null);
-    assert.equal(domainRequest.snapshot.purchasedQuantity, 0);
-    assert.equal(domainRequest.snapshot.monthlyEquivalent, '40.00');
-    assert.equal(await db('subscription_license_pools').where('subscription_id', domainDraft.id).first('id'), undefined);
+    await subscriptions.updateDraft(domainId, { ...fields, revision: incomplete.revision }, domainOptions);
+    const saved = await refreshedDomain();
+    assert.equal(saved.status, 'draft');
+    assert.equal(saved.purchaseDraft.fixedPrice, '120.00');
+    assert.equal(saved.purchaseDraft.verified, false);
+
+    const domainManager = { id: manager, role: 'it_manager' };
+    const domainApprover = { id: approver, role: 'admin' };
+    for (const [roleId, code] of [
+      [managerRole, 'requests.submit'], [managerRole, 'subscriptions.update'],
+      [adminRole, 'requests.monitor'], [adminRole, 'dashboard.admin.view'],
+      [adminRole, 'settings.manage'], [adminRole, 'licenses.view'],
+    ]) {
+      const permission = await db('permissions').where({ code }).first('id');
+      const permissionId = permission?.id ?? (await db('permissions').insert({ code }))[0];
+      await db('role_permissions').insert({ role_id: roleId, permission_id: permissionId });
+    }
+    await db('users').whereIn('id', [manager, approver]).update({ password_change_required: false });
+    const approvals = createApprovalsService({ database: () => db });
+    await approvals.saveSettings(domainApprover, { mode: 'always_required', thresholdAmount: null, currency: null,
+      approverUserIds: [approver], expectedRevision: null });
+    const domainPurchase = {
+      revision: saved.revision, currency: 'USD', billingCycle: 'quarterly', effectiveFrom: dates.today, renewalDate: expiry,
+      pricingModel: 'fixed', fixedPrice: '120.00', verified: true, reason: 'Reviewed registrar invoice',
+    };
+    const submit = body => approvals.submitSubscription(domainManager, domainId, body);
+    const financial = createSubscriptionFinancialOperations(() => db);
+    const invoiceAccess = await financial.listInvoices(domainId, true);
+    assert.equal(invoiceAccess.actions.record, true);
+    assert.equal(invoiceAccess.actions.pay, false);
+
+    const storageDirectory = await mkdtemp(path.join(tmpdir(), 'domain-invoice-fixture-'));
+    t.after(async () => {
+      for (const file of await readdir(storageDirectory)) await unlink(path.join(storageDirectory, file));
+      await rmdir(storageDirectory);
+    });
+    const documents = createSubscriptionDocumentService({ database: () => db, settings: { storageDirectory, maxBytes: 5000 } });
+    async function attach(invoice) {
+      return documents.upload(domainId, { documentType: 'invoice', relatedRecordId: String(invoice.id) }, {
+        bytes: Buffer.from('Invoice,Amount,Currency\r\n' + invoice.invoiceNumber + ',' + invoice.amount + ',USD\r\n'),
+        mimeType: 'text/csv', encodedFilename: 'Registrar-invoice.csv',
+      }, { actorUserId: manager, canUpload: true });
+    }
+    await assert.rejects(submit({ ...domainPurchase, verified: false }), { code: 'INVALID_LICENSE_PURCHASE' });
+    const sampleTables = ['sub_invoices', 'sub_documents'];
+    await db('app_settings').insert(sampleTables.map(table => ({
+      setting_key: 'phase1_sample_cleanup_' + table, setting_value: JSON.stringify({ table }),
+      updated_by: approver, updated_at: db.fn.now(3), revision: 1,
+    })));
+    const [sampleInvoiceId] = await db('subscription_invoices').insert({
+      subscription_id: domainId, invoice_number: 'SAMPLE-REGISTRAR', invoice_date: dates.today,
+      currency: 'USD', invoice_amount: '120.00', data_class: 'sample',
+    });
+    await db('subscription_documents').insert({
+      subscription_id: domainId, document_type: 'invoice', invoice_id: sampleInvoiceId, data_class: 'sample',
+      original_filename: 'sample-invoice.csv', storage_key: randomUUID(), mime_type: 'text/csv',
+      file_size_bytes: 123, sha256: 'a'.repeat(64), uploaded_by: manager,
+    });
+    await assert.rejects(submit(domainPurchase), /invoice/iu, 'Matching SAMPLE evidence cannot qualify.');
+    const incorrectInvoice = await financial.recordInvoice(domainId, {
+      invoiceNumber: 'REGISTRAR-OLD', invoiceDate: dates.today, currency: 'USD', amount: '119.99',
+    }, domainManager);
+    await attach(incorrectInvoice);
+    await assert.rejects(submit(domainPurchase), /invoice/iu, 'An attachment for the wrong amount cannot qualify.');
+    const invoice = await financial.recordInvoice(domainId, {
+      invoiceNumber: 'REGISTRAR-VERIFIED', invoiceDate: dates.today, currency: 'USD', amount: '120.00',
+    }, domainManager);
+    await assert.rejects(submit(domainPurchase), /invoice/iu, 'The matching invoice still needs an attachment.');
+    await attach(invoice);
+    await assert.rejects(financial.markPaid(domainId, invoice.id, {
+      paidOn: dates.today, paymentReference: 'DRAFT-PAYMENT',
+    }, domainManager), { code: 'SUBSCRIPTION_FINANCE_NOT_WRITABLE' });
+    await assert.rejects(purchase.activate(domainId, domainPurchase, approver), /approval/iu);
+
+    const submitted = await submit(domainPurchase);
+    assert.equal(submitted.subscriptionStatus, 'pending_approval');
+    const pendingDomain = await refreshedDomain();
+    await assert.rejects(purchase.activate(domainId, { revision: pendingDomain.revision }, approver), /approval/iu);
+    assert.throws(() => approvals.decide(domainManager, submitted.item.id, 'approve', {}), { status: 403 });
+    const approved = await approvals.decide(domainApprover, submitted.item.id, 'approve', {});
+    assert.equal(approved.item.status, 'approved');
+    const approvedDomain = await refreshedDomain();
+    assert.equal(approvedDomain.status, 'pending_approval');
+    const activatedDomain = await purchase.activate(domainId, { revision: approvedDomain.revision }, approver);
+    assert.equal(activatedDomain.status, 'active');
+    assert.equal(activatedDomain.financialPeriodId, null);
+    assert.equal(activatedDomain.poolId, null);
+    await assert.rejects(purchase.activate(domainId, { revision: approvedDomain.revision }, approver), { status: 409 });
+
+    const domainActive = await refreshedDomain();
+    assert.equal(domainActive.status, 'active');
+    assert.equal(domainActive.renewalDate, expiry);
+    assert.equal(domainActive.verifiedDomainPurchase?.amount, '120.00');
+    assert.equal(await db('subscription_license_pools').where('subscription_id', domainId).first('id'), undefined);
     assert.equal(await db('subscription_financial_history').join('subscription_terms', 'subscription_terms.id',
-      'subscription_financial_history.subscription_term_id').where('subscription_terms.subscription_id', domainDraft.id)
+      'subscription_financial_history.subscription_term_id').where('subscription_terms.subscription_id', domainId)
       .first('subscription_financial_history.id'), undefined);
-    const domainActivated = await db.transaction(tx => activateSubmittedSubscription(tx, domainRequest, approver), txOptions);
-    assert.equal(domainActivated.status, 'active');
-    assert.equal(domainActivated.poolId, null);
-    assert.equal(await db('subscription_license_pools').where('subscription_id', domainDraft.id).first('id'), undefined);
-    const domainFinancial = await db('subscription_financial_history').where('id', domainActivated.financialPeriodId)
-      .first('quantity', 'pricing_model', 'total_amount', 'monthly_equivalent');
-    assert.deepEqual(domainFinancial, { quantity: 0, pricing_model: 'fixed', total_amount: '120.00', monthly_equivalent: '40.00' });
-    const domainActive = await subscriptions.get(domainDraft.id, domainOptions);
-    assert.equal(domainActive.planName, 'Quarterly registration');
-    const updated = await subscriptions.updateMetadata(domainDraft.id, {
-      revision: domainActive.revision, description: 'Verified contact details',
-    }, domainOptions);
-    assert.equal(updated.description, 'Verified contact details');
-    assert.throws(() => subscriptions.updateMetadata(domainDraft.id, {
-      revision: updated.revision, unitPrice: '0.00',
-    }, domainOptions), { status: 400 });
-    assert.deepEqual(await db('subscription_financial_history').where('id', domainActivated.financialPeriodId)
-      .first('quantity', 'pricing_model', 'total_amount', 'monthly_equivalent'), domainFinancial);
+    const activeInvoices = await financial.listInvoices(domainId, true);
+    assert.equal(activeInvoices.items.find(row => row.id === invoice.id)?.paymentStatus, 'unpaid');
+    assert.equal((await financial.listAdjustments(domainId, true)).actions.post, false);
+
+    const renewals = createRenewalService({ database: () => db });
+    const calendar = await renewals.list({ q: name, days: '15', autoRenewal: 'true' }, domainApprover);
+    assert.deepEqual(calendar.items.map(row => [row.subscriptionId, row.renewalDate, row.renewalStatus]),
+      [[domainId, expiry, 'upcoming']]);
+    assert.equal((await renewals.list({ q: name, days: '7' }, domainApprover)).items.length, 0);
   } finally {
     await db.destroy();
     if (created) await admin.raw('DROP DATABASE ??', [schema]);

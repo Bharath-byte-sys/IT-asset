@@ -69,16 +69,19 @@ function createSubscriptionRoutes(auth, loadPermissions, service = createSubscri
   }
 
   async function actions(response, status = 'draft', showActivation = false, showActiveEdit = false,
-    { importedDetail = false } = {}) {
+    { importedDetail = false, domain = false } = {}) {
     const { user, developmentEmployeeCodeLogin } = response.locals.auth;
     if (user.role === 'admin') {
       const canWrite = await hasPermission(user.id, user.role, adminWrite, false);
       const canPrepare = showActivation && status === 'draft' && canWrite && !developmentEmployeeCodeLogin;
-      const canPurchase = canPrepare && await canActivate(user.id, developmentEmployeeCodeLogin);
+      const mayActivate = (canPrepare || (domain && showActivation && status === 'pending_approval'))
+        && await canActivate(user.id, developmentEmployeeCodeLogin);
+      const canPurchase = canPrepare && mayActivate;
       const canSubmit = canPurchase && await hasPermission(user.id, user.role, 'requests.monitor', false);
       return { create: canWrite, edit: canWrite && (status === 'draft' || (status === 'active' && showActiveEdit)),
         ...(canWrite && showActiveEdit && status === 'draft' && { editActive: true }),
         ...(canPrepare && { preparePurchase: true }),
+        ...(domain && mayActivate && { activateDomain: true }),
         ...await purchaseActions(user.id, { direct: canPurchase, submit: canSubmit, imported: importedDetail }) };
     }
     const grants = await loadPermissions(user.id, user.role,
@@ -90,7 +93,7 @@ function createSubscriptionRoutes(auth, loadPermissions, service = createSubscri
     return { create: grants.includes(managerPermissions.create), edit: canEditDraft || (status === 'active' && showActiveEdit && canEdit),
       ...(canEdit && showActiveEdit && status === 'draft' && { editActive: true }),
       ...(canPrepare && { preparePurchase: true }),
-      ...await purchaseActions(user.id, { submit: canSubmit, confirm: true, imported: importedDetail }) };
+      ...await purchaseActions(user.id, { submit: canSubmit, confirm: !domain, imported: importedDetail }) };
   }
 
   async function update(request, response, queryOptions) {
@@ -148,7 +151,7 @@ function createSubscriptionRoutes(auth, loadPermissions, service = createSubscri
   router.route('/subscriptions/domains').options(listOrigin)
     .get(listOrigin, ...read, async (request, response) => {
       const page = await service.listDomains(request.query, domainOptions(response));
-      response.json({ ...page, actions: await actions(response, 'draft', true, true) });
+      response.json({ ...page, actions: await actions(response, 'draft', true, true, { domain: true }) });
     })
     .post(listOrigin, ...create, async (request, response) => {
       const item = await service.createDraft(request.body, { ...domainOptions(response),
@@ -161,7 +164,7 @@ function createSubscriptionRoutes(auth, loadPermissions, service = createSubscri
       const item = await service.get(request.params.id, { ...domainOptions(response),
         ...(canReadNotes && { includeInternalNotes: true }) });
       response.json({ item, actions: await actions(response, item.status, !item.isDemoLicense, !item.isDemoLicense,
-        { importedDetail: item.importedPurchase === true }) });
+        { importedDetail: item.importedPurchase === true, domain: true }) });
     })
     .patch(itemOrigin, ...edit, (request, response) => update(request, response, domainOptions(response)));
   router.route('/subscriptions/:id/source-entries').options(itemOrigin)

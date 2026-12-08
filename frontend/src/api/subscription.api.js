@@ -66,7 +66,7 @@ async function activateLicensePurchase(id, purchase) {
     const item = data?.item;
     const poolConfirmed = purchase.licenseTypeId == null ? item?.poolId === null : Number(item?.poolId) > 0;
     if (String(item?.subscriptionId) !== String(id) || item.status !== 'active' ||
-        Number(item.purchasedQuantity) !== purchase.purchasedQuantity || !poolConfirmed) {
+        Number(item.purchasedQuantity) !== (purchase.purchasedQuantity ?? 0) || !poolConfirmed) {
         throw new ApiError('The API did not confirm activation. Reload the subscription before retrying.',
             undefined, 'SUBSCRIPTION_ACTIVATION_UNCONFIRMED');
     }

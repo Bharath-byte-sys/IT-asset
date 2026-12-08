@@ -35,6 +35,7 @@ it('registers through the API, keeps the form when the serial is already registe
     render(<AssetForm data={store.getSnapshot()} onClose={() => {}}
         onSave={async values => { await store.actions.saveAsset(values); closed = true; }}/>);
     const form = within(screen.getByRole('dialog', { name: 'Register Asset' }));
+    expect(form.queryByLabelText(/Current assigned employee/i)).not.toBeInTheDocument();
     const model = form.getByLabelText('Model', { exact: true });
     expect(model).toBeDisabled();
     await user.type(form.getByLabelText('Asset name'), 'Second Fixture Laptop');
@@ -50,6 +51,7 @@ it('registers through the API, keeps the form when the serial is already registe
         .toEqual(['No cost center', 'FX-CC-01 — Platform Costs']);
     await user.selectOptions(form.getByLabelText('Cost center', { exact: true }), 'FX-CC-01 — Platform Costs');
     await user.selectOptions(form.getByLabelText('Vendor', { exact: true }), 'Fixture Hardware Vendor');
+    await user.selectOptions(form.getByLabelText('Custodian', { exact: true }), 'Fixture Analyst (FX001)');
     await user.selectOptions(form.getByLabelText('Location', { exact: true }), 'Fixture Store');
     await user.selectOptions(form.getByLabelText('Asset status', { exact: true }), 'In Stock');
 
@@ -63,10 +65,14 @@ it('registers through the API, keeps the form when the serial is already registe
     await waitFor(() => expect(closed).toBe(true));
     expect(api.calls.at(-1)).toEqual(['createAsset', expect.objectContaining({
         categoryId: '1', manufacturerId: '2', modelId: '3', departmentId: '21', costCenterId: '31', vendorId: '41', locationId: '4',
+        custodianEmployeeId: '101',
         status: 'in_stock', condition: 'good', capitalizationStatus: 'pending', serialNumber: 'FX-SN-002',
     })]);
+    expect(api.calls.at(-1)[1]).not.toHaveProperty('assignedEmployeeId');
+    expect(api.state.assignments).toHaveLength(0);
     expect(store.getSnapshot().assets.find(asset => asset.serialNumber === 'FX-SN-002')).toMatchObject({
         id: 'LTP-0002', status: 'In Stock', model: 'Fieldbook 14', vendor: 'Fixture Hardware Vendor',
+        custodian: 'Fixture Analyst', employee: '',
         buh: 'Fixture BUH East', division: 'Fixture Platform', department: 'Fixture Engineering', costCenter: 'FX-CC-01 — Platform Costs',
     });
 });
@@ -100,10 +106,22 @@ it('assigns and returns through the API without touching ownership, and the hist
     const dialog = within(screen.getByRole('dialog', { name: 'Record Asset Return' }));
     expect(dialog.queryByText('PREVIEW')).toBeNull();
     await user.selectOptions(dialog.getByLabelText('Asset', { exact: true }), asset.id);
-    await user.click(dialog.getByRole('checkbox', { name: 'Laptop bag' }));
+    expect(dialog.getByRole('textbox', { name: 'Employee', exact: true })).toHaveValue('Fixture Engineer');
+    expect(dialog.getByRole('textbox', { name: 'Employee', exact: true })).toHaveAttribute('readonly');
+    expect(dialog.getByRole('textbox', { name: 'Received By', exact: true })).toHaveValue('Fixture Account');
+    expect(dialog.getByRole('textbox', { name: 'Received By', exact: true })).toHaveAttribute('readonly');
+    expect(dialog.getByRole('textbox', { name: 'Damage details', exact: true })).not.toBeRequired();
+    const issued = within(dialog.getByRole('group', { name: 'Issued accessories', exact: true }));
+    await user.selectOptions(issued.getByRole('combobox', { name: 'Charger', exact: true }), 'Returned');
+    await user.selectOptions(issued.getByRole('combobox', { name: 'Laptop bag', exact: true }), 'Missing');
     await user.selectOptions(dialog.getByLabelText('Outcome', { exact: true }), 'Under Repair');
     await user.click(dialog.getByRole('button', { name: 'Record Return' }));
     await waitFor(() => expect(store.getSnapshot().assets[0].status).toBe('Under Repair'));
+    expect(api.calls.at(-1)).toEqual(['returnAsset', asset.recordId, {
+        assignmentId: api.state.assignments[0].id, returnDate: expect.any(String), condition: 'good', outcome: 'under_repair',
+        damageDetails: null, inspectionRemarks: null,
+        returnedItems: api.state.items.map(item => ({ assignmentItemId: item.id, quantityReturned: item.name === 'Charger' ? 1 : 0 })),
+    }]);
     expect(store.getSnapshot().assets[0]).toMatchObject({ employee: '', employeeDepartment: '', ...ownership });
     expect(store.getSnapshot().records.returns[0]).toMatchObject({ accessories: ['Charger'], missingAccessories: ['Laptop bag'],
         returnStatus: 'Partial', receivedBy: 'Fixture Account' });

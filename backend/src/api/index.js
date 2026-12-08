@@ -21,6 +21,7 @@ const { createAuditRoutes } = require('../modules/audit/audit.routes.js');
 const { createUserAccountRoutes } = require('../modules/user-access/user-accounts.routes.js');
 const { createAccessGrantRoutes } = require('../modules/user-access/access-grants.routes.js');
 const { createPhysicalAssetRoutes } = require('../modules/physical-assets/physical-asset.routes.js');
+const { createAssetWarrantyDocumentRoutes } = require('../modules/physical-assets/asset-warranty-document.routes.js');
 
 function createApiRoutes(auth, loadPermissions = listRolePermissions, organizationService, checkScope, catalogService, subscriptionService, loadManagerSummary, licenseAllocationService, licenseSetupService, licenseExitService) {
     const router = Router();
@@ -44,6 +45,7 @@ function createApiRoutes(auth, loadPermissions = listRolePermissions, organizati
     router.use('/cost-allocation', createCostAllocationRoutes(auth, loadPermissions));
     router.use('/reports', createReportsRoutes(auth, loadPermissions));
     router.use('/renewals', createRenewalRoutes(auth, loadPermissions));
+    router.use(createAssetWarrantyDocumentRoutes(auth, loadPermissions));
     router.use(createPhysicalAssetRoutes(auth, loadPermissions));
     return router;
 }

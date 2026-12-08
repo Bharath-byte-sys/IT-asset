@@ -6,7 +6,8 @@ import { domainsApi, subscriptionApi } from '../../../api/subscription.api.js';
 import { SearchableSelect } from '../../../components/common/SearchableSelect.jsx';
 
 import { SubscriptionMoneyInput, subscriptionAmountInputPattern } from './SubscriptionMoneyInput.jsx';
-import { OpeningPurchaseFields, SubscriptionOpeningPurchase, openingDraftRequirement, openingPurchaseActions,
+import { PurchaseReadiness } from './PurchaseReadiness.jsx';
+import { DomainPurchaseActivation, OpeningPurchaseFields, SubscriptionOpeningPurchase, openingDraftRequirement, openingPurchaseActions,
     readOpeningPurchase, readPurchaseDraft } from './SubscriptionOpeningPurchase.jsx';
 import { costCenterLabel, formatSubscriptionMoney, productBillingCycle, statusLabel, subscriptionBillingLabel,
     subscriptionBillingOptions } from './subscriptionPresentation.js';
@@ -120,6 +121,12 @@ const addDraftErrorFields = {
     INVALID_SUBSCRIPTION_OWNER_SCOPE: 'ownerEmployeeId',
 };
 
+const domainDateFields = {
+    startDate: ['Registration date', null, 'date'],
+    renewalDate: ['Expiry/Renewal date', null, 'date'],
+    endDate: ['Expiry/Renewal date', null, 'date'],
+};
+
 const contactFields = [
     ['ownerEmployeeId', 'Subscription owner', 'owners'],
     ['responsibleManagerUserId', 'Responsible IT manager', 'responsibleManagers'],
@@ -145,7 +152,6 @@ function CatalogSelect({ api, kind, parentField, parentId, ownerScope, ...props 
     return <SearchableSelect {...props} load={load}/>;
 }
 
-// Subscriptions group optional details into collapsed sections; domains keep their open fieldsets.
 function FormSection({ title, collapsible, children }) {
     return collapsible
         ? <details className="subscription-form-section">
@@ -210,6 +216,8 @@ function commercialPayload(fields, item, includeTerm) {
 
 function initialDraft(item) {
     const cost = item?.sourceCost;
+    const purchase = item?.purchaseDraft;
+    const sourcePrice = purchase?.sourceMode === 'manual' ? null : item?.openingPurchase;
     return {
         ...Object.fromEntries([...Object.keys(generalFields), ...Object.keys(termFields), 'autoRenewal',
             ...contactFields.map(([name]) => name)].map(name => [name, idText(item?.[name])])),
@@ -222,6 +230,7 @@ function initialDraft(item) {
         responsibleManagerUserIdChoice: namedOption(item?.responsibleManagerUserId, 'fullName', item?.responsibleManagerName),
         billingCycle: item?.billingCycle ?? '',
         billingCycleEdited: false,
+        expiryEdited: false,
         scopeType: item?.scopeType ?? 'unassigned',
         buhId: idText(item?.buhId ?? (item?.scopeType === 'buh' ? item.scopeId : null)),
         divisionId: idText(item?.divisionId ?? (item?.scopeType === 'division' ? item.scopeId : null)),
@@ -235,6 +244,8 @@ function initialDraft(item) {
         monthlyAmount: idText(cost?.monthlyAmount),
         equivalentCurrency: cost?.equivalentCurrency ?? '',
         equivalentAmount: idText(cost?.equivalentAmount),
+        purchaseAmount: idText(purchase?.fixedPrice ?? sourcePrice?.amount),
+        purchaseCurrency: purchase?.currency ?? sourcePrice?.currency ?? '',
     };
 }
 
@@ -269,12 +280,30 @@ function SavedSubscriptionFields({ item, includeContract }) {
     </dl>;
 }
 
+function SavedDomainFields({ item }) {
+    const currency = item.verifiedDomainPurchase?.currency ?? item.cost?.currency;
+    const amount = item.verifiedDomainPurchase?.amount ?? item.cost?.totalAmount;
+    const values = [
+        ['Domain name', item.domainName ?? item.subscriptionName], ['Vendor', item.vendorName], ['Product', item.productName],
+        ['BUH', item.buhId != null ? formatBuhLabel({ id: item.buhId, code: item.buhCode, headName: item.buhHeadName }) : null],
+        ['Division', item.divisionName], ['Department', item.departmentName],
+        ['Billing cycle', subscriptionBillingLabel(item.billingCycle)], ['Registration date', item.startDate],
+        ['Expiry/Renewal date', item.renewalDate ?? item.endDate],
+        ['Auto renewal', item.autoRenewal == null ? null : item.autoRenewal ? 'Yes' : 'No'],
+        ['Purchase amount', formatSubscriptionMoney(currency, amount)], ['Purchase currency', currency],
+    ];
+    return <dl className="admin-records-details subscription-detail-grid">
+        {values.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value ?? 'Not set'}</dd></div>)}
+    </dl>;
+}
+
 function DraftFields({ item: loadedItem, domain, saving, setSaving, onClose, onSaved, onDraftPersisted, handleSessionError, workspace,
     purchaseActions }) {
     // After Submit or Activate saves the draft, later attempts update that saved draft instead of creating another.
     const [persisted, setPersisted] = useState(null);
     const item = persisted ?? loadedItem;
     const simpleAdd = !loadedItem;
+    const compactDomain = domain && !simpleAdd;
     const simplified = Boolean(loadedItem && !domain);
     const [fields, setFields] = useState(() => initialDraft(item));
     const [error, setError] = useState('');
@@ -285,7 +314,7 @@ function DraftFields({ item: loadedItem, domain, saving, setSaving, onClose, onS
     const pending = useRef(false);
     // §7.4: one form saves the draft, submits it for approval or activates it, as status, role and policy allow.
     const imported = item?.importedPurchase === true;
-    const purchasable = !simpleAdd && (item == null || item.status === 'draft')
+    const purchasable = !simpleAdd && !compactDomain && (item == null || item.status === 'draft')
         && item?.isDemo !== true && item?.isDemoLicense !== true;
     const canPrepare = purchasable && purchaseActions?.preparePurchase === true;
     const openingActions = openingPurchaseActions(purchaseActions, imported, workspace, enteredPurchase);
@@ -336,7 +365,7 @@ function DraftFields({ item: loadedItem, domain, saving, setSaving, onClose, onS
     }
 
     function update(name, value, option) {
-        if (simpleAdd && Object.keys(fieldErrors).length) setFieldErrors({});
+        if ((simpleAdd || compactDomain) && Object.keys(fieldErrors).length) setFieldErrors({});
         setFields(current => {
             const useDefault = !item && !current.billingCycleEdited;
             const product = name === 'productId' ? option : null;
@@ -346,10 +375,15 @@ function DraftFields({ item: loadedItem, domain, saving, setSaving, onClose, onS
                 : useDefault && product ? productBillingCycle(product)
                     : useDefault && clearProduct ? '' : current.billingCycle;
             const changingScope = scopeFields.includes(name);
+            // The combined domain date also tracks expiry unless a distinct end date was saved or entered.
+            const mirrorExpiry = compactDomain && name === 'renewalDate' && !current.expiryEdited
+                && (!current.endDate || current.endDate === current.renewalDate);
             const next = {
                 ...current, [name]: value, billingCycle,
                 ...(option !== undefined && { [name + 'Choice']: option }),
                 billingCycleEdited: name === 'billingCycle' || current.billingCycleEdited,
+                ...(mirrorExpiry && { endDate: value }),
+                ...(compactDomain && name === 'endDate' && billingCycle !== 'one_time' && { expiryEdited: true }),
                 ...(clearProduct && { productId: '', productIdChoice: null }),
                 ...(billingCycle === 'one_time' && current.billingCycle !== 'one_time' && {
                     renewalDate: '', autoRenewal: 'false', renewalNoticeDays: '',
@@ -377,7 +411,7 @@ function DraftFields({ item: loadedItem, domain, saving, setSaving, onClose, onS
         && (!costCenterId || canChooseCostCenter || keepsCostCenter));
     async function submit(event) {
         event.preventDefault();
-        if (pending.current || (!simpleAdd && !ready)) return;
+        if (pending.current || (!simpleAdd && !compactDomain && !ready)) return;
         const intent = event.nativeEvent?.submitter?.value || 'draft';
         if ((intent === 'submit' && !canSubmit) || (intent === 'activate' && !canActivate)) return;
         setError('');
@@ -387,8 +421,11 @@ function DraftFields({ item: loadedItem, domain, saving, setSaving, onClose, onS
         const equivalentCurrency = fields.equivalentCurrency.trim().toUpperCase();
         const equivalentAmount = fields.equivalentAmount.trim();
         const validCurrency = value => /^[A-Z]{3}$/.test(value);
-        if (simpleAdd) {
+        const prior = compactDomain && !metadataOnly ? initialDraft(item) : null;
+        const updateDomainPrice = prior && (fields.purchaseAmount !== prior.purchaseAmount || fields.purchaseCurrency !== prior.purchaseCurrency);
+        if (simpleAdd || (compactDomain && !metadataOnly)) {
             const errors = {};
+            if (compactDomain && !vendorId) errors.vendorId = 'Select a vendor.';
             if (!subscriptionName) errors.subscriptionName = domain ? 'Enter a domain name.' : 'Enter a subscription name.';
             if (!productId) errors.productId = 'Select a product.';
             if (!scopeValid) {
@@ -396,23 +433,29 @@ function DraftFields({ item: loadedItem, domain, saving, setSaving, onClose, onS
                 else if (depth >= 2 && !divisionValid) errors.divisionId = 'Select a division for this scope.';
                 else if (depth === 3) errors.departmentId = 'Select a department for this scope.';
             }
-            if ((currency || monthlyAmount) && !validCurrency(currency)) {
+            if (simpleAdd && (currency || monthlyAmount) && !validCurrency(currency)) {
                 errors.currency = currency ? 'Enter a three-letter currency code.' : 'Select a currency for the monthly amount.';
             }
-            if (monthlyAmount && !subscriptionAmountInputPattern.test(monthlyAmount)) {
+            if (simpleAdd && monthlyAmount && !subscriptionAmountInputPattern.test(monthlyAmount)) {
                 errors.monthlyAmount = 'Enter a nonnegative monthly amount with up to two decimal places.';
+            }
+            if (updateDomainPrice && fields.purchaseCurrency && !validCurrency(fields.purchaseCurrency)) {
+                errors.purchaseCurrency = 'Enter a three-letter purchase currency.';
+            }
+            if (updateDomainPrice && fields.purchaseAmount && !subscriptionAmountInputPattern.test(fields.purchaseAmount)) {
+                errors.purchaseAmount = 'Enter a nonnegative purchase amount with up to two decimal places.';
             }
             setFieldErrors(errors);
             if (Object.keys(errors).length) return;
         }
-        if (!subscriptionName) {
+        if (!metadataOnly && !subscriptionName) {
             setError(domain ? 'Enter a domain name.' : 'Enter a subscription name.');
             return;
         }
         const hasEquivalent = Boolean(equivalentCurrency || equivalentAmount);
         const hasCost = Boolean(currency || monthlyAmount || hasEquivalent);
         const needsMonthlyAmount = Boolean(monthlyAmount) || hasEquivalent;
-        if (!simpleAdd && !metadataOnly && hasCost && (!validCurrency(currency)
+        if (!simpleAdd && !compactDomain && !metadataOnly && hasCost && (!validCurrency(currency)
             || (needsMonthlyAmount && !subscriptionAmountInputPattern.test(monthlyAmount))
             || (hasEquivalent && (!validCurrency(equivalentCurrency)
                 || equivalentCurrency === currency || !subscriptionAmountInputPattern.test(equivalentAmount))))) {
@@ -420,7 +463,16 @@ function DraftFields({ item: loadedItem, domain, saving, setSaving, onClose, onS
             return;
         }
         const values = showPurchase ? new FormData(event.currentTarget) : null;
-        const purchaseDraft = values ? readPurchaseDraft(values, item?.purchaseDraft) : null;
+        let purchaseDraft = values ? readPurchaseDraft(values, item?.purchaseDraft) : null;
+        if (updateDomainPrice) {
+            const saved = item.purchaseDraft ?? {};
+            purchaseDraft = { ...saved, pricingModel: 'fixed', verified: false };
+            if (fields.purchaseAmount) purchaseDraft.fixedPrice = fields.purchaseAmount;
+            else delete purchaseDraft.fixedPrice;
+            if (fields.purchaseCurrency) purchaseDraft.currency = fields.purchaseCurrency;
+            else delete purchaseDraft.currency;
+            if (item.openingPurchase || saved.sourceMode === 'workbook') purchaseDraft.sourceMode = 'manual';
+        }
         let purchase = null;
         if (intent !== 'draft') {
             const requirement = openingDraftRequirement(fields);
@@ -454,7 +506,7 @@ function DraftFields({ item: loadedItem, domain, saving, setSaving, onClose, onS
             subscriptionName, ...(vendorId && { vendorId: Number(vendorId) }), productId: Number(productId), ...commercial,
             billingCycle: fields.billingCycle || null, scopeType, scopeId: depth ? Number(scopeId) : null,
             ...(!domain && (costCenterId || item?.costCenterId != null) && { costCenterId: costCenterId ? Number(costCenterId) : null }),
-            sourceCost: hasCost ? { currency, ...(monthlyAmount && { monthlyAmount }),
+            sourceCost: compactDomain ? item.sourceCost ?? null : hasCost ? { currency, ...(monthlyAmount && { monthlyAmount }),
                 ...(hasEquivalent && { equivalentCurrency, equivalentAmount }) } : null,
             ...(purchaseDraft && { purchaseDraft }),
             ...(item?.revision && { revision: item.revision }),
@@ -479,7 +531,7 @@ function DraftFields({ item: loadedItem, domain, saving, setSaving, onClose, onS
             if (!handleSessionError(failure)) {
                 const field = Object.hasOwn(addDraftErrorFields, failure.code) ? addDraftErrorFields[failure.code]
                     : failure.code === 'INVALID_SUBSCRIPTION_SCOPE' && depth ? scopeType + 'Id' : null;
-                if (simpleAdd && field && failure.message) {
+                if ((simpleAdd || compactDomain) && field && failure.message) {
                     setFieldErrors({ [field]: failure.message });
                     return;
                 }
@@ -496,7 +548,6 @@ function DraftFields({ item: loadedItem, domain, saving, setSaving, onClose, onS
 
     const field = (name, definitions = generalFields) => <CommercialInput key={name} name={name}
         definition={definitions[name]} fields={fields} update={update} savedValue={item?.[name]}/>;
-    const collapsible = !domain;
     const showRenewal = fields.billingCycle !== 'one_time';
     const showMaximumUsers = !seatless || Boolean(fields.maximumAllowedUsers);
     const showRenewalNotice = showRenewal && Boolean(fields.billingCycle || fields.renewalNoticeDays);
@@ -509,8 +560,9 @@ function DraftFields({ item: loadedItem, domain, saving, setSaving, onClose, onS
     </label>;
 
     const autoRenewalSelect = <label>Auto renewal
-        <select value={fields.autoRenewal} onChange={event => update('autoRenewal', event.target.value)}>
-            <option value="">Unknown</option><option value="true">Yes</option><option value="false">No</option>
+        <select value={fields.autoRenewal} disabled={compactDomain && !showRenewal}
+            onChange={event => update('autoRenewal', event.target.value)}>
+            <option value="" disabled={compactDomain}>Unknown</option><option value="true">Yes</option><option value="false">No</option>
         </select>
     </label>;
     const sourceCostInputs = <div className="subscription-form-row">
@@ -537,10 +589,16 @@ function DraftFields({ item: loadedItem, domain, saving, setSaving, onClose, onS
         if (section && !section.open) section.open = true;
     }
 
+    const contact = ([key, label, kind]) => <CatalogSelect key={key} api={api} kind={kind}
+        label={compactDomain && key === 'ownerEmployeeId' ? 'Owner' : label} selected={fields[key + 'Choice']}
+        error={fieldErrors[key]} onChange={option => selectChoice(key, option)} optionLabel={option => option.fullName}
+        placeholder="None" handleSessionError={handleSessionError}/>;
+
     return <form className="subscription-form" noValidate={simpleAdd} onSubmit={submit} onInvalidCapture={revealInvalid}>
         <fieldset className="subscription-form-fields" disabled={saving}>
-            {(simplified || metadataOnly) && <p className="subscription-form-status">Status: {statusLabel(item?.status ?? 'draft')}</p>}
+            {(simplified || compactDomain || metadataOnly) && <p className="subscription-form-status">Status: {statusLabel(item?.status ?? 'draft')}</p>}
             {metadataOnly && simplified && <SavedSubscriptionFields item={item} includeContract/>}
+            {metadataOnly && compactDomain && <SavedDomainFields item={item}/>}
             {!metadataOnly && <>
             <label>{domain ? 'Domain name' : 'Subscription name'}
                 <input autoFocus required maxLength={255} value={fields.subscriptionName}
@@ -569,23 +627,24 @@ function DraftFields({ item: loadedItem, domain, saving, setSaving, onClose, onS
                     </select>
                 </label>
             </div>
-            {(depth >= 1 || simplified) && <div className="subscription-form-row">
+            {(depth >= 1 || simplified || compactDomain) && <div className="subscription-form-row">
                 <ScopeSelect label="BUH" value={buhId} onChange={value => update('buhId', value)}
                     choice={buhs} options={eligibleBuhs} error={fieldErrors.buhId} required={!savedUnownedScope} enabled={depth >= 1}
                     name={item => item.name || formatBuhLabel({ code: item.buhCode, headName: item.headEmployee?.fullName, id: item.id })}
                     placeholder={depth < 1 ? 'Not applicable' : savedUnownedScope ? 'No parent BUH' : 'Select a BUH'}/>
-                {(depth >= 2 || simplified) && <ScopeSelect label="Division" value={divisionId} onChange={value => update('divisionId', value)}
+                {(depth >= 2 || simplified || compactDomain) && <ScopeSelect label="Division" value={divisionId} onChange={value => update('divisionId', value)}
                     choice={divisions} options={eligibleDivisions} error={fieldErrors.divisionId}
                     required={!savedOrphanDepartment} enabled={depth >= 2 && buhValid}
                     name={item => item.divisionName} placeholder={depth < 2 ? 'Not applicable' : savedOrphanDepartment ? 'No parent Division'
                         : buhValid ? 'Select a Division' : 'Select a BUH first'}/>}
             </div>}
-            {(depth >= 3 || simplified) && <div className="subscription-form-row">
+            {(depth >= 3 || simplified || compactDomain) && <div className="subscription-form-row">
                 <ScopeSelect label="Department" value={departmentId} onChange={value => update('departmentId', value)}
                     choice={departments} options={eligibleDepartments} error={fieldErrors.departmentId}
                     enabled={depth >= 3 && buhValid && divisionValid}
                     name={item => item.departmentName} placeholder={depth < 3 ? 'Not applicable'
                         : divisionValid ? 'Select a Department' : 'Select a Division first'}/>
+                {compactDomain && contact(contactFields[0])}
             </div>}
             <ChoiceError choice={buhs} label="BUHs"/>
             <ChoiceError choice={divisions} label="Divisions"/>
@@ -602,14 +661,26 @@ function DraftFields({ item: loadedItem, domain, saving, setSaving, onClose, onS
                 <p className="subscription-form-hint">The monthly amount is optional and unverified.</p>
             </>}
             </>}
-            {!simpleAdd && <>
+            {compactDomain && (metadataOnly ? contact(contactFields[0]) : <>
+                    <div className="subscription-form-row">
+                        {field('startDate', domainDateFields)}
+                        {field(showRenewal ? 'renewalDate' : 'endDate', domainDateFields)}
+                    </div>
+                    {autoRenewalSelect}
+                    <div className="subscription-form-row">
+                        <SubscriptionMoneyInput label="Purchase amount" currency={fields.purchaseCurrency}
+                            value={fields.purchaseAmount} error={fieldErrors.purchaseAmount}
+                            onValueChange={value => update('purchaseAmount', value)}/>
+                        <CurrencySelect label="Purchase currency" value={fields.purchaseCurrency}
+                            error={fieldErrors.purchaseCurrency} onChange={value => update('purchaseCurrency', value)}/>
+                    </div>
+            </>)}
+            {simplified && <>
             <div className="subscription-form-row">
-                {contactFields.map(([key, label, kind]) => <CatalogSelect key={key} api={api} kind={kind}
-                    label={label} selected={fields[key + 'Choice']} onChange={option => selectChoice(key, option)}
-                    optionLabel={option => option.fullName} placeholder="None" handleSessionError={handleSessionError}/>)}
+                {contactFields.map(contact)}
             </div>
             {!metadataOnly && <>
-            <FormSection title="Subscription configuration" collapsible={collapsible && !simplified}>
+            <FormSection title="Subscription configuration">
                 <div className="subscription-form-row">
                     {field('planName', termFields)}
                     {field(simplified ? 'purchaseOrderNumber' : 'maximumAllowedUsers', termFields)}
@@ -626,14 +697,7 @@ function DraftFields({ item: loadedItem, domain, saving, setSaving, onClose, onS
                     {!simplified && field('renewalNoticeDays', termFields)}
                 </div>}
             </FormSection>
-            {domain && <FormSection title="Source cost information">
-                {field('purchaseOrderNumber', termFields)}
-                <p>Optional. These amounts are saved with the draft as unverified source information.</p>
-                {sourceCostInputs}
-                {equivalentCostInputs}
-            </FormSection>}
-            {showPurchase && <FormSection title={imported ? 'Opening purchase' : 'Purchase and activation'}
-                collapsible={collapsible && !simplified}>
+            {showPurchase && <FormSection title={imported ? 'Opening purchase' : 'Purchase and activation'}>
                 <p>Save purchase details with the draft. Confirmation also requires the saved owner, IT manager, scope,
                     plan and applicable contract dates.</p>
                 <ChoiceError choice={types} label="License types"/>
@@ -665,22 +729,32 @@ function DraftFields({ item: loadedItem, domain, saving, setSaving, onClose, onS
             </>}
             {metadataOnly && !domain && <p className="subscription-form-hint">Price and seat changes for an active subscription use
                 Revise capacity in License Pools.</p>}
-            <FormSection title={simplified ? 'References and notes' : 'Additional details'} collapsible={collapsible}>
+            </>}
+            {!simpleAdd && <FormSection title={compactDomain ? 'Advanced details' : 'References and notes'} collapsible>
+                {compactDomain && <>
+                    {contact(contactFields[1])}
+                    {!metadataOnly && <>
+                        <div className="subscription-form-row">
+                            {field('billingStartDate', termFields)}
+                            {showRenewal && field('endDate', { endDate: ['Registration end date', null, 'date'] })}
+                        </div>
+                        {showRenewal && field('renewalNoticeDays', termFields)}
+                        {field('purchaseOrderNumber', termFields)}
+                    </>}
+                </>}
                 {field('description')}
                 <div className="subscription-form-row">
                     {field('subscriptionReferenceId')}{field('externalVendorAccountId')}
                 </div>
                 {field('vendorPortalUrl')}{field('internalNotes')}
-                {!simplified && item?.createdAt && <p>Created {item.createdAt}{item.createdByName ? ' by ' + item.createdByName : ''}</p>}
-            </FormSection>
-            </>}
+            </FormSection>}
         </fieldset>
         {error && <p className="subscription-form-error" role="alert">{error}</p>}
         <div className="admin-records-actions subscription-form-actions">
             <button type="submit" name="intent" value="draft" className={'admin-records-button' + (showPurchase ? '' : ' admin-records-primary')}
-                disabled={saving || (!simpleAdd && !ready)} formNoValidate={!simpleAdd && !metadataOnly}>
+                disabled={saving || (!simpleAdd && !compactDomain && !ready)} formNoValidate={!simpleAdd && !metadataOnly}>
                 {busyIntent === 'draft' ? 'Saving…' : simpleAdd ? (domain ? 'Save Domain' : 'Save')
-                    : metadataOnly ? 'Save Changes' : domain ? 'Save Draft' : 'Save as Draft'}
+                    : metadataOnly || compactDomain ? 'Save Changes' : 'Save as Draft'}
             </button>
             {(canSubmit || (canPrepare && imported)) && <button type="submit" name="intent" value="submit" className="admin-records-button admin-records-primary"
                 disabled={!canSubmit || !ready || saving || (!seatless && !types.items?.length)}>
@@ -706,7 +780,10 @@ export function SubscriptionEditor({
     const load = domain ? getDomainDraft : getDraft;
     const detail = useChoices(record ? load : null, record?.id, handleSessionError);
     const purchase = activation || submission || preparation;
-    const canSavePurchase = purchase && detail.items?.actions?.[preparation ? 'preparePurchase' : submission ? 'submit' : 'activate'] === true;
+    const domainVerification = domain && activation && (detail.items?.item?.status ?? record?.status) === 'pending_approval';
+    const canVerifyDomain = domainVerification && detail.items?.actions?.activateDomain === true;
+    const canSavePurchase = purchase && !domainVerification
+        && detail.items?.actions?.[preparation ? 'preparePurchase' : submission ? 'submit' : 'activate'] === true;
     const seatless = domain || detail.items?.item?.seatlessPurchase === true;
     const types = useChoices(canSavePurchase && !seatless ? loadActiveTypes : null, undefined, handleSessionError);
     useLayoutEffect(() => {
@@ -726,13 +803,16 @@ export function SubscriptionEditor({
                 <X size={20} aria-hidden="true"/>
             </button>
             <h2 id={title}>{preparation ? 'Opening Purchase' : submission ? 'Submit ' + (domain ? 'domain' : 'subscription') + ' for approval'
-                : (activation ? 'Save & Activate ' : record ? 'Edit ' : 'Add ') + (domain ? 'Domain' : 'Subscription')}</h2>
+                : (activation ? domain ? 'Verify & Activate ' : 'Save & Activate ' : record ? 'Edit ' : 'Add ')
+                    + (domain ? 'Domain' : 'Subscription')}</h2>
             {detail.loading && <p role="status">Loading subscription details…</p>}
             <ChoiceError choice={detail} label="Subscription details"/>
-            {purchase && detail.items && !canSavePurchase && <p role="alert">
+            {purchase && detail.items && !canSavePurchase && !canVerifyDomain && <p role="alert">
                 {preparation ? 'This subscription is not available for opening purchase preparation.'
                     : submission ? 'This subscription is not eligible for submission.' : 'This subscription is not eligible for activation.'}
             </p>}
+            {canVerifyDomain && <DomainPurchaseActivation item={detail.items.item} saving={saving} setSaving={setSaving}
+                onClose={close} onSaved={onSaved} handleSessionError={handleSessionError}/>}
             {canSavePurchase && <>
                 <ChoiceError choice={types} label="License types"/>
                 <SubscriptionOpeningPurchase item={detail.items.item} types={types} saving={saving} setSaving={setSaving}
@@ -744,6 +824,8 @@ export function SubscriptionEditor({
                 {detail.items.item?.status === 'pending_approval'
                     ? 'This subscription is pending approval. It cannot be edited until the request is decided or withdrawn.'
                     : 'This subscription is unavailable for editing.'}</p>}
+            {!purchase && record && detail.items?.actions?.edit &&
+                <PurchaseReadiness readiness={detail.items.item?.purchaseReadiness} missingOnly/>}
             {!purchase && (!record || detail.items?.actions?.edit) && <DraftFields item={detail.items?.item} domain={domain} saving={saving}
                 setSaving={setSaving} onClose={close} onSaved={onSaved} onDraftPersisted={onDraftPersisted}
                 handleSessionError={handleSessionError} workspace={workspace}

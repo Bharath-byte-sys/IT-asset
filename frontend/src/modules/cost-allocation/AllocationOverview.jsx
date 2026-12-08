@@ -54,16 +54,19 @@ export function sumByCurrency(entries) {
     return [...totals.keys()].sort().map(currency => ({ currency, amount: fromCents(totals.get(currency)) }));
 }
 
-export function summarizeSampleAllocations(items) {
-    const samples = items.flatMap(item => item?.sample ? [item.sample] : []);
-    const amounts = samples.flatMap(sample => sample.amounts);
+export function summarizeSampleAllocations(items, month) {
+    const samples = items.map(item => savedMonthPostings(item, month).illustrative).filter(Boolean);
+    return allocationBreakdown(samples.flatMap(sample => sample.amounts), samples.flatMap(sample => sample.departments));
+}
+
+function allocationBreakdown(amounts, departmentRows) {
     const totals = sumByCurrency(amounts);
     const bucketTotals = entries => {
         const byCurrency = new Map(sumByCurrency(entries).map(total => [total.currency, total]));
         return totals.map(({ currency }) => byCurrency.get(currency) ?? { currency, amount: '0.00' });
     };
     const departments = new Map();
-    for (const row of samples.flatMap(sample => sample.departments)) {
+    for (const row of departmentRows) {
         const key = row.id + '|' + row.currency;
         if (!departments.has(key)) departments.set(key, []);
         departments.get(key).push(row);
@@ -73,6 +76,37 @@ export function summarizeSampleAllocations(items) {
         allocated: bucketTotals(amounts.filter(row => row.bucket === 'allocated')),
         unallocated: bucketTotals(amounts.filter(row => row.bucket !== 'allocated')),
         departments: [...departments.values()].map(rows => ({ ...rows[0], amount: sumByCurrency(rows)[0].amount })),
+    };
+}
+
+function allocatedDepartments(lines) {
+    return lines.filter(line => line.bucket === 'allocated' && line.departmentId != null)
+        .map(line => ({ id: line.departmentId, name: line.departmentName, currency: line.currency, amount: line.amount }));
+}
+
+export function scopePostedAllocations(item, month, matchesLine) {
+    const { illustrative } = savedMonthPostings(item, month);
+    const sampleItems = (illustrative?.items ?? []).filter(matchesLine);
+    const postedItems = item.isOfficial && !item.isDemo ? (item.postedItems ?? []).filter(matchesLine) : [];
+    const official = allocationBreakdown(postedItems, []);
+    return {
+        ...item,
+        sample: sampleItems.length ? { ...illustrative, items: sampleItems, amounts: sampleItems,
+            departments: allocatedDepartments(sampleItems) } : null,
+        postedItems, isOfficial: postedItems.length > 0, posted: official.totals, unallocated: official.unallocated,
+        ...(!postedItems.length && { postedAt: null, legacy: false, monthStatus: 'unposted' }),
+    };
+}
+
+export function summarizeOfficialAllocations(items) {
+    const verified = items.filter(item => item.isOfficial && !item.isDemo && item.posted?.length);
+    const lines = verified.flatMap(item => item.postedItems ?? []);
+    const detail = allocationBreakdown(lines, allocatedDepartments(lines));
+    return {
+        totals: sumByCurrency(verified.flatMap(item => item.posted)),
+        unallocated: sumByCurrency(verified.flatMap(item => item.unallocated ?? [])),
+        subscriptionCount: verified.length,
+        detail: detail.totals.length ? detail : null,
     };
 }
 
@@ -118,17 +152,19 @@ function SummaryCard({ label, icon: Icon, children, note }) {
     </div>;
 }
 
-export function AllocationSummary({ month, asOf, items, estimateMissingCount }) {
+export function AllocationSummary({ month, asOf, items, sample, official, estimateMissingCount }) {
     const genuine = items.filter(item => !item.isDemo);
     const estimated = sumByCurrency(genuine.map(item => item.estimate).filter(Boolean));
     const planning = genuine.flatMap(item => item.unverifiedEstimate ? [item.unverifiedEstimate] : []);
     const unverified = sumByCurrency(planning.filter(item => !item.verified));
     const verifiedDraft = sumByCurrency(planning.filter(item => item.verified));
     const hasEstimate = estimated.length > 0 || planning.length > 0;
-    const official = genuine.filter(item => item.isOfficial);
-    const posted = sumByCurrency(official.flatMap(item => item.posted));
-    const unallocated = sumByCurrency(official.flatMap(item => item.unallocated));
-    const postedMonths = official.length;
+    const hasOfficial = official.totals.length > 0;
+    const hasSample = sample.totals.length > 0;
+    const posted = hasOfficial ? official : sample;
+    const source = hasOfficial ? 'OFFICIAL' : hasSample ? 'DEMO' : null;
+    const postedNote = hasOfficial ? official.subscriptionCount + ' posted subscription month' + (official.subscriptionCount === 1 ? '' : 's')
+        : hasSample ? 'Fictional SAMPLE allocations for ' + month : 'No months posted for ' + month;
     const estimateNote = estimateMissingCount ? estimateMissingCount + ' active subscriptions without a usable estimate'
         : estimated.length ? 'Recorded monthly equivalent as of ' + asOf
             : !hasEstimate && items.length === 1 ? estimateIssues[items[0].estimateIssue] : null;
@@ -140,13 +176,13 @@ export function AllocationSummary({ month, asOf, items, estimateMissingCount }) 
             {verifiedDraft.length > 0 && <><small className="allocation-sample-tag">Verified planning estimate &middot; not posted</small>
                 <MoneyLines totals={verifiedDraft}/></>}
         </SummaryCard>
-        <SummaryCard label="Official Posted Cost" icon={BadgeCheck}
-            note={postedMonths ? postedMonths + ' posted subscription month' + (postedMonths === 1 ? '' : 's')
-                : 'No months posted for ' + month}>
-            <MoneyLines totals={posted} empty="Not posted"/>
+        <SummaryCard label="Posted Cost" icon={BadgeCheck} note={postedNote}>
+            {source && <small className="allocation-sample-tag">{source}</small>}
+            <MoneyLines totals={posted.totals} empty="Not posted"/>
         </SummaryCard>
-        <SummaryCard label="Unallocated Cost" icon={CircleDollarSign} note="Official posted unused, pending and unattributed cost">
-            <MoneyLines totals={unallocated} empty="Not available"/>
+        <SummaryCard label="Unallocated Cost" icon={CircleDollarSign} note="Posted unused, pending and unattributed cost">
+            {source && <small className="allocation-sample-tag">{source}</small>}
+            <MoneyLines totals={posted.unallocated} empty="Not available"/>
         </SummaryCard>
     </dl>;
 }
@@ -175,6 +211,7 @@ function RuleEstimate({ item }) {
 export function savedMonthPostings(item, month) {
     const sample = item?.sample;
     const illustrative = sample?.dataClass === 'sample' && sample.month === month
+        && (sample.subscriptionId == null || String(sample.subscriptionId) === String(item.subscriptionId))
         && ['posted', 'closed'].includes(sample.status) ? sample : null;
     const officialRecord = Boolean(item?.isOfficial || item?.postedAt || item?.legacy
         || ['posted', 'closed'].includes(item?.monthStatus));
@@ -193,7 +230,7 @@ function RulePosting({ official, sample, illustrative, officialRecord }) {
     return <>
         {official.length > 0 ? <PostedAmounts label="Official posted" totals={official}/>
             : officialRecord && <span>Posted amount unavailable</span>}
-        {illustrative && <PostedAmounts label="Illustrative posted" totals={sample}/>}
+        {illustrative && <PostedAmounts label="SAMPLE Posted" totals={sample}/>}
     </>;
 }
 
@@ -307,18 +344,31 @@ function PlanningBreakdown({ estimate }) {
     </>;
 }
 
-export function AllocationPreviewPanel({ preview, subscription, month, sample, sampleMonth, onMonthChange, onRetry, missingEstimate }) {
+export function AllocationPreviewPanel({ preview, subscription, month, official, sample, sampleMonth, samplePreview, sampleAction,
+    portfolioSamplePreviews, sampleError, onMonthChange, onRetry, missingEstimate }) {
     const heading = useId();
     const data = preview?.data;
     const planning = !data?.isDemo ? data?.unverifiedEstimate : null;
     const hasSample = sample.totals.length > 0;
     const recognized = data?.totals ?? [];
+    const projections = samplePreview ? [samplePreview] : portfolioSamplePreviews;
+    const hasProjection = projections.length > 0;
+    const projected = allocationBreakdown(projections.flatMap(entry => entry.items),
+        projections.flatMap(entry => entry.rollups?.departments ?? []));
+    const reasons = [...new Set(projections.map(entry => entry.reason).filter(Boolean))];
+    const projectionReason = samplePreview?.reason ?? (reasons.length === 1 ? reasons[0] : null);
     return <aside className="admin-records-card allocation-panel allocation-side-panel" aria-labelledby={heading}
         aria-busy={Boolean(preview && !preview.data && !preview.error) || undefined}>
         <div className="admin-records-header">
             <h2 id={heading}><PieChart size={17} aria-hidden="true"/> Department Cost Breakdown</h2>
         </div>
         <div className="allocation-card-body">
+            {official && <section className="allocation-card-body" aria-label="Official posted allocation">
+                <p className="allocation-side-period">Official posted for {month}</p>
+                <BreakdownTotals label="Official posted total" totals={official.totals}
+                    allocated={official.allocated} unallocated={official.unallocated}/>
+                <DepartmentBars departments={official.departments} label="Official posted department split in "/>
+            </section>}
             {hasSample && <section className="allocation-card-body" aria-label="Illustrative allocation">
                 <p className="allocation-sample-tag" role="note">{illustrativeNotice}</p>
                 <p className="allocation-side-period">{month}</p>
@@ -326,10 +376,21 @@ export function AllocationPreviewPanel({ preview, subscription, month, sample, s
                     allocated={sample.allocated} unallocated={sample.unallocated}/>
                 <DepartmentBars departments={sample.departments} label="Illustrative department split in "/>
             </section>}
+            {hasProjection && <section className="allocation-card-body" aria-label="SAMPLE preview">
+                <p className="allocation-sample-tag" role="note">{samplePreview?.label ?? 'SAMPLE allocation preview'}</p>
+                {projected.totals.length > 0 && <>
+                    <BreakdownTotals label="SAMPLE projected total" totals={projected.totals}
+                        allocated={projected.allocated} unallocated={projected.unallocated}/>
+                    <DepartmentBars departments={projected.departments} label="SAMPLE preview department split in "/>
+                </>}
+                {projectionReason && <p className="allocation-muted">{projectionReason}</p>}
+                {sampleAction}
+            </section>}
+            {sampleError && <p className="allocation-status" role="alert">{sampleError}</p>}
             {!hasSample && sampleMonth && <button className="admin-records-button" type="button" onClick={() => onMonthChange(sampleMonth)}>
                 View {sampleMonth} illustrative allocations
             </button>}
-            {!preview && !hasSample && (subscription || !sampleMonth) && <p className="allocation-muted">
+            {!preview && !official && !hasSample && !hasProjection && (subscription || !sampleMonth) && <p className="allocation-muted">
                 {missingEstimate ? 'Not available. No usable source estimate or department split is saved.'
                     : subscription ? 'Choose Preview Calculation to see how ' + subscriptionLabel(subscription) + ' splits across departments for ' + month + '.'
                         : 'Choose a subscription to see its department breakdown.'}
@@ -355,7 +416,7 @@ export function AllocationPreviewPanel({ preview, subscription, month, sample, s
                     <DepartmentBars departments={data.rollups?.departments ?? []}/>
                 </>}
             </>}
-            {data && !planning && !recognized.length && !hasSample &&
+            {data && !planning && !recognized.length && !hasSample && !hasProjection &&
                 <p className="allocation-muted">Not available. No department allocation for this month.</p>}
         </div>
     </aside>;

@@ -7,7 +7,6 @@ const { authOrigin, cookieSettings, requireCsrf } = require('../auth/auth.http.j
 const { permissions } = require('./physical-asset.policy.js');
 const { createPhysicalAssetService } = require('./physical-asset.service.js');
 const { createPhysicalAssetApprovalService } = require('./physical-asset-approval.js');
-const { AuthError } = require('../auth/auth.service.js');
 
 const staff = ['admin', 'it_manager'];
 
@@ -27,13 +26,15 @@ function createPhysicalAssetRoutes(auth, loadPermissions, service = createPhysic
   const writeWith = (roles, permission) => [authenticate(auth), allow(staff, permissions.view), allow(roles, permission), csrf];
   const manageMasters = writeWith(['admin'], permissions.masters);
   const register = writeWith(staff, permissions.register);
+  const manageWarranty = writeWith(['admin'], permissions.register);
   const assign = writeWith(staff, permissions.assign);
   const dispose = writeWith(staff, permissions.dispose);
   const context = (request, response) => ({ actorUserId: Number(response.locals.auth.user.id), role: response.locals.auth.user.role,
     ipAddress: request.ip });
   // Deciding a transfer or disposal needs only view access here; the service then requires a configured approver.
   const decide = [authenticate(auth), allow(staff, permissions.view), csrf];
-  const configureApprovals = [authenticate(auth), allow(['admin'], 'settings.manage')];
+  const settingsPermission = 'settings.manage';
+  const configureApprovals = [authenticate(auth), allow(['admin'], settingsPermission)];
 
   async function actions(response) {
     const { id, role } = response.locals.auth.user;
@@ -49,7 +50,10 @@ function createPhysicalAssetRoutes(auth, loadPermissions, service = createPhysic
 
   router.route('/physical-assets/lookups').options(readOrigin)
     .get(readOrigin, ...read, async (_request, response) => {
-      response.set('Cache-Control', 'no-store').json({ ...await service.lookups(), actions: await actions(response) });
+      const actor = response.locals.auth.user;
+      const granted = await actions(response);
+      response.set('Cache-Control', 'no-store').json({ ...await service.lookups(), receiverName: actor.displayName ?? null,
+        actions: { ...granted, warranty: actor.role === 'admin' && granted.register } });
     });
   router.route('/physical-assets/records').options(readOrigin)
     .get(readOrigin, ...read, async (_request, response) => {
@@ -58,8 +62,11 @@ function createPhysicalAssetRoutes(auth, loadPermissions, service = createPhysic
   // Transfer and disposal approval workflow (PRD Document 2 §5.8, §5.15). Registered before /physical-assets/:id.
   router.route('/physical-assets/approval-overview').options(readOrigin)
     .get(readOrigin, ...read, async (_request, response) => {
-      const actor = response.locals.auth.user;
-      response.set('Cache-Control', 'no-store').json({ ...await approvals.overview(actor), actions: await actions(response) });
+      const { user: actor, developmentEmployeeCodeLogin } = response.locals.auth;
+      const configureApprovers = actor.role === 'admin'
+        && await hasPermission(actor.id, actor.role, settingsPermission, developmentEmployeeCodeLogin);
+      response.set('Cache-Control', 'no-store').json({ ...await approvals.overview(actor),
+        actions: { ...await actions(response), configureApprovers } });
     });
   router.route('/physical-assets/approval-settings').options(updateOrigin)
     .get(updateOrigin, ...configureApprovals, async (_request, response) => {
@@ -108,6 +115,24 @@ function createPhysicalAssetRoutes(auth, loadPermissions, service = createPhysic
     .post(createOrigin, ...register, async (request, response) => {
       response.status(201).json({ item: await service.createProcurement(request.body, context(request, response)) });
     });
+  router.route('/physical-assets/procurements/:id').options(updateOrigin)
+    .put(updateOrigin, ...register, async (request, response) => {
+      response.json({ item: await service.updateProcurement(request.params.id, request.body, context(request, response)) });
+    });
+  router.route('/physical-assets/warranties').options(createOrigin)
+    .get(createOrigin, ...read, async (_request, response) => {
+      response.set('Cache-Control', 'no-store').json({ items: await service.warranties() });
+    })
+    .post(createOrigin, ...manageWarranty, async (request, response) => {
+      response.status(201).json({ item: await service.createWarranty(request.body, context(request, response)) });
+    });
+  router.route('/physical-assets/warranties/:id').options(updateOrigin)
+    .get(updateOrigin, ...read, async (request, response) => {
+      response.set('Cache-Control', 'no-store').json({ item: await service.getWarranty(request.params.id) });
+    })
+    .put(updateOrigin, ...manageWarranty, async (request, response) => {
+      response.json({ item: await service.updateWarranty(request.params.id, request.body, context(request, response)) });
+    });
   router.route('/physical-assets/masters/:group').options(createOrigin)
     .post(createOrigin, ...manageMasters, async (request, response) => {
       response.status(201).json({ item: await service.createMaster(request.params.group, request.body, context(request, response)) });
@@ -121,11 +146,6 @@ function createPhysicalAssetRoutes(auth, loadPermissions, service = createPhysic
       response.set('Cache-Control', 'no-store').json({ items: await service.listAssets() });
     })
     .post(createOrigin, ...register, async (request, response) => {
-      // Assigning during registration also needs the assign grant.
-      const assigning = request.body?.assignedEmployeeId != null && request.body.assignedEmployeeId !== '';
-      if (assigning && !(await actions(response)).assign) {
-        throw new AuthError(403, 'FORBIDDEN', 'This operation is not permitted.');
-      }
       response.status(201).json({ item: await service.createAsset(request.body, context(request, response)) });
     });
   router.route('/physical-assets/:id').options(updateOrigin)

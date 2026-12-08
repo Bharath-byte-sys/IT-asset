@@ -7,8 +7,6 @@ const validation = require('./physical-asset.validation.js');
 const conflicts = {
   ASSET_MASTER_DUPLICATE: 'That code or name is already in use.',
   ASSET_CATEGORY_CYCLE: 'A category cannot be its own parent or ancestor.',
-  ASSET_CATEGORY_PREFIX_DUPLICATE: 'That Asset ID prefix is already assigned to a category.',
-  ASSET_CATEGORY_PREFIX_IN_USE: 'An Asset ID prefix used by registered assets cannot change or be reassigned.',
   ASSET_CATEGORY_WRITE_CONFLICT: 'Categories changed while saving. Refresh and try again.',
   ASSET_LOCATION_CYCLE: 'A location cannot be its own parent or ancestor.',
   ASSET_MASTER_REFERENCE_INACTIVE: 'Choose an active manufacturer and category when changing a model relationship.',
@@ -39,8 +37,14 @@ const conflicts = {
   ASSET_NOT_ASSIGNED: 'This asset has no active assignment to return.',
   ASSET_RETURN_BEFORE_ASSIGNMENT: 'The return date cannot precede the assignment date.',
   ASSET_RETURN_ITEM_MISMATCH: 'Returned items must belong to the current assignment.',
+  ASSET_RETURN_ASSIGNMENT_CHANGED: 'The asset assignment has changed. Refresh and review who currently holds the asset before recording its return.',
+  ASSET_RETURN_QUANTITY_EXCEEDS_ISSUED: 'A returned quantity cannot exceed the quantity issued on the current assignment.',
   ASSET_STATUS_RULE: 'This change is not allowed for the asset’s current status.',
   ASSET_PROCUREMENT_PO_DUPLICATE: 'This vendor already has a procurement with that purchase order number.',
+  ASSET_PROCUREMENT_DRAFT_LOCKED: 'Only drafts without invoices, recorded tax, documents or linked assets can be edited here.',
+  ASSET_PROCUREMENT_LINES_CHANGED: 'Keep the existing purchase lines. Refresh the draft before editing again.',
+  ASSET_WARRANTY_ASSET_IMMUTABLE: 'An existing warranty belongs to its original asset and cannot be moved.',
+  ASSET_WARRANTY_READ_ONLY: 'Superseded and void warranties are read-only.',
 };
 const missing = {
   ASSET_MASTER_NOT_FOUND: 'The asset master record could not be found.',
@@ -51,6 +55,8 @@ const missing = {
   ASSET_MODEL_NOT_FOUND: 'The selected model could not be found.',
   ASSET_LOCATION_NOT_FOUND: 'The selected location could not be found.',
   ASSET_VENDOR_NOT_FOUND: 'The selected vendor could not be found.',
+  ASSET_PROCUREMENT_NOT_FOUND: 'The procurement draft could not be found.',
+  ASSET_WARRANTY_NOT_FOUND: 'The warranty could not be found.',
 };
 const duplicateIndexes = [
   ['uq_physical_assets_serial', 'ASSET_SERIAL_DUPLICATE'], ['uq_physical_assets_barcode', 'ASSET_BARCODE_DUPLICATE'],
@@ -97,6 +103,11 @@ function createPhysicalAssetService(repository = createPhysicalAssetRepository()
     listAssets: () => run(() => repository.listAssets()),
     records: () => run(() => repository.records()),
     procurements: () => run(() => repository.procurements()),
+    warranties: () => run(() => repository.warranties()),
+    getWarranty: id => run(() => repository.getWarranty(validation.pathId(id, 'warranty'))),
+    createWarranty: (input, context) => run(() => repository.createWarranty(validation.readWarranty(input), context)),
+    updateWarranty: (id, input, context) => run(() => repository.updateWarranty(
+      validation.pathId(id, 'warranty'), validation.readWarranty(input), context)),
     getAsset: id => run(async () => notFound(await repository.getAsset(validation.pathId(id, 'physical asset')))),
     createMaster(group, input, context) {
       const name = validation.readMasterGroup(group);
@@ -107,18 +118,15 @@ function createPhysicalAssetService(repository = createPhysicalAssetRepository()
       return run(() => repository.updateMaster(name, validation.pathId(id, 'asset master record'),
         validation.readMaster(name, input, { creating: false }), context));
     },
-    // An optional assignedEmployeeId registers the asset and assigns it in one transaction; otherwise it stays unassigned.
-    createAsset: (input, context) => run(() => {
-      const { assignedEmployeeId, ...fields } = input ?? {};
-      const values = validation.readAsset(fields, { creating: true });
-      const assignment = validation.readRegistrationAssignment(assignedEmployeeId, values);
-      return repository.createAsset(values, context, assignment);
-    }),
+    createAsset: (input, context) => run(() =>
+      repository.createAsset(validation.readAsset(input, { creating: true }), context)),
     updateAsset: (id, input, context) => run(() =>
       repository.updateAsset(validation.pathId(id, 'physical asset'), validation.readAsset(input, { creating: false }), context)),
     assignAsset: (id, input, context) => run(() =>
       repository.assignAsset(validation.pathId(id, 'physical asset'), validation.readAssignment(input), context)),
     createProcurement: (input, context) => run(() => repository.createProcurement(validation.readProcurement(input), context)),
+    updateProcurement: (id, input, context) => run(() => repository.updateProcurement(
+      validation.pathId(id, 'procurement draft'), validation.readProcurement(input, { editing: true }), context)),
     returnAsset: (id, input, context) => run(() =>
       repository.returnAsset(validation.pathId(id, 'physical asset'), validation.readReturn(input), context)),
   };

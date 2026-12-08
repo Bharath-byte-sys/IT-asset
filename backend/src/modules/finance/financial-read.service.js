@@ -14,6 +14,7 @@ const {
 
 const demoReferencePrefix = 'DEMO-LICENSE-';
 const demoReasonPrefix = 'DEMO / NOT REAL PROCUREMENT';
+const sampleReferencePrefix = 'SMP-';
 const pricingModels = new Set(['fixed', 'per_seat']);
 const currentTermCondition = "TRIM(t.status) = 'current'";
 
@@ -31,14 +32,27 @@ function demoCondition(db, { indexBySubscription = false } = {}) {
   const history = indexBySubscription
     ? 'STRAIGHT_JOIN subscription_financial_history AS df FORCE INDEX (idx_sub_fin_history_term_start)'
     : 'INNER JOIN subscription_financial_history AS df';
-  // The activated original demo subscriptions kept their existing references.
+  // The activated original demo subscriptions kept their existing references. SAMPLE (SMP-) subscriptions are
+  // always outside official figures, whatever reason text their purchase used.
   return db.raw(
-    "(COALESCE(CAST(s.subscription_reference_id AS BINARY) LIKE ?, FALSE) OR EXISTS (" +
+    "(COALESCE(CAST(s.subscription_reference_id AS BINARY) LIKE ?, FALSE) OR " +
+    "COALESCE(CAST(s.subscription_reference_id AS BINARY) LIKE ?, FALSE) OR EXISTS (" +
     "SELECT 1 FROM subscription_terms AS dt " + history + " " +
     "ON df.subscription_term_id = dt.id WHERE dt.subscription_id = s.id AND " + officialSql('df') + " " +
     "AND (CAST(df.change_reason AS BINARY) LIKE ? OR CAST(df.change_reason AS BINARY) LIKE ?)))",
-    [demoReferencePrefix + '%', demoReasonPrefix + '%', fixtureFinancialReason + '%'],
+    [demoReferencePrefix + '%', sampleReferencePrefix + '%', demoReasonPrefix + '%', fixtureFinancialReason + '%'],
   );
+}
+
+// Labelled SAMPLE subscriptions (reference SMP-...). They run the normal approval, renewal and license workflows
+// for demonstration, but every official read excludes them through demoCondition.
+function sampleCondition(db) {
+  return db.raw('COALESCE(CAST(s.subscription_reference_id AS BINARY) LIKE ?, FALSE)', [sampleReferencePrefix + '%']);
+}
+
+// Read-only demo records: demo, but not a SAMPLE workflow record.
+function demoWorkflowCondition(db, options) {
+  return db.raw('(?? AND NOT ??)', [demoCondition(db, options), sampleCondition(db)]);
 }
 
 function dateColumn(db, column, alias) {
@@ -54,7 +68,7 @@ async function readAsOf(db) {
 function periodRows(db, subscriptionIds, dataClass = OFFICIAL) {
   const rows = db('subscription_financial_history as f')
     .innerJoin('subscription_terms as t', 't.id', 'f.subscription_term_id');
-  if (sampleDataEnabled()) rows.where('f.data_class', dataClass);
+  if (sampleDataEnabled()) rows.where({ 'f.data_class': dataClass, 't.data_class': dataClass });
   else if (dataClass !== OFFICIAL) rows.whereRaw('FALSE');
   return rows
     .whereIn('t.subscription_id', subscriptionIds)
@@ -224,17 +238,26 @@ async function financialDetails(db, subscriptionId, poolId, preview) {
   };
 }
 
-// Labelled SAMPLE history and invoices of the subscription: shown separately, never used for current values or totals.
+// Labelled SAMPLE terms, history and invoices are separate from operating renewals and official values.
 async function sampleFinancials(db, subscriptionId) {
   if (!sampleDataEnabled()) return null;
-  const periods = await periodRows(db, [subscriptionId], SAMPLE);
   const invoices = db('subscription_invoices as i').where({ 'i.subscription_id': subscriptionId, 'i.data_class': SAMPLE });
-  const invoiceRows = await invoices.clone().orderBy('i.invoice_date').orderBy('i.id').select('i.id', 'i.invoice_number as invoiceNumber',
-    dateColumn(db, 'i.invoice_date', 'invoiceDate'), 'i.currency', 'i.invoice_amount as amount', 'i.payment_status as paymentStatus');
-  if (!periods.length && !invoiceRows.length) return null;
+  const [terms, periods, invoiceRows, totals] = await Promise.all([
+    db('subscription_terms as t').where({ 't.subscription_id': subscriptionId, 't.data_class': SAMPLE })
+      .select('t.id', 't.plan_name as planName', 't.billing_cycle as billingCycle',
+        dateColumn(db, 't.start_date', 'startDate'), dateColumn(db, 't.billing_start_date', 'billingStartDate'),
+        dateColumn(db, 't.end_date', 'endDate'), dateColumn(db, 't.renewal_date', 'renewalDate'),
+        't.auto_renewal as autoRenewal', 't.renewal_notice_days as renewalNoticeDays').orderBy('t.id'),
+    periodRows(db, [subscriptionId], SAMPLE),
+    invoices.clone().orderBy('i.invoice_date').orderBy('i.id').select('i.id', 'i.invoice_number as invoiceNumber',
+      dateColumn(db, 'i.invoice_date', 'invoiceDate'), 'i.currency', 'i.invoice_amount as amount', 'i.payment_status as paymentStatus'),
+    invoiceTotals(invoices, db),
+  ]);
+  if (!terms.length && !periods.length && !invoiceRows.length) return null;
   return {
     dataClass: SAMPLE, label: 'SAMPLE — fictional data, not company expenditure',
-    history: financialHistory(periods), invoices: invoiceRows, invoiceTotals: await invoiceTotals(invoices, db),
+    terms: terms.map(term => ({ ...term, autoRenewal: term.autoRenewal == null ? null : Boolean(Number(term.autoRenewal)) })),
+    history: financialHistory(periods), invoices: invoiceRows, invoiceTotals: totals,
   };
 }
 
@@ -326,6 +349,6 @@ async function readDashboardFinancialSummary(database) {
 }
 
 module.exports = {
-  createFinancialReadService, currentPeriod, dateColumn, demoCondition, periodRows, readDashboardFinancialSummary,
+  createFinancialReadService, currentPeriod, dateColumn, demoCondition, demoWorkflowCondition, periodRows, readDashboardFinancialSummary, sampleCondition,
   readDashboardRecurringCosts, subscriptionScope,
 };

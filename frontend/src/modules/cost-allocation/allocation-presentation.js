@@ -13,6 +13,27 @@ export function subscriptionLabel(subscription) {
     return subscription.subscriptionName || subscription.subscriptionReferenceId || 'Subscription #' + subscription.id;
 }
 
+// Option labels that stay distinguishable when several subscriptions share a name: add the vendor,
+// then the reference or record number, only where the plain name repeats.
+export function distinctSubscriptionLabels(subscriptions, label = subscriptionLabel) {
+    const count = (keyOf) => subscriptions.reduce((map, item) => map.set(keyOf(item), (map.get(keyOf(item)) ?? 0) + 1), new Map());
+    const byName = count(item => label(item));
+    const withVendor = item => label(item) + (byName.get(label(item)) > 1 && item.vendorName ? ' · ' + item.vendorName : '');
+    const byVendor = count(withVendor);
+    return new Map(subscriptions.map(item => {
+        const text = withVendor(item);
+        if (byVendor.get(text) < 2) return [String(item.id), text];
+        const reference = item.subscriptionReferenceId && item.subscriptionReferenceId !== item.subscriptionName
+            ? item.subscriptionReferenceId : '#' + item.id;
+        return [String(item.id), text + ' · ' + reference];
+    }));
+}
+
+// Why a subscription cannot take an allocation rule yet (no method applies).
+export function setupGap(subscription) {
+    return availableMethods(subscription).length ? null : 'set pricing model or owning department';
+}
+
 export function departmentLabel(department) {
     return [department.departmentName, department.divisionName, department.buhName].filter(Boolean).join(' / ');
 }

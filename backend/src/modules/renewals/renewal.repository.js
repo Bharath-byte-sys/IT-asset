@@ -4,7 +4,7 @@ const { officialOnly } = require('../finance/financial-data-class.js');
 const { createHash } = require('node:crypto');
 const { filterDashboardSubscriptions } = require('../dashboard/it-dashboard-scope.js');
 const { dayIndex, sumMoney } = require('../finance/cost-calculation.service.js');
-const { dateColumn, demoCondition, subscriptionScope } = require('../finance/financial-read.service.js');
+const { dateColumn, demoWorkflowCondition, sampleCondition, subscriptionScope } = require('../finance/financial-read.service.js');
 const { occupiedLicenseSeats } = require('../licenses/license-operational-metrics.js');
 const { operationalSubscriptions } = require('../subscriptions/subscription-demo.repository.js');
 
@@ -53,10 +53,11 @@ function latestPriorPeriod(db) {
     .orderBy('prior.effective_from', 'desc').orderBy('prior.id', 'desc').select('prior.id').limit(1);
 }
 
-function renewalScope(db) {
-  return operationalSubscriptions(subscriptionScope(db))
+function renewalScope(db, includeDomains) {
+  return operationalSubscriptions(subscriptionScope(db, { includeDomains }))
     .join('vendors as v', 'v.id', 's.vendor_id')
     .join('subscription_terms as t', 't.subscription_id', 's.id')
+    .modify(query => officialOnly(query, 't'))
     .leftJoin('subscription_renewals as r', 'r.id', latestRenewal(db))
     .where(builder => builder.whereNotNull('r.id').orWhere(current => current.whereRaw(currentTerm)
       .whereNotIn('s.status', ['draft', 'pending_approval', 'archived'])
@@ -69,19 +70,21 @@ function scheduleFields(db, includeForecast = true) {
     's.status as subscriptionStatus', 'v.vendor_name as vendorName', 't.auto_renewal as autoRenewal',
     'r.renewal_status as savedRenewalStatus',
     ...(includeForecast ? ['r.expected_renewal_cost as expectedRenewalCost', 'r.renewal_currency as renewalCurrency'] : []),
-    db.raw('?? AS isDemo', [demoCondition(db)]),
+    db.raw('?? AS isDemo', [demoWorkflowCondition(db)]),
+    db.raw('?? AS isSample', [sampleCondition(db)]),
     db.raw(currentTerm + ' AS isCurrentTerm'), dateColumn(db, 't.end_date', 'endDate'),
     db.raw("DATE_FORMAT(COALESCE(r.renewal_date, t.renewal_date, t.end_date), '%Y-%m-%d') AS renewalDate")];
 }
 
-function renewalRows(db) {
-  return renewalScope(db)
+function renewalRows(db, includeDomains) {
+  return renewalScope(db, includeDomains)
     .leftJoin('subscription_financial_history as f', 'f.id', latestPriorPeriod(db))
     .leftJoin(poolCounts(db), 'seats.subscription_id', 's.id')
     .leftJoin('users as manager', 'manager.id', 's.responsible_it_manager_user_id')
     .leftJoin('employees as manager_employee', 'manager_employee.id', 'manager.employee_id')
     .leftJoin('employees as owner', 'owner.id', 's.owner_employee_id')
     .select(...scheduleFields(db), 't.status as termStatus', 't.plan_name as planName', 't.billing_cycle as billingCycle',
+      ...(includeDomains ? [db.raw("pc.category_name = 'Domain Registration' AS isDomain")] : []),
       't.renewal_notice_days as renewalNoticeDays', 't.maximum_allowed_users as maximumAllowedUsers',
       't.purchase_order_number as purchaseOrderNumber', 's.buh_id as buhId',
       's.division_id as divisionId', 's.department_id as departmentId',
@@ -118,7 +121,8 @@ function renewalScheduleStatus(row, asOf) {
 }
 
 function describeRenewal(row, asOf) {
-  const { isCurrentTerm, termStatus, savedRenewalStatus, renewalUpdatedAt: _updated, ...data } = row;
+  const { isCurrentTerm, termStatus, savedRenewalStatus, renewalUpdatedAt: _updated, isDomain: domainCategory, ...data } = row;
+  const isDomain = Number(domainCategory) === 1;
   const schedule = renewalScheduleStatus(row, asOf);
   const { current, isDemo, expired, renewalStatus, daysUntilRenewal } = schedule;
   const purchasedSeats = row.purchasedSeats == null ? null : Number(row.purchasedSeats);
@@ -127,9 +131,9 @@ function describeRenewal(row, asOf) {
   const renewalNoticeDays = row.renewalNoticeDays == null ? null : Number(row.renewalNoticeDays);
   const reminderDue = current && !expired && !terminal.has(renewalStatus) && renewalNoticeDays != null
     && daysUntilRenewal != null && daysUntilRenewal >= 0 && daysUntilRenewal <= renewalNoticeDays;
-  const canReview = current && !isDemo && renewableSubscription(row.subscriptionStatus) && row.billingCycle !== 'one_time'
+  const canReview = current && !isDemo && !isDomain && renewableSubscription(row.subscriptionStatus) && row.billingCycle !== 'one_time'
     && row.renewalDate != null && (row.renewalId == null || (Number(row.workflowVersion) === 1 && renewalStatus === 'review_required'));
-  return { ...data, ...schedule, savedRenewalStatus,
+  return { ...data, ...schedule, isSample: Number(row.isSample) === 1, savedRenewalStatus, ...(isDomain && { isDomain }),
     currency: row.currency?.trim().toUpperCase() ?? null,
     purchasedSeats, assignedSeats, occupiedSeats, pendingSeats: purchasedSeats == null ? null : occupiedSeats - assignedSeats,
     expectedSeats: row.expectedSeats == null ? null : Number(row.expectedSeats),
@@ -195,10 +199,10 @@ function filterRenewalRows(db, query, filters, asOf) {
   return query;
 }
 
-async function readRenewalCalendar(db, filters = {}, asOf, { scheduleOnly = false } = {}) {
+async function readRenewalCalendar(db, filters = {}, asOf, { scheduleOnly = false, includeDomains = false } = {}) {
   asOf ??= await renewalDate(db);
   const compact = scheduleOnly && !filters.q;
-  const source = compact ? renewalScope(db).select(...scheduleFields(db, false)) : renewalRows(db);
+  const source = compact ? renewalScope(db, includeDomains).select(...scheduleFields(db, false)) : renewalRows(db, includeDomains);
   const raw = await filterRenewalRows(db, source, filters, asOf)
     .orderByRaw('COALESCE(r.renewal_date, t.renewal_date, t.end_date) IS NULL')
     .orderByRaw('COALESCE(r.renewal_date, t.renewal_date, t.end_date)').orderBy('t.id');
@@ -213,8 +217,8 @@ async function readRenewalCalendar(db, filters = {}, asOf, { scheduleOnly = fals
   return { asOf, rows: selected, summary };
 }
 
-async function readRenewalTerm(db, termId, asOf) {
-  const row = await renewalRows(db).where('t.id', termId).first();
+async function readRenewalTerm(db, termId, asOf, { includeDomains = false } = {}) {
+  const row = await renewalRows(db, includeDomains).where('t.id', termId).first();
   return row && describeRenewal(row, asOf ?? await renewalDate(db));
 }
 

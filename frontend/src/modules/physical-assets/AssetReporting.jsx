@@ -4,7 +4,7 @@ import { AdminDataTable } from '../admin/records/AdminDataTable.jsx';
 import { DashboardStatCard } from '../admin/overview/AdminOverview.jsx';
 import {
     assetCurrency, assetFilterFields, assetReports, countStatus, daysUntil, filterAssetRows, financialYear, formatReportCell,
-    groupRows, reportRecords, today, totalByCurrency, totalValue, withWarranty,
+    groupRows, reportRecords, today, totalByCurrency, totalValue, warrantyAssets, withWarranty,
 } from './AssetReportingData.js';
 import { officialAssets, sampleAssets } from './physicalAssetData.js';
 import './asset-reporting.css';
@@ -12,6 +12,9 @@ import './asset-reporting.css';
 const monthFormat = new Intl.DateTimeFormat('en-IN', { month: 'short', year: 'numeric', timeZone: 'UTC' });
 const valuesFor = (rows, field) => [...new Set(rows.map(row => row[field]).filter(Boolean))].sort();
 const emptyOrder = { key: '', direction: 'asc' };
+const officialWarrantyScope = { id: 'official', label: 'Official', exportLabel: 'OFFICIAL DATA' };
+const sampleWarrantyScope = { id: 'sample', label: 'SAMPLE', exportLabel: 'SAMPLE DATA' };
+const warrantyScopes = [officialWarrantyScope, sampleWarrantyScope];
 
 function SelectField({ label, value, options, onChange, placeholder = 'All' }) {
     return <label className="asset-field">
@@ -54,7 +57,7 @@ function FilterFields({ assets, filters, onChange, dateLabel = 'Purchase date', 
     </>;
 }
 
-function AssetChart({ title, rows, currency, chronological = false }) {
+function AssetChart({ title, rows, currency, chronological = false, emptyMessage = 'No sample records for this chart.' }) {
     const heading = useId();
     const maximum = Math.max(1, ...rows.map(([, value]) => value));
     return <section className="asset-panel asset-chart" aria-labelledby={heading}>
@@ -69,7 +72,7 @@ function AssetChart({ title, rows, currency, chronological = false }) {
                     <span style={{ width: 100 * value / maximum + '%' }}/>
                 </div>
             </li>)}
-        </ul> : <p className="asset-empty">No sample records for this chart.</p>}
+        </ul> : <p className="asset-empty">{emptyMessage}</p>}
     </section>;
 }
 
@@ -103,18 +106,23 @@ function totalsLabel(rows, field) {
     return totalByCurrency(rows, field).map(({ currency, amount }) => formatReportCell(amount, 'money', currency)).join(' ? ') || '?';
 }
 
+function expiringWarranties(warranties, now, windowDays) {
+    return warranties.filter(asset => {
+        const remaining = daysUntil(asset.warrantyEnd, now);
+        return (!asset.warrantyStart || asset.warrantyStart <= now) && remaining != null && remaining >= 0 && remaining <= windowDays;
+    }).length;
+}
+
 function AssetDashboard({ assets, records, business }) {
     const [filters, setFilters] = useState({});
     const selected = filterAssetRows(assets, filters);
     // Money totals and cost charts use official assets only; sample/test hardware is shown as its own figure.
     const official = officialAssets(selected);
     const samples = sampleAssets(selected);
-    const warranties = withWarranty(selected, records);
     const now = today();
-    const upcoming = warranties.filter(asset => {
-        const days = daysUntil(asset.warrantyEnd, now);
-        return days != null && days >= 0 && days <= 60;
-    }).length;
+    const officialWarranties = withWarranty(official, records, now);
+    const sampleWarranties = withWarranty(samples, records, now);
+    const sampleWarrantyTrend = monthly(sampleWarranties, 'warrantyEnd');
     const maintenance = reportRecords(records, 'maintenance', selected);
     const costs = maintenance.map(record => ({ ...record, cost: record.cost ?? record.repairCost }));
     const active = selected.filter(asset => !['Retired', 'Disposed'].includes(asset.status)).length;
@@ -122,12 +130,17 @@ function AssetDashboard({ assets, records, business }) {
     const stats = [
         ['Total Registered Assets', Boxes, selected.length], ['Assigned Assets', UserRound, countStatus(selected, 'Assigned')],
         ['Available Assets', CircleCheck, countStatus(selected, 'Available')], ['Assets Under Repair', Wrench, countStatus(selected, 'Under Repair')],
-        ['Warranty Expiring in 60 Days', CalendarClock, upcoming],
+        ['Warranty Expiring in 30 Days', CalendarClock, expiringWarranties(officialWarranties, now, 30)],
+        ['Warranty Expiring in 60 Days', CalendarClock, expiringWarranties(officialWarranties, now, 60)],
         ['Total Purchase Value', Wallet, totalsLabel(official, 'purchaseValue'), 'text'],
         ['Current Book Value', Wallet, totalsLabel(official, 'bookValue'), 'text'],
     ];
     if (samples.length) stats.push(['Sample / Test Assets', Boxes, samples.length],
         ['Sample / Test Purchase Value (not official)', Wallet, totalsLabel(samples, 'purchaseValue'), 'text']);
+    if (sampleWarrantyTrend.length) stats.push(
+        ['SAMPLE Warranty Expiring in 30 Days', CalendarClock, expiringWarranties(sampleWarranties, now, 30)],
+        ['SAMPLE Warranty Expiring in 60 Days', CalendarClock, expiringWarranties(sampleWarranties, now, 60)],
+    );
     if (!business) stats.push(['Active Assets', Package, active], ['Assets Under Maintenance', Wrench, maintenanceCount],
         ['Retired Assets', Archive, countStatus(selected, 'Retired')]);
 
@@ -137,7 +150,9 @@ function AssetDashboard({ assets, records, business }) {
         { title: 'Assets by Department', rows: byValue(selected, 'department') },
         ...moneyCharts('Monthly Procurement Cost', official, 'purchaseDate', 'purchaseValue'),
         { title: 'Monthly Asset Acquisitions', rows: monthly(selected, 'purchaseDate'), chronological: true },
-        { title: 'Warranty Expiry Trend', rows: monthly(warranties, 'warrantyEnd'), chronological: true },
+        { title: 'Warranty Expiry Trend', rows: monthly(officialWarranties, 'warrantyEnd'), chronological: true,
+            emptyMessage: 'No official warranty records for this chart.' },
+        ...(sampleWarrantyTrend.length ? [{ title: 'SAMPLE Warranty Expiry Trend', rows: sampleWarrantyTrend, chronological: true }] : []),
         ...moneyCharts('Maintenance Expenditure', costs, 'reportedDate', 'cost'),
     ];
     if (!business) charts.push({ title: 'Assets by BUH', rows: byValue(selected, 'buh') },
@@ -181,19 +196,19 @@ function exportHeading(column) {
     return column[1];
 }
 
-function downloadReport(definition, rows) {
+function downloadReport(definition, rows, { id: scope, exportLabel }) {
     const { title, id, columns } = definition;
-    const content = [['SAMPLE DATA', title], columns.map(exportHeading), ...rows.map(row => columns.map(([field]) => row[field]))]
+    const content = [[exportLabel, title], columns.map(exportHeading), ...rows.map(row => columns.map(([field]) => row[field]))]
         .map(row => row.map(csvCell).join(',')).join('\r\n');
     const url = URL.createObjectURL(new Blob(['\uFEFF', content], { type: 'text/csv;charset=utf-8' }));
     const anchor = document.createElement('a');
     anchor.href = url;
-    anchor.download = 'assetcentral-sample-' + id + '.csv';
+    anchor.download = 'assetcentral-' + scope + '-' + id + '.csv';
     anchor.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-function printReport({ title, columns }, rows) {
+function printReport({ title, columns }, rows, { exportLabel }) {
     const frame = document.createElement('iframe');
     frame.setAttribute('title', 'Physical asset report print preview');
     frame.className = 'asset-reporting__print-frame';
@@ -207,7 +222,7 @@ function printReport({ title, columns }, rows) {
     const titleElement = page.createElement('h1');
     titleElement.textContent = title;
     const note = page.createElement('p');
-    note.textContent = 'SAMPLE DATA · ' + rows.length + ' rows';
+    note.textContent = exportLabel + ' · ' + rows.length + ' rows';
     const table = page.createElement('table');
     const head = table.createTHead().insertRow();
     for (const column of columns) {
@@ -251,11 +266,15 @@ function AssetReports({ assets, records }) {
     const [query, setQuery] = useState('');
     const [order, setOrder] = useState(emptyOrder);
     const [windowDays, setWindowDays] = useState('');
+    const [warrantyScope, setWarrantyScope] = useState(officialWarrantyScope.id);
     const definition = assetReports.find(report => report.id === reportId);
+    const isWarranty = definition.id === 'warranty';
+    const exportScope = isWarranty ? warrantyScopes.find(scope => scope.id === warrantyScope) : sampleWarrantyScope;
+    const reportAssets = isWarranty ? warrantyAssets(assets, warrantyScope) : assets;
     const [eventDate, dateLabel] = dateColumns[definition.id] ?? [];
-    const selected = filterAssetRows(assets, eventDate ? { ...filters, from: '', to: '' } : filters);
+    const selected = filterAssetRows(reportAssets, eventDate ? { ...filters, from: '', to: '' } : filters);
     const includeUnlinked = !assetFilterFields.some(([field]) => filters[field]);
-    const built = definition.rows(selected, records, { now: today(), windowDays, includeUnlinked });
+    const built = definition.rows(selected, records, { now: today(), windowDays, includeUnlinked, warrantyScope });
     const search = query.trim().toLowerCase();
     const matches = built.filter(row => {
         if (eventDate && filters.from && (!row[eventDate] || row[eventDate] < filters.from)) return false;
@@ -263,13 +282,19 @@ function AssetReports({ assets, records }) {
         return !search || definition.columns.some(([field]) => String(row[field] ?? '').toLowerCase().includes(search));
     });
     const filtered = sortRows(matches, order, definition);
-    const pagination = useReportPagination(filtered, JSON.stringify([reportId, filters, query, order, windowDays]));
-    function changeReport(value) {
-        setReportId(value);
-        setOrder(emptyOrder);
+    const pagination = useReportPagination(filtered, JSON.stringify([reportId, filters, query, order, windowDays, warrantyScope]));
+
+    function clearFilters() {
         setQuery('');
         setFilters({});
         setWindowDays('');
+    }
+
+    function changeReport(value) {
+        setReportId(value);
+        setOrder(emptyOrder);
+        setWarrantyScope(officialWarrantyScope.id);
+        clearFilters();
     }
     return <>
         <section className="asset-panel" aria-label="Report filters">
@@ -283,23 +308,29 @@ function AssetReports({ assets, records }) {
                     onChange={key => setOrder({ ...order, key })} placeholder={null}/>
                 <SelectField label="Sort direction" value={order.direction} options={[{ id: 'asc', label: 'Ascending' }, { id: 'desc', label: 'Descending' }]}
                     onChange={direction => setOrder({ ...order, direction })} placeholder={null}/>
-                {definition.id === 'warranty' && <SelectField label="Expiry window" value={windowDays}
-                    options={[{ id: '30', label: 'Next 30 days' }, { id: '60', label: 'Next 60 days' }, { id: '90', label: 'Next 90 days' }]}
-                    onChange={setWindowDays}/>}
-                <FilterFields assets={assets} filters={filters} onChange={setFilters} dateLabel={dateLabel}/>
+                {isWarranty && <>
+                    <SelectField label="Data scope" value={warrantyScope} options={warrantyScopes} placeholder={null}
+                        onChange={scope => { setWarrantyScope(scope); clearFilters(); }}/>
+                    <SelectField label="Expiry window" value={windowDays}
+                        options={[{ id: '30', label: 'Next 30 days' }, { id: '60', label: 'Next 60 days' },
+                            { id: '90', label: 'Next 90 days' }, { id: 'expired', label: 'Expired' }]}
+                        onChange={setWindowDays}/>
+                </>}
+                <FilterFields assets={reportAssets} filters={filters} onChange={setFilters} dateLabel={dateLabel}/>
             </div>
             <div className="asset-toolbar">
-                <button type="button" className="asset-button" onClick={() => { setFilters({}); setQuery(''); setWindowDays(''); }}>Clear filters</button>
+                <button type="button" className="asset-button" onClick={clearFilters}>Clear filters</button>
             </div>
         </section>
         <section className="asset-panel" aria-labelledby={heading}>
             <div className="asset-toolbar">
                 <h2 id={heading}>{definition.title}</h2>
+                {isWarranty && exportScope === sampleWarrantyScope && <span className="asset-sample-badge">SAMPLE</span>}
                 <div className="asset-toolbar">
-                    <button type="button" className="asset-button" disabled={!filtered.length} onClick={() => downloadReport(definition, filtered)}>
+                    <button type="button" className="asset-button" disabled={!filtered.length} onClick={() => downloadReport(definition, filtered, exportScope)}>
                         <Download size={16} aria-hidden="true"/> Excel CSV
                     </button>
-                    <button type="button" className="asset-button" disabled={!filtered.length} onClick={() => printReport(definition, filtered)}>
+                    <button type="button" className="asset-button" disabled={!filtered.length} onClick={() => printReport(definition, filtered, exportScope)}>
                         <Printer size={16} aria-hidden="true"/> Print / PDF
                     </button>
                 </div>
@@ -309,7 +340,9 @@ function AssetReports({ assets, records }) {
                 {pagination.items.map((row, index) => <tr key={row.id ?? row.assetId + '-' + index}>
                     {definition.columns.map(([field, label, kind]) => <td key={label}>{formatReportCell(row[field], kind, row.currency)}</td>)}
                 </tr>)}
-            </AdminDataTable> : <p className="asset-empty" role="status">No sample records match this report.</p>}
+            </AdminDataTable> : <p className="asset-empty" role="status">
+                {isWarranty ? 'No ' + exportScope.label + ' warranty records match this report.' : 'No sample records match this report.'}
+            </p>}
         </section>
     </>;
 }

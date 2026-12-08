@@ -4,7 +4,7 @@ import { allocationMethods } from './allocation-presentation.js';
 
 export const validAllocationMonth = month => /^[1-9][0-9]{3}-(0[1-9]|1[0-2])$/u.test(month);
 
-function SubscriptionPicker({ subscriptions, selectedId, onSubscriptionChange, optionLabel, label, fieldRef }) {
+function SubscriptionPicker({ subscriptions, searchable = subscriptions, selectedId, onSubscriptionChange, optionLabel, label, fieldRef }) {
     const id = useId();
     const listId = id + '-options';
     const localRef = useRef(null);
@@ -14,7 +14,7 @@ function SubscriptionPicker({ subscriptions, selectedId, onSubscriptionChange, o
     const [search, setSearch] = useState('');
     const [activeIndex, setActiveIndex] = useState(-1);
     const term = search.trim().toLocaleLowerCase();
-    const options = subscriptions.filter(item => optionLabel(item).toLocaleLowerCase().includes(term));
+    const options = searchable.filter(item => optionLabel(item).toLocaleLowerCase().includes(term));
     const selected = subscriptions.find(item => String(item.id) === String(selectedId));
     const active = open ? options[activeIndex] : undefined;
 
@@ -102,7 +102,7 @@ function FilterSelect({ label, value, onChange, options, any }) {
     </label>;
 }
 
-export function AllocationFilters({ subscriptions, selectedId, onSubscriptionChange, optionLabel,
+export function AllocationFilters({ subscriptions, searchableSubscriptions, selectedId, onSubscriptionChange, optionLabel,
     fieldRef, month, onMonthChange, onSubmit, busy, canPreview, filters = emptyAllocationFilters, onFiltersChange,
     filterOptions }) {
     const set = (key, value) => {
@@ -115,7 +115,7 @@ export function AllocationFilters({ subscriptions, selectedId, onSubscriptionCha
     const { vendors = [], buhs = [], divisions = [], departments = [] } = filterOptions ?? {};
     const activeCount = Object.values(filters).filter(Boolean).length;
     return <form className="allocation-filters subscription-form" onSubmit={onSubmit} aria-label="Cost allocation filters">
-        <SubscriptionPicker subscriptions={subscriptions} selectedId={selectedId} optionLabel={optionLabel}
+        <SubscriptionPicker subscriptions={subscriptions} searchable={searchableSubscriptions} selectedId={selectedId} optionLabel={optionLabel}
             onSubscriptionChange={onSubscriptionChange} label="Subscription" fieldRef={fieldRef}/>
         <label>Allocation month
             <input type="month" min="1000-01" max="9999-12" value={month} required
