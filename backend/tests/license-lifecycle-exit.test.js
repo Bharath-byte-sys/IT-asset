@@ -123,6 +123,7 @@ test('explicit employee exit flags open rows and bulk revocation rolls back on a
   t.after(() => compiler.destroy());
   const db = table => compiler(table);
   db.raw = (...args) => compiler.raw(...args);
+  db.ref = column => compiler.ref(column);
   let data = {
     employee: { exitDate: null, is_active: false, exit_remarks: null },
     allocations: [
@@ -133,6 +134,9 @@ test('explicit employee exit flags open rows and bulk revocation rolls back on a
     events: [],
   };
   let failHistory = false;
+  let pendingClearance;
+  let priorReturnFinding;
+  let outstandingCustody = [];
   const poolLocks = [];
   db.transaction = async (work, options) => {
     assert.deepEqual(options, { isolationLevel: 'read committed' });
@@ -152,6 +156,18 @@ test('explicit employee exit flags open rows and bulk revocation rolls back on a
     if (sql.includes('from `roles`')) return [{ id: 1 }];
     if (sql.includes('from `users`')) return undefined;
     if (sql.includes('from `employees`')) return { ...data.employee, exit_date: data.employee.exitDate };
+    if (sql.startsWith('select `r`.`id` from `asset_returns`')) {
+      assert.match(sql, /not exists .*employee_asset_clearance_items/u);
+      return priorReturnFinding;
+    }
+    if (sql.includes('from `employee_asset_clearances`')) {
+      assert.match(sql, /for update/u);
+      return pendingClearance;
+    }
+    if (sql.includes('from `asset_assignments`')) {
+      assert.match(sql, /for update/u);
+      return outstandingCustody;
+    }
     if (sql.startsWith('update `employees`')) {
       const patch = query._single.update;
       data.employee = { ...patch, exitDate: patch.exit_date };
@@ -198,12 +214,32 @@ test('explicit employee exit flags open rows and bulk revocation rolls back on a
   await assert.rejects(() => exit.revokeAll('88', { ...reclaim, reason: ' ' }, '9'), { status: 400 });
   await assert.rejects(() => exit.revokeAll('88', reclaim, '9'), { status: 409, code: 'LICENSE_EMPLOYEE_EXIT_REQUIRED' });
   await assert.rejects(() => exit.markExited('88', { exitDate: '2026-11-27', remarks: 'Fixture exit' }, '9'), { status: 400 });
-  const result = await exit.markExited('88', { exitDate: today, remarks: 'Fixture exit' }, '9');
+  const exitDetails = { exitDate: today, remarks: 'Fixture exit' };
+  outstandingCustody = [{ id: '100' }];
+  await assert.rejects(() => exit.markExited('88', exitDetails, '9'), { status: 409, code: 'ASSET_CLEARANCE_OUTSTANDING' });
+  assert.equal(data.employee.exitDate, null);
+  assert.ok(data.allocations.every(row => !row.pendingDeallocation));
+  outstandingCustody = [];
+  pendingClearance = { id: 12 };
+  await assert.rejects(() => exit.markExited('88', exitDetails, '9'), { status: 409, code: 'ASSET_CLEARANCE_PENDING' });
+  assert.equal(data.employee.exitDate, null);
+  pendingClearance = undefined;
+
+  priorReturnFinding = { id: 21 };
+  await assert.rejects(() => exit.markExited('88', exitDetails, '9'), {
+    status: 409, code: 'ASSET_CLEARANCE_OUTSTANDING', message: /recorded missing or damaged/u,
+  });
+  assert.equal(data.employee.exitDate, null);
+  priorReturnFinding = undefined;
+
+  const result = await exit.markExited('88', exitDetails, '9');
   assert.deepEqual(result, { employeeId: 88, exitDate: today, flaggedAllocations: 2 });
   assert.equal(data.employee.exited_by_user_id, 9);
   assert.deepEqual(data.allocations.map(row => [row.status, row.pendingDeallocation]),
     [['pending', true], ['allocated', true], ['revoked', false]]);
   assert.deepEqual(data.events, []);
+  pendingClearance = { id: 13 };
+  assert.deepEqual(await exit.markExited('88', exitDetails, '9'), { employeeId: 88, exitDate: today, flaggedAllocations: 0 });
 
   failHistory = true;
   await assert.rejects(() => exit.revokeAll('88', reclaim, '9'), /Fixture history failure/u);

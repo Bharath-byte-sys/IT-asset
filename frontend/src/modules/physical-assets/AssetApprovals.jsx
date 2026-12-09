@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { physicalAssetApi } from '../../api/physicalAsset.api.js';
 import { ActionIconButton } from '../../components/common/ActionIconButton.jsx';
 import { AssetDialog, AssetFacts, AssetField, AssetFormActions, AssetFormSection, assetConditions, assetDate, assetMoney } from './AssetRecordDialogs.jsx';
+import { DisposalEvidence, missingDisposalEvidence } from './DisposalEvidence.jsx';
 import { sentenceLabel, storedValue } from './physicalAssetData.js';
 
 // Phase 2 PRD §5.8 (transfers) and §5.15 (disposal). Requests, decisions and history are stored in MySQL
@@ -62,11 +63,11 @@ function FormDialog({ title, action, onClose, onSubmit, disabled, children }) {
 function AuthorityNotice({ approval, label, canConfigure, onConfigure }) {
     if (!approval) return null;
     const canRequest = approval.canRequest === true;
-    const detail = !approval.configured
+    const detail = approval.blocker || (!approval.configured
         ? 'No eligible ' + label + ' approver is configured. An IT Admin with settings access must select one.'
         : canRequest ? 'Every ' + label + ' needs a decision from a configured approver other than the requester.'
             + (approval.canApprove ? ' You are a configured approver.' : '')
-            : 'Your account is the only configured ' + label + ' approver. Another eligible approver must be configured before you can submit.';
+            : 'Your account is the only configured ' + label + ' approver. Another eligible approver must be configured before you can submit.');
     return <div className={'asset-sample-notice' + (canRequest ? '' : ' asset-approval-blocked')} role="status">
         <strong>{canRequest ? 'APPROVAL REQUIRED' : 'BLOCKED'}</strong>
         <span>{detail}</span>
@@ -148,7 +149,7 @@ function TransferRequestDialog({ data, api, onClose }) {
     return <FormDialog title="Request Asset Transfer" action="Submit for Approval" onClose={onClose} onSubmit={submit} disabled={!eligible.length}>
         <AssetFormSection title="Asset">
             <AssetField label="Asset" name="assetId" required value={assetId} onChange={event => setAssetId(event.target.value)}
-                choices={eligible.map(item => ({ id: item.id, name: item.id + ' · ' + item.name + (item.isSample ? ' [SAMPLE]' : '') }))}/>
+                choices={eligible.map(item => ({ id: item.id, name: item.id + ' · ' + item.name }))}/>
         </AssetFormSection>
         {asset && <AssetFacts entries={[['Current employee', asset.employee || 'Unassigned'], ['Current location', asset.location],
             ['Owning department', asset.department], ['Owning BUH', asset.buh]]}/>}
@@ -166,14 +167,14 @@ function TransferRequestDialog({ data, api, onClose }) {
             <AssetField label="Transfer date" name="transferDate" type="date" defaultValue={assetDate()} required/>
             <AssetField label="Transfer reason" name="reason" as="textarea" maxLength={500} required/>
         </AssetFormSection>
-        {asset?.isSample && <p role="note" className="asset-test-note">This is fictional SAMPLE hardware: the transfer stays a TEST record and is
-            excluded from official reports.</p>}
         <p className="asset-ops-hint">Custody, location and ownership change only after a configured approver approves the transfer.</p>
     </FormDialog>;
 }
 
-function DisposalRequestDialog({ data, api, onClose }) {
-    const eligible = data.assets.filter(asset => !asset.assignmentId && asset.status !== 'Disposed');
+function DisposalRequestDialog({ data, requests, api, onClose }) {
+    const openAssets = new Set(requests.filter(item => ['requested', 'pending_approval', 'approved'].includes(item.status))
+        .map(item => String(item.assetId)));
+    const eligible = data.assets.filter(asset => !asset.assignmentId && asset.status !== 'Disposed' && !openAssets.has(String(asset.recordId)));
     async function submit(form) {
         const asset = eligible.find(item => item.id === form.get('assetId'));
         if (!asset) throw new Error('Choose an unassigned asset.');
@@ -188,7 +189,7 @@ function DisposalRequestDialog({ data, api, onClose }) {
     return <FormDialog title="Request Asset Disposal" action="Submit for Approval" onClose={onClose} onSubmit={submit} disabled={!eligible.length}>
         <AssetFormSection title="Disposal request">
             <AssetField label="Asset" name="assetId" required
-                choices={eligible.map(item => ({ id: item.id, name: item.id + ' · ' + item.name + ' · ' + item.status + (item.isSample ? ' [SAMPLE]' : '') }))}/>
+                choices={eligible.map(item => ({ id: item.id, name: item.id + ' · ' + item.name + ' · ' + item.status }))}/>
             <AssetField label="Disposal reason" name="reason" as="textarea" maxLength={500} required/>
             <AssetField label="Disposal method" name="method" required choices={Object.entries(methodLabels).map(([id, name]) => ({ id, name }))}/>
             <AssetField label="Asset condition" name="condition" choices={assetConditions} required/>
@@ -197,15 +198,17 @@ function DisposalRequestDialog({ data, api, onClose }) {
             <AssetField label="Expected disposal charges" name="expectedCharges" inputMode="decimal" pattern="\d{1,16}(\.\d{1,2})?"/>
             <AssetField label="Buyer or recipient" name="buyer" maxLength={200}/>
             <AssetField label="Remarks" name="remarks" as="textarea" maxLength={1000}/>
-            <label className="organization-check"><input type="checkbox" name="sanitization"/> Storage device: data sanitization required</label>
+            <label className="organization-check"><input type="checkbox" name="sanitization"/> Require sanitization for this device</label>
         </AssetFormSection>
-        {!eligible.length && <p role="status">Only unassigned assets can be put forward for disposal. Record a return first.</p>}
+        {!eligible.length && <p role="status">No unassigned assets without an open disposal request are eligible.</p>}
+        <p className="asset-ops-hint">Storage devices require sanitization evidence before completion.</p>
         <p className="asset-ops-hint">The asset is disposed only after a configured approver approves and the disposal is completed with
-            the Finance-confirmed book value.</p>
+            the posted book value or a Finance-confirmed value.</p>
     </FormDialog>;
 }
 
-function CompleteDisposalDialog({ record, api, onClose }) {
+function CompleteDisposalDialog({ record, api, onClose, onEvidence }) {
+    const missing = missingDisposalEvidence(record);
     async function submit(form) {
         await api.disposalAction(record.id, 'complete', {
             disposalDate: form.get('disposalDate'), bookValue: blank(form.get('bookValue')), saleValue: blank(form.get('saleValue')),
@@ -216,10 +219,15 @@ function CompleteDisposalDialog({ record, api, onClose }) {
         });
     }
     const money = { inputMode: 'decimal', pattern: '\\d{1,16}(\\.\\d{1,2})?' };
-    return <FormDialog title={'Complete ' + record.reference} action="Complete Disposal" onClose={onClose} onSubmit={submit}>
+    return <FormDialog title={'Complete ' + record.reference} action="Complete Disposal" onClose={onClose} onSubmit={submit} disabled={missing.length > 0}>
+        {missing.length > 0 && <div>
+            <p role="status">Attach {missing.join(' and ')} before completing disposal.</p>
+            <button type="button" className="asset-button" onClick={onEvidence}>View supporting documents</button>
+        </div>}
         <AssetFormSection title="Final values">
             <AssetField label="Disposal date" name="disposalDate" type="date" defaultValue={assetDate()} max={assetDate()} required/>
-            <AssetField label="Book value at disposal (confirmed by Finance)" name="bookValue" required {...money}/>
+            <AssetField label="Book value at disposal (confirmed by Finance)" name="bookValue" {...money}/>
+            <p className="asset-ops-hint">Leave book value blank to use posted depreciation. Enter the Finance-confirmed value if no posted value is available.</p>
             <AssetField label="Final sale value" name="saleValue" defaultValue={record.saleValue ?? ''} {...money}/>
             <AssetField label="Final disposal charges" name="charges" defaultValue={record.charges ?? ''} {...money}/>
             <AssetField label="Buyer or recipient" name="buyer" defaultValue={record.buyerOrRecipient ?? ''} maxLength={200}/>
@@ -227,14 +235,13 @@ function CompleteDisposalDialog({ record, api, onClose }) {
         {record.dataSanitizationRequired && <AssetFormSection title="Data sanitization (required)">
             <AssetField label="Sanitization date" name="sanitizedDate" type="date" max={assetDate()} required/>
             <AssetField label="Sanitization method" name="sanitizationMethod" maxLength={100} required/>
-            <AssetField label="Certificate reference" name="certificate" maxLength={100}/>
+            <AssetField label="Certificate reference" name="certificate" maxLength={100} required/>
         </AssetFormSection>}
         <AssetField label="Remarks" name="remarks" as="textarea" maxLength={1000}/>
-        <p className="asset-ops-hint">Book value is entered, not estimated: no depreciation has been posted for this asset.</p>
     </FormDialog>;
 }
 
-const transferColumns = [['Reference', 'reference'], ['Asset', record => record.assetCode + ' · ' + record.assetName + (record.isSample ? ' [SAMPLE]' : '')],
+const transferColumns = [['Reference', 'reference'], ['Asset', record => record.assetCode + ' · ' + record.assetName],
     ['Type', record => sentenceLabel(record.transferType)], ['From', record => [record.previousEmployee, record.previousLocation].filter(Boolean).join(' · ')],
     ['To', record => [record.newEmployee, record.newLocation, record.newDepartment].filter(Boolean).join(' · ')],
     ['Transfer date', 'transferDate'], ['Requested by', 'requestedBy'], ['Status', record => statusLabel(record.status)]];
@@ -243,9 +250,9 @@ const transferDetails = [['Reason', 'reason'], ['Previous department', 'previous
     ['Approved by', 'approvedBy'], ['Decided by', 'decidedBy'], ['Decided at', record => instant(record.decidedAt)],
     ['Completed at', record => instant(record.completedAt)], ['Decision remarks', 'remarks'],
     ['History', record => record.history.map(entry => statusLabel(entry.toStatus) + ' — ' + (entry.actorName ?? 'system') + ', ' + instant(entry.occurredAt)).join('; ')]];
-const disposalColumns = [['Reference', 'reference'], ['Asset', record => record.assetCode + ' · ' + record.assetName + (record.isSample ? ' [SAMPLE]' : '')],
+const disposalColumns = [['Reference', 'reference'], ['Asset', record => record.assetCode + ' · ' + record.assetName],
     ['Method', record => methodLabels[record.method]], ['Proposed date', 'proposedDate'], ['Requested by', 'requestedBy'],
-    ['Book value', record => record.bookValue == null ? 'Not confirmed' : assetMoney(record.bookValue, record.currency)],
+    ['Book value at disposal', record => record.bookValue == null ? 'N/A' : assetMoney(record.bookValue, record.currency)],
     ['Status', record => statusLabel(record.status)]];
 const disposalDetails = [['Serial number', 'serialNumber'], ['Reason', 'reason'], ['Condition', record => sentenceLabel(record.condition)],
     ['Sale value', record => assetMoney(record.saleValue, record.currency)], ['Disposal charges', record => assetMoney(record.charges, record.currency)],
@@ -256,17 +263,22 @@ const disposalDetails = [['Serial number', 'serialNumber'], ['Reason', 'reason']
         : 'Not required'],
     ['Approval', record => record.approvals.map(entry => sentenceLabel(entry.decision) + ' by ' + entry.approver + ', ' + instant(entry.decidedAt)
         + (entry.remarks ? ' — ' + entry.remarks : '')).join('; ') || 'Awaiting decision'],
+    ['Pending reviewers', record => record.pendingApprovers?.map(person => person.name).join(', ')],
     ['Disposal date', 'disposalDate'], ['Completed by', 'completedBy'], ['Remarks', 'remarks']];
 
 const read = (record, field) => typeof field === 'function' ? field(record) : record[field];
 
-export function AssetApprovalWorkflow({ kind, data, actions, role, canRequest, api = physicalAssetApi }) {
+export function AssetApprovalWorkflow({ kind, data, actions, role, canRequest, api = physicalAssetApi, evidenceApi }) {
     const state = useApprovalData(kind, api);
     const [open, setOpen] = useState(null);
     const transfers = kind === 'transfers';
     const isAdmin = role === 'admin';
     const approval = transfers ? state.overview?.transferApproval : state.overview?.disposalApproval;
     const userId = state.overview?.userId;
+    const canComplete = transfers ? canRequest : isAdmin && state.overview?.actions?.completeDisposal === true;
+    const selected = open?.record && (state.items.find(item => item.id === open.record.id) ?? open.record);
+    const mayUpload = selected && canRequest && (isAdmin || selected.requestedById === userId)
+        && ['requested', 'pending_approval', 'approved'].includes(selected.status);
     const columns = transfers ? transferColumns : disposalColumns;
     const details = transfers ? transferDetails : disposalDetails;
     const close = () => setOpen(null);
@@ -287,7 +299,7 @@ export function AssetApprovalWorkflow({ kind, data, actions, role, canRequest, a
             list.push(<ActionIconButton key="r" icon={XCircle} label="Reject" aria-label={'Reject ' + record.reference}
                 onClick={() => setOpen({ mode: 'reject', record })}/>);
         }
-        if (record.status === 'approved' && canRequest) {
+        if (record.status === 'approved' && canComplete) {
             list.push(<button key="c" type="button" className="asset-button" onClick={() => setOpen({ mode: 'complete', record })}>Complete</button>);
         }
         const openStatuses = transfers ? ['requested', 'approved'] : ['requested', 'pending_approval', 'approved'];
@@ -329,7 +341,7 @@ export function AssetApprovalWorkflow({ kind, data, actions, role, canRequest, a
         {open?.mode === 'settings' && <ApproverSettingsDialog api={api} onClose={close} onSaved={state.reload}/>}
         {open?.mode === 'add' && (transfers
             ? <TransferRequestDialog data={data} api={{ createTransfer: async payload => { await api.createTransfer(payload); await refresh(); } }} onClose={close}/>
-            : <DisposalRequestDialog data={data} api={{ createDisposal: async payload => { await api.createDisposal(payload); await refresh(); } }} onClose={close}/>)}
+            : <DisposalRequestDialog data={data} requests={state.items} api={{ createDisposal: async payload => { await api.createDisposal(payload); await refresh(); } }} onClose={close}/>)}
         {open?.mode === 'approve' && <DecisionDialog title={'Approve ' + open.record.reference} action="Approve" onClose={close}
             onSubmit={act(open.record, 'approve')}/>}
         {open?.mode === 'reject' && <DecisionDialog title={'Reject ' + open.record.reference} action="Reject" remarksRequired onClose={close}
@@ -338,10 +350,11 @@ export function AssetApprovalWorkflow({ kind, data, actions, role, canRequest, a
             onSubmit={act(open.record, 'cancel')}/>}
         {open?.mode === 'complete' && (transfers
             ? <DecisionDialog title={'Complete ' + open.record.reference} action="Complete Transfer" onClose={close} onSubmit={act(open.record, 'complete')}/>
-            : <CompleteDisposalDialog record={open.record} onClose={close}
+            : <CompleteDisposalDialog record={selected} onClose={close} onEvidence={() => setOpen({ mode: 'view', record: selected })}
                 api={{ disposalAction: async (id, action, payload) => { await api.disposalAction(id, action, payload); await refresh(); } }}/>)}
-        {open?.mode === 'view' && <AssetDialog title={open.record.reference + ' · ' + open.record.assetCode} onClose={close}>
-            <AssetFacts entries={[...columns, ...details].map(([label, field]) => [label, read(open.record, field)])}/>
+        {open?.mode === 'view' && <AssetDialog title={selected.reference + ' · ' + selected.assetCode} onClose={close}>
+            <AssetFacts entries={[...columns, ...details].map(([label, field]) => [label, read(selected, field)])}/>
+            {!transfers && <DisposalEvidence record={selected} uploadAllowed={mayUpload} reload={state.reload} api={evidenceApi}/>}
             <button className="asset-button" type="button" onClick={close}>Close</button>
         </AssetDialog>}
     </section>;

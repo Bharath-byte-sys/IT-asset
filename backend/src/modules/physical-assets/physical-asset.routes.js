@@ -7,12 +7,13 @@ const { authOrigin, cookieSettings, requireCsrf } = require('../auth/auth.http.j
 const { permissions } = require('./physical-asset.policy.js');
 const { createPhysicalAssetService } = require('./physical-asset.service.js');
 const { createPhysicalAssetApprovalService } = require('./physical-asset-approval.js');
+const { createAssetDisposalDocumentRoutes } = require('./asset-disposal-document.routes.js');
 
 const staff = ['admin', 'it_manager'];
 
 // Business users have dashboard-only access in PRD Document 2; their scoped dashboard API is a later milestone.
 function createPhysicalAssetRoutes(auth, loadPermissions, service = createPhysicalAssetService(),
-  approvals = createPhysicalAssetApprovalService()) {
+  approvals = createPhysicalAssetApprovalService(), disposalDocuments) {
   const router = Router();
   const readOrigin = authOrigin(auth.origin, 'GET, OPTIONS');
   const createOrigin = authOrigin(auth.origin, 'GET, POST, OPTIONS');
@@ -29,6 +30,7 @@ function createPhysicalAssetRoutes(auth, loadPermissions, service = createPhysic
   const manageWarranty = writeWith(['admin'], permissions.register);
   const assign = writeWith(staff, permissions.assign);
   const dispose = writeWith(staff, permissions.dispose);
+  const completeDisposal = writeWith(['admin'], permissions.dispose);
   const context = (request, response) => ({ actorUserId: Number(response.locals.auth.user.id), role: response.locals.auth.user.role,
     ipAddress: request.ip });
   // Deciding a transfer or disposal needs only view access here; the service then requires a configured approver.
@@ -53,7 +55,8 @@ function createPhysicalAssetRoutes(auth, loadPermissions, service = createPhysic
       const actor = response.locals.auth.user;
       const granted = await actions(response);
       response.set('Cache-Control', 'no-store').json({ ...await service.lookups(), receiverName: actor.displayName ?? null,
-        actions: { ...granted, warranty: actor.role === 'admin' && granted.register } });
+        actions: { ...granted, warranty: actor.role === 'admin' && granted.register,
+          maintenance: granted.assign, verification: granted.assign } });
     });
   router.route('/physical-assets/records').options(readOrigin)
     .get(readOrigin, ...read, async (_request, response) => {
@@ -65,8 +68,9 @@ function createPhysicalAssetRoutes(auth, loadPermissions, service = createPhysic
       const { user: actor, developmentEmployeeCodeLogin } = response.locals.auth;
       const configureApprovers = actor.role === 'admin'
         && await hasPermission(actor.id, actor.role, settingsPermission, developmentEmployeeCodeLogin);
+      const granted = await actions(response);
       response.set('Cache-Control', 'no-store').json({ ...await approvals.overview(actor),
-        actions: { ...await actions(response), configureApprovers } });
+        actions: { ...granted, configureApprovers, completeDisposal: actor.role === 'admin' && granted.dispose } });
     });
   router.route('/physical-assets/approval-settings').options(updateOrigin)
     .get(updateOrigin, ...configureApprovals, async (_request, response) => {
@@ -104,9 +108,10 @@ function createPhysicalAssetRoutes(auth, loadPermissions, service = createPhysic
       });
   }
   router.route('/physical-assets/disposals/:id/complete').options(postOrigin)
-    .post(postOrigin, ...dispose, async (request, response) => {
+    .post(postOrigin, ...completeDisposal, async (request, response) => {
       response.json({ item: await approvals.completeDisposal(request.params.id, request.body, context(request, response)) });
     });
+  router.use(createAssetDisposalDocumentRoutes(auth, loadPermissions, disposalDocuments));
   // Procurement drafts are part of registration (PRD §5.5 Section C), so they need the register grant.
   router.route('/physical-assets/procurements').options(createOrigin)
     .get(createOrigin, ...read, async (_request, response) => {
@@ -118,6 +123,35 @@ function createPhysicalAssetRoutes(auth, loadPermissions, service = createPhysic
   router.route('/physical-assets/procurements/:id').options(updateOrigin)
     .put(updateOrigin, ...register, async (request, response) => {
       response.json({ item: await service.updateProcurement(request.params.id, request.body, context(request, response)) });
+    });
+  for (const action of ['post', 'cancel']) {
+    router.route('/physical-assets/procurements/:id/' + action).options(postOrigin)
+      .post(postOrigin, ...register, async (request, response) => {
+        response.json({ item: await service.decideProcurement(request.params.id, action, request.body, context(request, response)) });
+      });
+  }
+  router.route('/physical-assets/verifications').options(createOrigin)
+    .get(createOrigin, ...read, async (_request, response) => {
+      response.set('Cache-Control', 'no-store').json({ items: await service.verifications() });
+    })
+    .post(createOrigin, ...assign, async (request, response) => {
+      const actor = response.locals.auth.user;
+      const item = await service.createVerification(request.body, { ...context(request, response), actorName: actor.displayName });
+      response.status(201).json({ item });
+    });
+  router.route('/physical-assets/maintenance-requests').options(createOrigin)
+    .get(createOrigin, ...read, async (_request, response) => {
+      response.set('Cache-Control', 'no-store').json({ items: await service.maintenance() });
+    })
+    .post(createOrigin, ...assign, async (request, response) => {
+      response.status(201).json({ item: await service.createMaintenance(request.body, context(request, response)) });
+    });
+  router.route('/physical-assets/maintenance-requests/:id').options(updateOrigin)
+    .get(updateOrigin, ...read, async (request, response) => {
+      response.set('Cache-Control', 'no-store').json({ item: await service.getMaintenance(request.params.id) });
+    })
+    .put(updateOrigin, ...assign, async (request, response) => {
+      response.json({ item: await service.updateMaintenance(request.params.id, request.body, context(request, response)) });
     });
   router.route('/physical-assets/warranties').options(createOrigin)
     .get(createOrigin, ...read, async (_request, response) => {

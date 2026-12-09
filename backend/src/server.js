@@ -17,7 +17,7 @@ const mainDatabase = 'it_asset_management';
 function startServer({ sendRecoveryEmail, checkHealth, healthService, cookieNamespace } = {}) {
     const environment = loadEnvironment();
     if (environment.DASHBOARD_FINANCE_FIXTURE === '1') throw new Error('Use the dedicated dashboard fixture launcher.');
-    const { port } = getServerConfig(environment);
+    const { port, backgroundJobsEnabled } = getServerConfig(environment);
     const auth = getAuthHttpOptions(environment, host, { sendRecoveryEmail, cookieNamespace });
     // Fail closed: until the check succeeds no request or job runs, and a failed check is retried.
     let detection = null;
@@ -27,6 +27,11 @@ function startServer({ sendRecoveryEmail, checkHealth, healthService, cookieName
     const server = createApp(auth, { checkHealth, healthService, ready }).listen(port, host);
     server.once('listening', () => {
         console.info('Backend listening on http://' + host + ':' + server.address().port);
+        if (!backgroundJobsEnabled) {
+            console.info('Background jobs are paused for this process.');
+            return;
+        }
+        if (!auth.enabled) return;
         // Background jobs read financial rows, so they also wait for the classification check.
         const startJobs = () => ready().then(() => {
             const stopLicenseLifecycle = startLicenseAllocationLifecycle();
@@ -38,7 +43,7 @@ function startServer({ sendRecoveryEmail, checkHealth, healthService, cookieName
                 stopNotificationScheduler();
             });
         }, () => setTimeout(startJobs, 5000).unref());
-        if (auth.enabled) startJobs();
+        startJobs();
     });
     return server;
 }

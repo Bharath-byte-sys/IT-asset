@@ -16,6 +16,7 @@ const publicFields = [
   'domainPurchase', 'invoiceId', 'invoiceNumber', 'invoiceDate', 'invoiceDocumentId',
 ];
 const snapshotNames = ['subscriptionName', 'vendorName', 'productName', 'buhName', 'divisionName', 'departmentName'];
+const statusChangeFields = [...snapshotNames, 'subscriptionReferenceId', 'currentStatus', 'requestedStatus', 'action', 'reason', 'effectiveDate', 'impact'];
 
 function json(value) {
   return typeof value === 'string' ? JSON.parse(value) : value;
@@ -39,6 +40,32 @@ function requestRecord(row) {
 async function requestBy(db, conditions, lock = false) {
   const row = db('approval_requests').where(conditions).first();
   return requestRecord(await (lock ? row.forUpdate() : row));
+}
+
+async function statusChangeSupported(db) {
+  const column = await db('information_schema.columns').whereRaw('table_schema = DATABASE()')
+    .where({ table_name: 'approval_requests', column_name: 'request_type' }).first('column_type as type');
+  return column?.type?.includes("'status_change'") === true;
+}
+
+function pendingStatusChange(db, subscriptionId) {
+  return db('approval_requests').where({ subscription_id: subscriptionId, request_type: 'status_change', status: 'pending' }).first('id');
+}
+
+async function assertNoPendingStatusChange(db, subscriptionId) {
+  if (await pendingStatusChange(db, subscriptionId).forShare()) {
+    throw new AuthError(409, 'SUBSCRIPTION_STATUS_REQUEST_PENDING', 'Resolve the pending subscription status request first.');
+  }
+}
+
+function readStatusChangeSubject(db, id) {
+  return db('subscriptions as s').join('vendors as v', 's.vendor_id', 'v.id').join('products as p', 's.product_id', 'p.id')
+    .leftJoin('buh_master as b', 's.buh_id', 'b.id').leftJoin('divisions as d', 's.division_id', 'd.id')
+    .leftJoin('departments as dept', 's.department_id', 'dept.id').where('s.id', id)
+    .first('s.subscription_name as subscriptionName', 's.subscription_reference_id as subscriptionReferenceId',
+      'v.id as vendorId', 'v.vendor_name as vendorName', 'p.id as productId', 'p.product_name as productName',
+      'b.id as buhId', 'b.buh_name as buhName', 'd.id as divisionId', 'd.division_name as divisionName',
+      'dept.id as departmentId', 'dept.department_name as departmentName', db.raw('?? AS isDemo', [demoWorkflowCondition(db)]));
 }
 
 function activeUsers(db, role, permission) {
@@ -114,10 +141,11 @@ function requestView(row, actor, authorized) {
   const own = Number(request.requesterId) === Number(actor.id);
   const decide = pending && authorized && !own;
   return {
-    ...request, ...(isDemo && { isDemo }), ...(isSample && { isSample }), requestedAmount: String(request.requestedAmount), requesterName: row.requesterName,
+    ...request, ...(isDemo && { isDemo }), ...(isSample && { isSample }),
+    requestedAmount: request.requestedAmount == null ? null : String(request.requestedAmount), requesterName: row.requesterName,
     submittedAt: row.submittedAt, decisionAt: row.decisionAt, decisionActorName: row.decisionActorName,
     ...Object.fromEntries(snapshotNames.map(key => [key, snapshot[key] ?? null])),
-    actions: { approve: decide, reject: decide, return: decide, withdraw: pending && own },
+    actions: { approve: decide, reject: decide, return: decide && request.requestType !== 'status_change', withdraw: pending && own },
   };
 }
 
@@ -140,7 +168,8 @@ async function withHistory(db, rows, actor, authorized) {
   return rows.map(row => {
     const approval = requestView(row, actor, authorized);
     const snapshot = json(row.snapshot);
-    return { ...approval, snapshot: Object.fromEntries(publicFields.filter(key => Object.hasOwn(snapshot, key)).map(key => [key, snapshot[key]])),
+    const fields = approval.requestType === 'status_change' ? statusChangeFields : publicFields;
+    return { ...approval, snapshot: Object.fromEntries(fields.filter(key => Object.hasOwn(snapshot, key)).map(key => [key, snapshot[key]])),
       history: grouped.get(approval.id) ?? [] };
   });
 }
@@ -196,4 +225,5 @@ async function readNotifications(db, actorId) {
 module.exports = {
   policyKey, requestBy, activeUsers, eligibleUser, eligibleAdmins, readPolicy, readRequests,
   readRequestDetail, readSubscriptionHistory, readNotifications, isDemoRequest, json,
+  statusChangeSupported, readStatusChangeSubject, assertNoPendingStatusChange,
 };

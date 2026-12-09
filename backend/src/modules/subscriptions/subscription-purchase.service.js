@@ -5,7 +5,7 @@ const { getDatabase } = require('../../config/database.js');
 const { loadEnvironment } = require('../../config/env.js');
 const { AuthError } = require('../auth/auth.service.js');
 const { writeAuditEvent } = require('../audit/audit.service.js');
-const { eligibleUser } = require('../approvals/approvals.repository.js');
+const { eligibleUser, assertNoPendingStatusChange } = require('../approvals/approvals.repository.js');
 const { calculatePurchaseAmounts, periodInputs, readPurchaseDate, validateRenewalDate } = require('../finance/cost-calculation.service.js');
 const { demoCondition, demoWorkflowCondition } = require('../finance/financial-read.service.js');
 const { revisionDate } = require('../licenses/license-capacity-revision.js');
@@ -202,6 +202,7 @@ async function prepareOpeningPurchase(db, id, purchase, { demo = false, original
       ? 'Only a Draft subscription can post its opening purchase. Leave existing activation and approval records in their current workflow.'
       : 'Only a subscription pending this approval can post its opening purchase.');
   }
+  if (expectedStatus === 'draft') await assertNoPendingStatusChange(db, id);
 
   const catalog = await db('products as p').join('product_categories as category', 'category.id', 'p.category_id')
     .join('vendors as v', 'v.id', 'p.vendor_id')

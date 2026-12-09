@@ -414,7 +414,11 @@ test('isolated MySQL staff dashboards keep filtered operations, approved expendi
     await t.test('date and cascading organization, vendor and status filters act on the proper current and historical sources', async () => {
       const unfiltered = await overview();
       assert.equal(unfiltered.charts.expenditure.status, 'empty');
-      assert.equal(unfiltered.filterOptions.financialYearStartMonth, null);
+      assert.equal(unfiltered.filterOptions.financialYearStartMonth, 4);
+      const historicalFinancialYear = historicalYear + '-' + String((Number(historicalYear) + 1) % 100).padStart(2, '0');
+      assert.ok(unfiltered.filterOptions.financialYears.includes(historicalFinancialYear));
+      const fiscal = await overview({ financialYear: historicalFinancialYear });
+      assert.equal(fiscal.filters.from, historicalYear + '-04-01');
       assert.ok(unfiltered.filterOptions.calendarYears.map(String).includes(historicalYear));
       assert.ok(unfiltered.filterOptions.buhs.some(item => item.id === north.id));
       assert.ok(unfiltered.filterOptions.divisions.some(item => item.id === north.id && item.buhId === north.id));

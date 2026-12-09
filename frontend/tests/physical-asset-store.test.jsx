@@ -1,4 +1,4 @@
-import { render, screen, within } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { expect, it, vi } from 'vitest';
@@ -20,7 +20,7 @@ it('ships no hardware: the app starts empty until the API answers', () => {
     expect(data.assets).toEqual([]);
     expect(data.employees).toEqual([]);
     expect(Object.values(data.records).every(rows => rows.length === 0)).toBe(true);
-    expect(data.permissions).toEqual({ masters: false, register: false, assign: false, dispose: false, warranty: false });
+    expect(data.permissions).toEqual({ masters: false, register: false, assign: false, dispose: false, warranty: false, maintenance: false, verification: false });
 });
 
 it('loads the register from the API and follows the server’s action permissions', async () => {
@@ -34,7 +34,7 @@ it('loads the register from the API and follows the server’s action permission
     expect(screen.queryByText('PREVIEW')).toBeNull();
 });
 
-it('shows API data after registration and labels later-milestone pages as previews', async () => {
+it('shows API data after registration and restricts Depreciation to Admin', async () => {
     const api = createFakePhysicalAssetApi({ masters: fixtureMasters });
     await api.createAsset({ name: 'Fixture Laptop', categoryId: 1, manufacturerId: 2, modelId: 3, serialNumber: 'FX-1', locationId: 4 });
     const first = workspace(api, 'register', 'admin');
@@ -49,9 +49,9 @@ it('shows API data after registration and labels later-milestone pages as previe
     const cells = within(await screen.findByRole('row', { name: /LTP-0002/ })).getAllByRole('cell').map(cell => cell.textContent);
     expect(cells.slice(4, 8)).toEqual(['—', 'Fixture Engineering', 'Fixture Platform', 'Fixture BUH East']);
     owned.unmount();
-    workspace(api, 'maintenance', 'admin');
-    expect(await screen.findByText('PREVIEW')).toBeVisible();
-    expect(screen.getByText(/never change registered assets/)).toBeVisible();
+    workspace(api, 'depreciation', 'it_manager');
+    expect(await screen.findByText('Access denied')).toBeVisible();
+    expect(screen.queryByText('PREVIEW')).toBeNull();
 });
 
 it('reports a failed load and retries without inventing records', async () => {
@@ -98,26 +98,62 @@ it('sends writes with a CSRF token to the physical asset routes', async () => {
     vi.restoreAllMocks();
 });
 
-it('labels sample hardware and keeps its value out of the official purchase totals', async () => {
+it('shows authorized hardware together and displays posted book values without changing purchase prices', async () => {
+    const user = userEvent.setup();
     const api = createFakePhysicalAssetApi({ masters: fixtureMasters });
     const base = { categoryId: 1, manufacturerId: 2, modelId: 3, locationId: 4, currency: 'INR' };
-    await api.createAsset({ ...base, name: 'Official Laptop', serialNumber: 'REAL-1', purchaseCost: '1000' });
-    await api.createAsset({ ...base, name: 'Demo Laptop', serialNumber: 'DEMO-2026-SN-0001', purchaseCost: '68000',
-        notes: '[SAMPLE DATA] SAMPLE / NOT REAL COMPANY ASSET.' });
+    await api.createAsset({ ...base, name: 'Office Laptop', serialNumber: 'REAL-1', purchaseCost: '1000' });
+    await api.createAsset({ ...base, name: 'Training Laptop', serialNumber: 'DEMO-2026-SN-0001', purchaseCost: '68000',
+        currency: 'USD', notes: '[SAMPLE DATA] SAMPLE / NOT REAL COMPANY ASSET.' });
+    Object.assign(api.state.assets[0], { netBookValue: '725.25', accumulatedDepreciation: '274.75' });
+    Object.assign(api.state.assets[1], { netBookValue: '0.00', accumulatedDepreciation: '68000.00' });
     const register = workspace(api, 'register', 'admin');
-    const demo = await screen.findByRole('row', { name: /LTP-0002.*Demo Laptop.*SAMPLE/ });
-    expect(within(demo).getByText('SAMPLE')).toBeVisible();
-    expect(within(screen.getByRole('row', { name: /LTP-0001/ })).queryByText('SAMPLE')).toBeNull();
-    expect(screen.getByText(/1 fictional test asset is included/)).toBeVisible();
-    const card = label => screen.getByText(label, { exact: true }).closest('dt').nextElementSibling;
-    expect(card('Purchase Value')).toHaveTextContent('₹1,000');
-    expect(card('Sample / Test Value (not official)')).toHaveTextContent('68,000');
+    const training = await screen.findByRole('row', { name: /LTP-0002.*Training Laptop/u });
+    expect(within(training).queryByText('SAMPLE', { exact: true })).toBeNull();
+    expect(screen.getByRole('columnheader', { name: 'Book Value', exact: true })).toBeVisible();
+    expect(within(training).getByRole('cell', { name: /^USD\s*0(?:\.00)?$/u })).toBeVisible();
+    expect(screen.getByRole('row', { name: /LTP-0001.*Office Laptop/u })).toBeVisible();
+    expect(screen.queryByText(/fictional test assets?/u)).toBeNull();
+    expect(screen.queryByText('Sample / Test Value (not official)', { exact: true })).toBeNull();
+    const card = label => screen.getByText(label, { exact: true, selector: 'dt, dt *' }).closest('dt').nextElementSibling;
+    expect(card('Purchase Value')).toHaveTextContent('1,000');
+    expect(card('Purchase Value')).toHaveTextContent('68,000');
+    await user.click(within(training).getByRole('button', { name: 'View LTP-0002', exact: true }));
+    const detail = within(screen.getByRole('dialog', { name: 'Training Laptop', exact: true }));
+    expect(detail.queryByText('Data class', { exact: true })).toBeNull();
+    expect(detail.getByText('Purchase cost', { exact: true }).nextElementSibling).toHaveTextContent('68,000');
+    expect(detail.getByText('Book value', { exact: true }).nextElementSibling).toHaveTextContent(/USD\s*0/u);
     register.unmount();
 
-    workspace(api, 'dashboard', 'admin');
-    await screen.findByText('Sample / Test Assets');
-    expect(card('Total Purchase Value')).toHaveTextContent('1,000');
-    expect(card('Total Purchase Value')).not.toHaveTextContent('69,000');
-    expect(card('Sample / Test Purchase Value (not official)')).toHaveTextContent('68,000');
-    expect(card('Total Registered Assets')).toHaveTextContent('2');
+    const dashboard = workspace(api, 'dashboard', 'admin');
+    await waitFor(() => expect(card('Total Registered Assets')).toHaveTextContent('2'));
+    expect(card('Total Purchase Value')).toHaveTextContent(/INR\s*1,000/u);
+    expect(card('Total Purchase Value')).toHaveTextContent(/USD\s*68,000/u);
+    expect(card('Current Book Value')).toHaveTextContent(/INR\s*725\.25/u);
+    expect(card('Current Book Value')).toHaveTextContent(/USD\s*0/u);
+    const inventory = within(screen.getByRole('table', { name: 'Asset Inventory', exact: true }));
+    expect(inventory.getByRole('row', { name: /Office Laptop.*725\.25/u })).toBeVisible();
+    expect(inventory.getByRole('row', { name: /Training Laptop.*USD\s*0$/u })).toBeVisible();
+    await api.createAsset({ ...base, name: 'Laptop Without Posting', serialNumber: 'REAL-2', purchaseCost: '500' });
+    await user.click(screen.getByRole('button', { name: 'Refresh', exact: true }));
+    await waitFor(() => expect(card('Total Registered Assets')).toHaveTextContent('3'));
+    expect(card('Current Book Value')).toHaveTextContent(/^N\/A$/u);
+    expect(card('Total Purchase Value')).toHaveTextContent(/INR\s*1,500/u);
+    expect(card('Total Purchase Value')).toHaveTextContent(/USD\s*68,000/u);
+    Object.assign(api.state.assets[2], { netBookValue: '500.00', accumulatedDepreciation: '0.00' });
+    await user.click(screen.getByRole('button', { name: 'Refresh', exact: true }));
+    await waitFor(() => expect(card('Current Book Value')).toHaveTextContent(/INR\s*1,225\.25/u));
+    api.state.assets[2].currency = null;
+    await user.click(screen.getByRole('button', { name: 'Refresh', exact: true }));
+    await waitFor(() => expect(card('Current Book Value')).toHaveTextContent(/^N\/A$/u));
+    expect(screen.queryByText('Sample / Test Assets', { exact: true })).toBeNull();
+    dashboard.unmount();
+    workspace(api, 'register', 'admin');
+    const missingCurrency = await screen.findByRole('row', { name: /LTP-0003.*Laptop Without Posting/u });
+    expect(within(missingCurrency).getByRole('cell', { name: 'N/A', exact: true })).toBeVisible();
+    await user.click(within(missingCurrency).getByRole('button', { name: 'View LTP-0003', exact: true }));
+    const unknown = within(screen.getByRole('dialog', { name: 'Laptop Without Posting', exact: true }));
+    expect(unknown.getByText('Book value', { exact: true }).nextElementSibling).toHaveTextContent('N/A');
+    expect(unknown.getByText('Purchase cost', { exact: true }).nextElementSibling).toHaveTextContent('N/A');
+    expect(api.calls.map(([action]) => action)).toEqual(['createAsset', 'createAsset', 'createAsset']);
 });

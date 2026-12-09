@@ -2,7 +2,12 @@ import { apiClient } from './client.js';
 
 const base = '/physical-assets';
 const assetPath = id => base + '/' + encodeURIComponent(id);
+const masterPath = group => base + '/masters/' + encodeURIComponent(group === 'specificationAttributes' ? 'specification-attributes' : group);
+const clearanceBase = base + '/clearances';
+const clearancePath = id => clearanceBase + '/' + encodeURIComponent(id);
 const warrantyPath = id => base + '/warranties/' + encodeURIComponent(id);
+const amcBase = base + '/amc';
+const amcPath = id => amcBase + '/' + encodeURIComponent(id);
 const warrantyDocumentPath = id => warrantyPath(id) + '/documents';
 const warrantyFileTypes = {
     pdf: 'application/pdf', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg',
@@ -48,16 +53,52 @@ export const physicalAssetApi = {
     async getAsset(id, signal) {
         return item(await read(assetPath(id), signal), 'asset');
     },
-    createMaster: async (group, payload) => item(await write('post', base + '/masters/' + encodeURIComponent(group), payload), 'master record'),
+    createMaster: async (group, payload) => item(await write('post', masterPath(group), payload), 'master record'),
     updateMaster: async (group, id, payload) =>
-        item(await write('put', base + '/masters/' + encodeURIComponent(group) + '/' + encodeURIComponent(id), payload), 'master record'),
+        item(await write('put', masterPath(group) + '/' + encodeURIComponent(id), payload), 'master record'),
     createAsset: async payload => item(await write('post', base, payload), 'asset'),
     updateAsset: async (id, payload) => item(await write('put', assetPath(id), payload), 'asset'),
     createProcurement: async payload => item(await write('post', base + '/procurements', payload), 'procurement draft'),
     updateProcurement: async (id, payload) =>
         item(await write('put', base + '/procurements/' + encodeURIComponent(id), payload), 'procurement draft'),
+    decideProcurement: async (id, action, payload) =>
+        item(await write('post', base + '/procurements/' + encodeURIComponent(id) + '/' + action, payload), 'procurement'),
+    async listClearances(signal) {
+        const data = await read(clearanceBase, signal);
+        if (!Array.isArray(data?.items) || !data.actions) throw new Error('The API did not return the clearance list.');
+        return data;
+    },
+    async clearanceEmployees(signal) {
+        const data = await read(clearanceBase + '/employees', signal);
+        if (!Array.isArray(data?.items)) throw new Error('The API did not return employees for clearance.');
+        return data.items;
+    },
+    clearancePreview: (id, signal) => read(clearanceBase + '/employees/' + encodeURIComponent(id), signal),
+    getClearance: async (id, signal) => item(await read(clearancePath(id), signal), 'clearance'),
+    createClearance: async payload => item(await write('post', clearanceBase, payload), 'clearance'),
+    updateClearance: async (id, payload) => item(await write('put', clearancePath(id), payload), 'clearance'),
+    finalizeClearance: async id => item(await write('post', clearancePath(id) + '/finalize', {}), 'clearance'),
+    cancelClearance: async (id, reason) => item(await write('post', clearancePath(id) + '/cancel', { reason }), 'clearance'),
+    approveClearanceException: async (id, reason) =>
+        item(await write('post', clearancePath(id) + '/exception', { reason }), 'clearance'),
+    changeClearanceItem: async (id, itemId, action, reason) =>
+        item(await write('post', clearancePath(id) + '/items/' + encodeURIComponent(itemId) + '/' + action, { reason }), 'clearance'),
+    createVerification: async payload =>
+        item(await write('post', base + '/verifications', payload), 'physical verification'),
+    createMaintenance: async payload => item(await write('post', base + '/maintenance-requests', payload), 'maintenance request'),
+    updateMaintenance: async (id, payload) =>
+        item(await write('put', base + '/maintenance-requests/' + encodeURIComponent(id), payload), 'maintenance request'),
     createWarranty: async payload => item(await write('post', base + '/warranties', payload), 'warranty'),
     updateWarranty: async (id, payload) => item(await write('put', warrantyPath(id), payload), 'warranty'),
+    async listAmc(signal, report) {
+        const data = await read(amcBase + (report ? '?report=' + encodeURIComponent(report) : ''), signal);
+        if (!Array.isArray(data?.items) || !data.actions) throw new Error('The API returned an invalid AMC list.');
+        return data;
+    },
+    getAmc: async (id, signal) => item(await read(amcPath(id), signal), 'AMC contract'),
+    createAmc: async payload => item(await write('post', amcBase, payload), 'AMC contract'),
+    updateAmc: async (id, payload) => item(await write('put', amcPath(id), payload), 'AMC contract'),
+    changeAmcStatus: async (id, payload) => item(await write('post', amcPath(id) + '/status', payload), 'AMC status'),
     warrantyDocuments: (id, signal) => read(warrantyDocumentPath(id), signal),
     async uploadWarrantyDocument(id, file) {
         const extension = file.name.split('.').pop().toLowerCase();

@@ -11,7 +11,7 @@ import { DashboardNotice, ScopeFilterBar, departmentOptions } from './BuhDashboa
 
 const defaultFilters = { divisionId: '', departmentId: '' };
 const missing = '—';
-const notAvailable = 'Not available';
+const notAvailable = 'N/A';
 const statusLabels = {
     ordered: 'Ordered', received: 'Received', in_stock: 'In stock', available: 'Available', assigned: 'Assigned',
     under_inspection: 'Under inspection', under_maintenance: 'Under maintenance', under_repair: 'Under repair',
@@ -20,7 +20,7 @@ const statusLabels = {
 const conditionLabels = { new: 'New', good: 'Good', fair: 'Fair', poor: 'Poor', damaged: 'Damaged' };
 const statusLabel = status => statusLabels[status] ?? status ?? missing;
 const text = value => value == null || value === '' ? missing : value;
-const moneyList = rows => rows?.length ? rows.map(row => formatFinanceMoney(row.currency, row.amount)).join('; ') : missing;
+const moneyList = rows => rows?.length ? rows.map(row => formatFinanceMoney(row.currency, row.amount)).join(' · ') : notAvailable;
 const monthLabel = month => {
     const [year, value] = String(month).split('-').map(Number);
     return Number.isInteger(year) && Number.isInteger(value)
@@ -46,7 +46,7 @@ function CountValue({ value }) {
 
 function MoneyValues({ rows, empty }) {
     return rows.length ? <ul className="buh-monetary-values">
-        {rows.map(row => <li key={row.currency}><strong>{formatFinanceMoney(row.currency, row.amount) ?? missing}</strong></li>)}
+        {rows.map(row => <li key={row.currency}><strong>{formatFinanceMoney(row.currency, row.amount) ?? notAvailable}</strong></li>)}
     </ul> : <p className="buh-empty-metric">{empty}</p>;
 }
 
@@ -114,18 +114,15 @@ const inventoryCells = row => <>
 </>;
 const inventoryColumns = ['Asset category', 'Total', 'Assigned', 'Available', 'Under repair', 'Total purchase value', 'Net book value'];
 
-// Illustrative SAMPLE / TEST hardware uses the same cards, charts and reports, computed separately by the API.
-function OfficialAssets({ data, showDivisions, illustrative = false }) {
-    const { kpis, charts, reports } = data.official;
+function ScopedAssets({ data, showDivisions }) {
+    const { kpis, charts, reports } = data.operational;
     const nbv = kpis.netBookValue;
-    const empty = 'No official assets are recorded for this selection.';
-    // With nothing official in scope, one notice replaces seven empty charts and five empty reports.
-    const hasOfficialRows = [...Object.values(charts), ...Object.values(reports)].some(rows => rows.length > 0);
+    const empty = 'No assets are recorded for this selection.';
+    const hasRows = reports.assets.length > 0;
     return <>
         <section aria-labelledby="buh-asset-summary-heading" className="buh-report-section">
-            <h2 id="buh-asset-summary-heading">{illustrative ? 'Asset summary' : 'Official asset summary'}</h2>
-            {illustrative ? <p className="buh-read-only-note" role="note">Illustrative data — not officially posted. As of {data.asOf}.</p>
-                : <p>Official company assets owned by your authorized organization scope, as of {data.asOf}.</p>}
+            <h2 id="buh-asset-summary-heading">Asset summary</h2>
+            <p>Inventory in your organization scope as of {data.asOf}.</p>
             <div className="buh-summary-grid">
                 <Metric title="Total Assets"><CountValue value={kpis.totalAssets}/></Metric>
                 <Metric title="Assigned Assets"><CountValue value={kpis.assignedAssets}/></Metric>
@@ -136,8 +133,8 @@ function OfficialAssets({ data, showDivisions, illustrative = false }) {
                         + (kpis.warrantyNotRecorded === 1 ? ' asset.' : ' assets.') : '.')}>
                     <CountValue value={kpis.warrantyExpiringSoon}/>
                 </Metric>
-                <Metric title="Total Procurement Cost" note="Recorded purchase cost, excluding tax.">
-                    <MoneyValues rows={kpis.procurementCost} empty="No official procurement cost recorded."/>
+                <Metric title="Total Procurement Cost" note="Recorded inventory purchase costs by currency, excluding tax.">
+                    <MoneyValues rows={kpis.procurementCost} empty={notAvailable}/>
                 </Metric>
                 <Metric title="Current Net Book Value" note={nbv.status === 'available' ? 'From posted depreciation records.'
                     : 'Shown once valid depreciation records exist for every asset ('
@@ -146,13 +143,8 @@ function OfficialAssets({ data, showDivisions, illustrative = false }) {
                 </Metric>
             </div>
         </section>
-        {!hasOfficialRows && <section aria-labelledby="buh-asset-charts-heading" className="buh-report-section">
-            <h2 id="buh-asset-charts-heading">Asset charts and reports</h2>
-            <p className="buh-section-empty">No official assets, procurement, warranty or maintenance records exist for this
-                selection. Charts and the employee, department, division, BUH and procurement reports appear once IT
-                records official assets in your scope.</p>
-        </section>}
-        {hasOfficialRows && <><section aria-labelledby="buh-asset-charts-heading" className="buh-report-section">
+        {!hasRows && <p className="buh-section-empty">{empty}</p>}
+        {hasRows && <><section aria-labelledby="buh-asset-charts-heading" className="buh-report-section">
             <h2 id="buh-asset-charts-heading">Asset charts</h2>
             <div className="buh-chart-grid">
                 <AssetChart title="Asset Category Distribution" label="Category" rows={charts.categories} empty={empty}/>
@@ -161,9 +153,9 @@ function OfficialAssets({ data, showDivisions, illustrative = false }) {
                 {showDivisions && <AssetChart title="Division-wise Asset Count" label="Division" rows={charts.divisions} empty={empty}
                     rowLabel={row => row.name ?? 'Division not recorded'}/>}
                 <AssetChart title="Monthly Procurement Cost" label="Month" kind="money" rows={charts.monthlyProcurement}
-                    empty="No official procurement cost recorded." rowLabel={row => monthLabel(row.month)}/>
+                    empty="No procurement cost recorded." rowLabel={row => monthLabel(row.month)}/>
                 <AssetChart title="Asset Acquisition Trend" label="Month" rows={charts.acquisitionTrend}
-                    empty="No official acquisitions recorded." rowLabel={row => monthLabel(row.month)}/>
+                    empty="No acquisitions recorded." rowLabel={row => monthLabel(row.month)}/>
                 <AssetChart title="Warranty Expiry Trend" label="Month" rows={charts.warrantyExpiryTrend}
                     empty="No warranty expiries are recorded for the next 12 months." rowLabel={row => monthLabel(row.month)}/>
                 <AssetChart title="Maintenance Expenditure" label="Month" kind="money" rows={charts.maintenanceExpenditure}
@@ -172,8 +164,15 @@ function OfficialAssets({ data, showDivisions, illustrative = false }) {
         </section>
         <section aria-labelledby="buh-asset-reports-heading" className="buh-report-section">
             <h2 id="buh-asset-reports-heading">Detailed reports</h2>
+            <ReportTable title="Asset Inventory" rows={reports.assets} empty={empty}
+                columns={['Asset ID', 'Asset', 'Status', 'Purchase Cost', 'Current Book Value']}
+                renderRow={row => <tr key={row.assetCode}>
+                    <td>{row.assetCode}</td><td>{text(row.assetName)}</td><td>{statusLabel(row.status)}</td>
+                    <td>{formatFinanceMoney(row.currency, row.purchaseCost) ?? notAvailable}</td>
+                    <td>{formatFinanceMoney(row.currency, row.netBookValue) ?? notAvailable}</td>
+                </tr>}/>
             <ReportTable title="Employee-wise Asset Allocation" rows={reports.employeeAllocation}
-                empty="No official assets in this scope are assigned to employees."
+                empty="No assets in this scope are assigned to employees."
                 columns={['Employee ID', 'Employee name', 'Department', 'Division', 'BUH', 'Asset ID', 'Model', 'Serial number', 'Assigned date', 'Condition']}
                 renderRow={row => <tr key={row.assetCode}>
                     <td>{text(row.employeeCode)}</td><td>{text(row.employeeName)}</td><td>{text(row.departmentName)}</td>
@@ -195,23 +194,16 @@ function OfficialAssets({ data, showDivisions, illustrative = false }) {
                 columns={['BUH', ...inventoryColumns]}
                 renderRow={(row, index) => <tr key={index}><td>{text(row.buhName)}</td>{inventoryCells(row)}</tr>}/>}
             <ReportTable title="Hardware Procurement Expenditure" rows={reports.procurement}
-                description={(illustrative ? 'Recorded purchase cost' : 'Recorded purchase cost of official assets') + ', excluding tax.'}
-                empty="No official hardware procurement is recorded for this selection."
+                description="Recorded inventory purchase cost, excluding tax."
+                empty="No hardware procurement is recorded for this selection."
                 columns={['Purchase date', 'Asset ID', 'Asset', 'Category', 'Model', 'Department', 'Purchase cost']}
                 renderRow={row => <tr key={row.assetCode}>
                     <td>{row.purchaseDate}</td><td>{row.assetCode}</td><td>{text(row.assetName)}</td><td>{text(row.categoryName)}</td>
                     <td>{text([row.manufacturerName, row.modelName].filter(Boolean).join(' '))}</td><td>{text(row.departmentName)}</td>
-                    <td>{formatFinanceMoney(row.currency, row.purchaseCost) ?? missing}</td>
+                    <td>{formatFinanceMoney(row.currency, row.purchaseCost) ?? notAvailable}</td>
                 </tr>}/>
         </section></>}
     </>;
-}
-
-// One view: official assets when any exist in scope; otherwise the separately computed illustrative summary.
-function assetPresentation(data) {
-    const summary = data.sample?.summary;
-    if (data.official.kpis.totalAssets > 0 || !summary || !data.sample.assets?.length) return { data };
-    return { illustrative: true, data: { ...data, official: summary } };
 }
 
 export function BuhPhysicalAssets({ scope, handleSessionError, loseAccess }) {
@@ -271,6 +263,6 @@ export function BuhPhysicalAssets({ scope, handleSessionError, loseAccess }) {
             setReport({ status: 'loading' });
             setAttempt(current => current + 1);
         }}/>}
-        {report.status === 'ready' && <OfficialAssets showDivisions={hasDivisionAccess} {...assetPresentation(report.data)}/>}
+        {report.status === 'ready' && <ScopedAssets showDivisions={hasDivisionAccess} data={report.data}/>}
     </>;
 }

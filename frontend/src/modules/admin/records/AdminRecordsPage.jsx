@@ -1,10 +1,11 @@
 import { ChevronDown, CircleCheck, Columns3, Eye, Filter, FolderOpen, LoaderCircle, Pencil, Plus, Search, Send, ShoppingCart, X } from 'lucide-react';
 import { ActionIconButton } from '../../../components/common/ActionIconButton.jsx';
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { subscriptionApi } from '../../../api/subscription.api.js';
 import { vendorApi } from '../../../api/vendor.api.js';
 import { useRecordSessionError } from '../../auth/use-record-session-error.js';
+import { approvalPath } from '../../approvals/approval-presentation.js';
 import { dashboardDestination } from '../../dashboard/dashboard-destination.js';
 import { AdminDataTable } from "./AdminDataTable.jsx";
 import { recordPages } from "./recordPages.js";
@@ -593,7 +594,8 @@ function RecordsPanel({ definition, loading, records, actions, error, retry, han
               } else if (intent === 'submit') {
                   retry();
                   setSavedStatus(item.subscriptionStatus === 'active' ? 'Subscription activated under the configured policy.'
-                      : 'Subscription submitted for approval.');
+                      : <>Subscription submitted for approval. <Link to={approvalPath(workspace, item.item.id)}>
+                          Request #{item.item.id} &middot; Pending</Link></>);
               } else {
                   onDraftSaved(item);
                   setSavedStatus(!editor.record ? 'Subscription saved.'

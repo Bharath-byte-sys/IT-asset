@@ -67,17 +67,29 @@ export function openingPurchaseActions(actions, imported, workspace, draft) {
     };
 }
 
-export function openingDraftRequirement({ ownerEmployeeId, responsibleManagerUserId, scopeType, buhId, divisionId, departmentId,
+export function openingDraftFieldErrors({ ownerEmployeeId, responsibleManagerUserId, scopeType, buhId, divisionId, departmentId,
     startDate, billingStartDate, endDate }) {
-    if (!ownerEmployeeId || !responsibleManagerUserId) return 'Select a subscription owner and a responsible IT manager.';
-    const hasScope = scopeType === 'organization' || (buhId && (scopeType === 'buh' ||
-        (divisionId && (scopeType === 'division' || (scopeType === 'department' && departmentId)))));
-    if (!hasScope) return 'Select an organizational scope with its required parent records.';
-    if (!startDate || !billingStartDate) return 'Enter the subscription start and billing start dates.';
+    const errors = {};
+    if (!ownerEmployeeId) errors.ownerEmployeeId = 'Select the subscription owner.';
+    if (!responsibleManagerUserId) errors.responsibleManagerUserId = 'Select the responsible IT manager.';
+    if (!['organization', 'buh', 'division', 'department'].includes(scopeType)) errors.scopeType = 'Select the organizational scope.';
+    if (['buh', 'division', 'department'].includes(scopeType) && !buhId) errors.buhId = 'Select a BUH for this scope.';
+    if (['division', 'department'].includes(scopeType) && !divisionId) errors.divisionId = 'Select a Division for this scope.';
+    if (scopeType === 'department' && !departmentId) errors.departmentId = 'Select a Department for this scope.';
+    if (!startDate) errors.startDate = 'Enter the subscription start date.';
+    if (!billingStartDate) errors.billingStartDate = 'Enter the billing start date.';
     if (endDate && (endDate <= startDate || endDate < billingStartDate)) {
-        return 'The subscription end date must follow the start date and be on or after the billing start date.';
+        errors.endDate = 'The subscription end date must follow the start date and be on or after the billing start date.';
     }
-    return null;
+    return errors;
+}
+
+export function openingDraftRequirement(fields) {
+    const errors = openingDraftFieldErrors(fields);
+    if (errors.ownerEmployeeId || errors.responsibleManagerUserId) return 'Select a subscription owner and a responsible IT manager.';
+    if (errors.scopeType || errors.buhId || errors.divisionId || errors.departmentId) return 'Select an organizational scope with its required parent records.';
+    if (errors.startDate || errors.billingStartDate) return 'Enter the subscription start and billing start dates.';
+    return errors.endDate ?? null;
 }
 
 export function currentUtcDate() {
@@ -90,14 +102,19 @@ export function readOpeningPurchase(value, {
     seatless, choices, has, planName, billingCycle, renewalDate, maximumAllowedUsers, startDate, endDate, domain = false,
     today = currentUtcDate(),
 }) {
-    const fail = message => ({ error: message });
+    const fieldErrors = {};
+    let error;
+    function invalid(field, message, summary = message) {
+        if (!fieldErrors[field]) fieldErrors[field] = message;
+        error ??= summary;
+    }
     const pricingModel = seatless ? 'fixed' : value('pricingModel');
     const recurring = Boolean(billingCycle && billingCycle !== 'one_time');
     const reason = value('reason');
     const licenseTypeId = seatless ? null : Number(value('licenseTypeId'));
     const purchasedQuantity = seatless ? 0 : Number(value('purchasedQuantity'));
     if (maximumAllowedUsers != null && maximumAllowedUsers !== '' && purchasedQuantity > Number(maximumAllowedUsers)) {
-        return fail('Purchased quantity cannot exceed maximum allowed users.');
+        invalid('purchasedQuantity', 'Purchased quantity cannot exceed maximum allowed users.');
     }
     const priceField = pricingModel === 'fixed' ? 'fixedPrice' : 'unitPrice';
     const price = value(priceField);
@@ -106,34 +123,47 @@ export function readOpeningPurchase(value, {
     const taxPercentage = value('taxPercentage');
     const effectiveFrom = value('effectiveFrom');
     const currency = value('currency').toUpperCase();
-    const seatsValid = seatless || (choices.some(type => Number(type.id) === licenseTypeId)
-        && Number.isSafeInteger(purchasedQuantity) && purchasedQuantity >= 1 && purchasedQuantity <= 2147483647);
-    if ((!domain && !planName) || !reason || !billingCycle || !pricingModel || !seatsValid || !/^[A-Z]{3}$/u.test(currency) || !has('verified')) {
-        return fail(seatless ? 'Enter and confirm the verified fixed-price purchase details.'
-            : 'Enter the plan, billing cycle and purchase details, and confirm the purchased seats.');
+    const required = seatless ? 'Enter and confirm the verified fixed-price purchase details.'
+        : 'Enter the plan, billing cycle and purchase details, and confirm the purchased seats.';
+    if (!domain && !planName) invalid('planName', 'Enter the plan name.', required);
+    if (!billingCycle) invalid('billingCycle', 'Select the contractual billing cycle.', required);
+    if (!reason) invalid('reason', 'Enter a purchase reference or reason.', required);
+    if (!['fixed', 'per_seat'].includes(pricingModel)) invalid('pricingModel', 'Choose a pricing model.', required);
+    if (!seatless && !choices.some(type => Number(type.id) === licenseTypeId)) {
+        invalid('licenseTypeId', choices.length ? 'Select an active license type.' : 'An IT Admin must configure an active license type.', required);
     }
+    if (!seatless && (!Number.isSafeInteger(purchasedQuantity) || purchasedQuantity < 1 || purchasedQuantity > 2147483647)) {
+        invalid('purchasedQuantity', 'Enter a whole purchased quantity from 1 to 2147483647.', required);
+    }
+    if (!/^[A-Z]{3}$/u.test(currency)) invalid('currency', 'Enter the three-letter purchase currency.', required);
+    if (!has('verified')) invalid('verified', 'Confirm the price and purchase details against the actual contract or invoice.', required);
     if (billingMonths != null && (!Number.isSafeInteger(billingMonths) || billingMonths < 13 || billingMonths > 65535)) {
-        return fail('Enter a billing duration from 13 to 65535 months.');
+        invalid('billingMonths', 'Enter a billing duration from 13 to 65535 months.');
     }
-    if (!subscriptionAmountInputPattern.test(price) || (discountAmount && !subscriptionAmountInputPattern.test(discountAmount))
-        || (taxPercentage && (!taxPattern.test(taxPercentage) || Number(taxPercentage) > 100))) {
-        return fail('Enter a nonnegative price, a valid optional discount amount, and tax from 0 to 100 percent.');
+    if (!subscriptionAmountInputPattern.test(price)) {
+        invalid(priceField, pricingModel === 'fixed' ? 'Enter the verified fixed price for the billing cycle.' : 'Enter the verified unit price.');
     }
-    if (!effectiveFrom || effectiveFrom > today || (recurring && (!renewalDate || renewalDate <= effectiveFrom || renewalDate < today))) {
-        return fail('The effective date must be today or earlier. A recurring renewal must follow the effective date and be today or later.');
+    if (discountAmount && !subscriptionAmountInputPattern.test(discountAmount)) invalid('discountAmount', 'Enter a valid discount amount.');
+    if (taxPercentage && (!taxPattern.test(taxPercentage) || Number(taxPercentage) > 100)) {
+        invalid('taxPercentage', 'Enter tax from 0 to 100 percent.');
     }
-    if ((startDate && effectiveFrom < startDate) || (endDate && (effectiveFrom >= endDate || today > endDate))) {
-        return fail('The effective date must fit the subscription dates, and the subscription must be current.');
+    if (!effectiveFrom || effectiveFrom > today) invalid('effectiveFrom', 'Enter a purchase effective date on or before today (UTC).');
+    if (recurring && (!renewalDate || renewalDate <= effectiveFrom || renewalDate < today)) {
+        invalid('renewalDate', 'Enter a renewal date after the purchase effective date and on or after today (UTC).');
+    }
+    if (effectiveFrom && ((startDate && effectiveFrom < startDate) || (endDate && (effectiveFrom >= endDate || today > endDate)))) {
+        invalid('effectiveFrom', 'The effective date must fit the subscription dates, and the subscription must be current.');
     }
     if (recurring && endDate && renewalDate > endDate) {
-        return fail('Renewal date must be on or before the subscription end date.');
+        invalid('renewalDate', 'Renewal date must be on or before the subscription end date.');
     }
     let exchangeTerms;
     try {
         exchangeTerms = readExchangeTerms(value, currency);
     } catch (failure) {
-        return fail(failure.message);
+        invalid('exchangeRate', failure.message);
     }
+    if (error) return { error, fieldErrors };
     return {
         purchase: {
             ...(!domain && { planName, licenseTypeId, purchasedQuantity }), currency, billingCycle, effectiveFrom,
@@ -151,6 +181,7 @@ export function readOpeningPurchase(value, {
 export function OpeningPurchaseFields({
     item, types, seatless, preparation = false, submission = false, domain = false, embedded = false, simplify = false,
     billingCycle: draftCycle, defaultCurrency, defaultLicenseTypeId, handleSessionError, disabled = false, onDraftChanged,
+    validationId, validationErrors, onFieldChanged,
 }) {
     const today = currentUtcDate();
     const source = item?.openingPurchase;
@@ -186,6 +217,9 @@ export function OpeningPurchaseFields({
     const priceField = pricingModel === 'fixed' ? 'fixedPrice' : 'unitPrice';
 
     const enteredPrice = prices[priceField] ?? (priceField === 'fixedPrice' ? sourcePrice?.amount ?? '' : '');
+    const validation = name => validationErrors?.[name] ? {
+        'aria-invalid': true, 'aria-describedby': validationId + '-' + name,
+    } : {};
 
     useEffect(() => {
         previewRevision.current++;
@@ -229,15 +263,16 @@ export function OpeningPurchaseFields({
 
     const adjustments = <>
         <div className="subscription-form-row">
-            <SubscriptionMoneyInput label="Discount amount (optional)" currency={currencyInput} name="discountAmount"
+            <SubscriptionMoneyInput {...validation('discountAmount')} label="Discount amount (optional)" currency={currencyInput} name="discountAmount"
                 defaultValue={saved.discountAmount ?? ''}/>
-            <label>Tax percentage (optional)<input name="taxPercentage" inputMode="decimal" maxLength={8} defaultValue={saved.taxPercentage ?? ''}/></label>
+            <label>Tax percentage (optional)<input {...validation('taxPercentage')} name="taxPercentage" inputMode="decimal" maxLength={8} defaultValue={saved.taxPercentage ?? ''}/></label>
         </div>
         <ExchangeTermsFields currency={currencyInput} draft={saved}/>
     </>;
 
     return <div ref={purchaseFields} onChange={event => {
         clearPreview();
+        onFieldChanged?.(event.target.name);
         if (onDraftChanged) onDraftChanged(readPurchaseDraft(new FormData(event.currentTarget.closest('form'))));
     }}>
         {!domain && source && <input type="hidden" name="sourceMode" value={useSource ? 'workbook' : 'manual'}/>}
@@ -249,7 +284,7 @@ export function OpeningPurchaseFields({
         {!seatless && <>
         {(!preparation || choices.length > 0 || simplify) && <div className="subscription-form-row">
             <label>License type
-                <select name="licenseTypeId" required={required} disabled={!choices.length} value={selectedType}
+                <select {...validation('licenseTypeId')} name="licenseTypeId" required={required} disabled={!choices.length} value={selectedType}
                     onChange={event => setLicenseType(event.target.value)}>
                     <option value="">{types.loading ? 'Loading license types…' : 'Select a license type'}</option>
                     {selectedType && !choices.some(type => String(type.id) === selectedType) &&
@@ -258,7 +293,7 @@ export function OpeningPurchaseFields({
                 </select>
             </label>
             <label>Purchased quantity
-                <input name="purchasedQuantity" type="number" inputMode="numeric" min={required ? 1 : undefined}
+                <input {...validation('purchasedQuantity')} name="purchasedQuantity" type="number" inputMode="numeric" min={required ? 1 : undefined}
                     max={required ? 2147483647 : undefined} step="1" defaultValue={saved.purchasedQuantity ?? ''} required={required}/>
             </label>
         </div>}
@@ -268,7 +303,7 @@ export function OpeningPurchaseFields({
                 : <>Create an active type in <Link to={adminHome + '/licenses/pools?section=types'}>Manage License Types</Link> before activating.</>}
         </p>}
         <label>Pricing model
-            <select name="pricingModel" value={confirmedPricingModel} required={required} onChange={event => setPricingModel(event.target.value)}>
+            <select {...validation('pricingModel')} name="pricingModel" value={confirmedPricingModel} required={required} onChange={event => setPricingModel(event.target.value)}>
                 {preparation && <option value="">Confirm from contract</option>}
                 <option value="per_seat">Per seat</option>
                 <option value="fixed">{preparation ? 'Fixed contract total' : 'Fixed price'}</option>
@@ -306,12 +341,12 @@ export function OpeningPurchaseFields({
             <input type="hidden" name="currency" value={sourcePrice.currency}/>
         </> : <>
         <div className="subscription-form-row">
-            <SubscriptionMoneyInput currency={currencyInput} value={enteredPrice}
+            <SubscriptionMoneyInput {...validation(priceField)} currency={currencyInput} value={enteredPrice}
                 onValueChange={value => setPrices(current => ({ ...current, [priceField]: value }))}
                 label={domain ? 'Purchase amount' : pricingModel === 'fixed' ? 'Fixed price for the billing cycle' : 'Unit price'} name={priceField}
                 billingCycle={pricingModel === 'fixed' ? billingCycle : undefined} required={required}/>
             <label>{embedded ? 'Purchase currency' : 'Currency'}
-                <input name="currency" value={currencyInput} onChange={event => setCurrencyInput(event.target.value.toUpperCase())}
+                <input {...validation('currency')} name="currency" value={currencyInput} onChange={event => setCurrencyInput(event.target.value.toUpperCase())}
                     autoCapitalize="characters" maxLength={3} pattern={required ? '[A-Za-z]{3}' : undefined} required={required}/>
             </label>
         </div>
@@ -322,7 +357,7 @@ export function OpeningPurchaseFields({
             </select>
         </label>}
         {billingCycle === 'other_multi_year' && (embedded ? <label>Billing duration in months
-            <input type="number" name="billingMonths" inputMode="numeric" step="1" defaultValue={saved.billingMonths ?? ''}/>
+            <input {...validation('billingMonths')} type="number" name="billingMonths" inputMode="numeric" step="1" defaultValue={saved.billingMonths ?? ''}/>
         </label> : <BillingMonthsField savedMonths={saved.billingMonths}/>)}
         </>}
         {preparation || simplify ? <details className="subscription-form-section"><summary>Optional financial terms</summary>
@@ -330,7 +365,7 @@ export function OpeningPurchaseFields({
         </details> : adjustments}
         {domain ? <input type="hidden" name="effectiveFrom" value={item.startDate ?? ''}/> : <div className="subscription-form-row">
             <label>Effective date (UTC)
-                <input name="effectiveFrom" type="date" max={required ? today : undefined} defaultValue={saved.effectiveFrom ?? ''} required={required}/>
+                <input {...validation('effectiveFrom')} name="effectiveFrom" type="date" max={required ? today : undefined} defaultValue={saved.effectiveFrom ?? ''} required={required}/>
             </label>
             {recurring && !embedded && <label>Renewal date (UTC)
                 <input name="renewalDate" type="date" min={today} defaultValue={item.renewalDate ?? ''} required/>
@@ -348,13 +383,13 @@ export function OpeningPurchaseFields({
                 <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
         </dl>}
         <label>Purchase reference or reason
-            <input name="reason" required={required} maxLength={255} defaultValue={saved.reason ?? ''}/>
+            <input {...validation('reason')} name="reason" required={required} maxLength={255} defaultValue={saved.reason ?? ''}/>
         </label>
         <label className="subscription-purchase-verification">
-            <input name="verified" type="checkbox" required={required} defaultChecked={!domain && saved.verified === true}/>
+            <input {...validation('verified')} name="verified" type="checkbox" required={required} defaultChecked={!domain && saved.verified === true}/>
             {domain ? 'I verified the supplier invoice, purchase amount, registration and expiry dates, and domain ownership.'
                 : seatless ? 'I verified the fixed service purchase against the applicable contract or invoice.'
-                    : 'I verified the purchase details and confirmed the quantity represents distinct purchased seats.'}
+                    : 'I verified the purchase details against the actual contract or invoice and confirmed the quantity represents distinct purchased seats.'}
         </label>
         {currentPreview?.error && <p role="alert">{currentPreview.error}</p>}
         {currentPreview?.cost && <dl className="admin-records-details" aria-label="Opening cost preview">
@@ -438,7 +473,7 @@ export function SubscriptionOpeningPurchase({
 
     return <form className="subscription-form" onSubmit={submit}>
         <p><strong>{item.subscriptionName}</strong> &middot; {item.vendorName} / {item.productName}</p>
-        <PurchaseReadiness readiness={item.purchaseReadiness} missingOnly/>
+        <PurchaseReadiness readiness={item.purchaseReadiness} missingOnly submissionOnly={submission && !domain}/>
         <fieldset className="subscription-form-fields" disabled={saving || reloadRequired}>
             <OpeningPurchaseFields item={item} types={types} seatless={seatless} preparation={preparation}
                 submission={submission} domain={domain} handleSessionError={handleSessionError} disabled={saving || reloadRequired}

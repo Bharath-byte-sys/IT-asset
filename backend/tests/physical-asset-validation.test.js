@@ -2,9 +2,10 @@
 
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const { readAsset, readAssignment, readMaster, readProcurement, readReturn, readWarranty } = require('../src/modules/physical-assets/physical-asset.validation.js');
+const { hasSampleMarkers, maintenancePathId, maintenanceTransitions, readAsset, readAssignment, readMaintenance, readMaster,
+  readProcurement, readReturn, readVerification, readWarranty } = require('../src/modules/physical-assets/physical-asset.validation.js');
 const { createPhysicalAssetService, translate } = require('../src/modules/physical-assets/physical-asset.service.js');
-const { AssetRuleError } = require('../src/modules/physical-assets/physical-asset.repository.js');
+const { AssetRuleError, createPhysicalAssetRepository } = require('../src/modules/physical-assets/physical-asset.repository.js');
 
 const asset = { name: ' Laptop ', categoryId: 1, manufacturerId: 2, modelId: 3, serialNumber: ' SN 1 ', locationId: 4 };
 
@@ -41,6 +42,51 @@ test('registration keeps Custodian separate from employee assignment', async () 
   assert.deepEqual(registrations.map(({ values }) => [values.status, values.custodian_employee_id]), [
     ['available', 7], ['in_stock', 7],
   ]);
+});
+
+test('registration requires both database test markers before writing test hardware', async () => {
+  const registrations = [];
+  const service = createPhysicalAssetService({
+    createAsset(values) { registrations.push(values); },
+  });
+  const context = { actorUserId: 1 };
+  for (const details of [
+    { name: 'TEST - USB Flash Drive 64GB', serialNumber: 'TEST-USB-SN-002', notes: 'TEST record' },
+    { name: 'DEMO: Laptop' },
+    { serialNumber: 'DEMO-REG-1' },
+    { notes: '[SAMPLE DATA] fixture' },
+    { internalTag: 'sample_tag' },
+    { purchaseOrderNumber: 'TEST-PO-001' },
+  ]) {
+    await assert.rejects(service.createAsset({ ...asset, ...details }, context), {
+      status: 400, code: 'INVALID_PHYSICAL_ASSET_INPUT',
+      message: 'Test asset identified. Use a DEMO- serial number and begin Notes with [SAMPLE DATA].',
+    });
+  }
+  await assert.rejects(service.createAsset({ ...asset, dataClass: 'sample_test' }, context), /unsupported fields/u);
+  assert.equal(registrations.length, 0);
+  await service.createAsset({ ...asset, name: 'TEST - fixture', serialNumber: 'DEMO-REG-1', notes: '[SAMPLE DATA] fixture' }, context);
+  await service.createAsset({ ...asset, name: 'Test Fixture', serialNumber: 'TESTER-001' }, context);
+  assert.deepEqual(registrations.map(hasSampleMarkers), [true, false]);
+});
+
+test('editing an official asset cannot introduce test markers and a test asset cannot lose them', async () => {
+  const context = { actorUserId: 1 };
+  const official = readAsset(asset, { creating: true });
+  for (const scenario of [
+    { existing: { ...official, data_class: 'official' }, edit: { ...asset, name: 'TEST - Laptop' }, code: 'ASSET_TEST_MARKERS_IMMUTABLE' },
+    { existing: { ...official, data_class: 'sample_test', serial_number: 'DEMO-001', notes: '[SAMPLE DATA]' },
+      edit: { ...asset, serialNumber: 'DEMO-001' }, code: 'ASSET_SAMPLE_MARKER_REQUIRED' },
+  ]) {
+    const trx = table => {
+      assert.equal(table, 'physical_assets');
+      return { where() { return this; }, forUpdate() { return this; }, first() { return scenario.existing; } };
+    };
+    trx.raw = async () => {};
+    const repository = createPhysicalAssetRepository(() => ({ transaction: work => work(trx) }));
+    const service = createPhysicalAssetService(repository);
+    await assert.rejects(service.updateAsset('13', scenario.edit, context), { status: 409, code: scenario.code });
+  }
 });
 
 test('assignment, return and master inputs enforce PRD rules', () => {
@@ -124,6 +170,25 @@ test('procurement drafts allow blank details and retain exact prices and edit li
   assert.throws(() => readProcurement({ ...draft, currency: 'US' }), /currency/u);
 });
 
+test('test purchase orders cannot be created or relabeled as standard procurement drafts', async () => {
+  const draft = { vendorId: 4, purchaseOrderNumber: ' TEST-PO-001 ', currency: 'INR',
+    lines: [{ modelId: 7, quantity: 1, unitCost: '500' }] };
+  assert.throws(() => readProcurement(draft), /do not support test purchase orders/u);
+  const edit = { ...draft, lines: [{ ...draft.lines[0], id: 23 }] };
+  assert.throws(() => readProcurement(edit, { editing: true }), /do not support test purchase orders/u);
+
+  const trx = table => {
+    assert.ok(['vendors', 'asset_procurements'].includes(table));
+    const existing = table === 'vendors' ? { id: 4, status: 'active' }
+      : { id: 1, status: 'draft', purchase_order_number: 'TEST-PO-001' };
+    return { where() { return this; }, forUpdate() { return this; }, first() { return existing; } };
+  };
+  const repository = createPhysicalAssetRepository(() => ({ transaction: work => work(trx) }));
+  const service = createPhysicalAssetService(repository);
+  await assert.rejects(service.updateProcurement('1', { ...edit, purchaseOrderNumber: 'PO-001' }, { actorUserId: 1 }),
+    { status: 409, code: 'ASSET_TEST_PROCUREMENT_LOCKED' });
+});
+
 test('warranties validate registered asset, provider, dates and existing type options', () => {
   const values = { assetId: '4', providerName: ' Provider Inc ', startDate: '2026-12-01', endDate: '2027-12-01',
     warrantyType: 'vendor', warrantyReference: ' REF-1 ', supportContact: ' +1 555 0100 ', coverageNotes: 'Notes' };
@@ -137,6 +202,47 @@ test('warranties validate registered asset, provider, dates and existing type op
   assert.throws(() => readWarranty({ ...values, assetId: null }), /registered asset/u);
   assert.throws(() => readWarranty({ ...values, warrantyType: 'invalid' }), /warranty type/u);
   assert.throws(() => readWarranty({ ...values, status: 'void' }), /unsupported fields/u);
+});
+
+test('maintenance accepts append-only evidence and validates dates, claims and state boundaries', () => {
+  const report = { assetId: '7', reportedByEmployeeId: '2', reportedDate: '2026-12-01',
+    maintenanceType: 'repair', issueCategory: 'hardware', issueDescription: ' Intermittent power loss ' };
+  assert.equal(readMaintenance(report).values.status, 'reported');
+  assert.equal(readMaintenance(report).values.issue_description, 'Intermittent power loss');
+  assert.deepEqual(maintenanceTransitions.reported, ['assigned', 'rejected']);
+  assert.deepEqual(maintenanceTransitions.closed, []);
+  assert.throws(() => readMaintenance({ ...report, ticketNumber: 'USER-1' }), /unsupported fields/u);
+  assert.throws(() => readMaintenance({ ...report, status: 'assigned' }), /start as Reported/u);
+  assert.throws(() => readMaintenance({ ...report, reportedByEmployeeId: null }), /reporting employee/u);
+  assert.throws(() => readMaintenance({ ...report, isWarrantyClaim: true }), /asset warranty/u);
+  assert.throws(() => readMaintenance({ ...report, repairCompletionDate: '2026-12-02' }), /completion requires a repair start/u);
+  assert.throws(() => readMaintenance({ ...report, reportedDate: '2026-02-31' }), /real.*reported date/u);
+
+  const edit = { ...report, status: 'in_progress', expectedStatus: 'assigned', technicianUserId: 3, repairStartDate: '2026-12-02',
+    parts: [{ name: 'Power supply', quantity: 2 }], costs: [{ amount: '540.50', currency: 'usd' }] };
+  assert.throws(() => readMaintenance(edit, { editing: true }), /Refresh the maintenance request/u);
+  const parsed = readMaintenance({ ...edit, expectedUpdatedAt: '2026-12-01T12:00:00.123Z' }, { editing: true });
+  assert.deepEqual(parsed.parts.map(part => [part.part_name, part.quantity]), [['Power supply', 2]]);
+  assert.deepEqual(parsed.costs.map(cost => [cost.amount, cost.currency]), [['540.50', 'USD']]);
+  assert.equal(maintenancePathId('18446744073709551615'), '18446744073709551615');
+  assert.throws(() => maintenancePathId('18446744073709551616'), { status: 404, code: 'ASSET_MAINTENANCE_NOT_FOUND' });
+});
+
+test('physical verification validates observed evidence and forbids overriding registered data or the verifier', () => {
+  const matched = { assetId: '7', verificationDate: '2026-12-01', observedSerialNumber: ' A  123 ', observedLocationId: '2',
+    physicalCondition: 'good', result: 'matched', findings: ' Checked ', requestKey: 'c7f08b30-ae1e-43a6-85b8-b942403384d6' };
+  assert.deepEqual(readVerification(matched), { ...matched, assetId: 7, observedSerialNumber: 'A  123',
+    observedLocationId: 2, findings: 'Checked' });
+  assert.throws(() => readVerification({ ...matched, registeredSerialNumber: 'A 123' }), /unsupported fields/u);
+  assert.throws(() => readVerification({ ...matched, verifiedBy: 'Other person' }), /unsupported fields/u);
+  assert.throws(() => readVerification({ ...matched, observedLocationId: '' }), /observed location/u);
+  assert.throws(() => readVerification({ ...matched, observedSerialNumber: ' ' }), /observed serial number/u);
+  assert.throws(() => readVerification({ ...matched, observedSerialNumber: 'A\n1' }), /control characters/u);
+  assert.throws(() => readVerification({ ...matched, verificationDate: '2999-01-01' }), /future/u);
+  assert.throws(() => readVerification({ ...matched, requestKey: 'retry' }), /submission identifier/u);
+  assert.throws(() => readVerification({ ...matched, result: 'missing' }), /Clear the observed/u);
+  assert.equal(readVerification({ ...matched, result: 'missing', observedSerialNumber: null, observedLocationId: null,
+    physicalCondition: null }).result, 'missing');
 });
 
 test('database rule errors become clear conflicts', () => {

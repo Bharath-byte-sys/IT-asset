@@ -12,6 +12,9 @@ const conflicts = {
   ASSET_MASTER_REFERENCE_INACTIVE: 'Choose an active manufacturer and category when changing a model relationship.',
   ASSET_MODEL_SPECIFICATION_RELATION: 'Choose specifications configured for this model category.',
   ASSET_MODEL_SPECIFICATIONS_IN_USE: 'This model has saved specifications, so its category cannot change.',
+  ASSET_SPECIFICATION_DUPLICATE: 'A specification already uses this key in the selected category.',
+  ASSET_SPECIFICATION_IDENTITY_LOCKED: 'The category and key of a specification cannot change.',
+  ASSET_SPECIFICATION_DEFINITION_IN_USE: 'This specification has saved values. Keep its data type, scope, and unit.',
   ASSET_MODEL_IN_USE: 'Registered assets use this model, so its manufacturer and category cannot change.',
   ASSET_CATEGORY_INACTIVE: 'Choose an active category.',
   ASSET_MANUFACTURER_INACTIVE: 'Choose an active manufacturer.',
@@ -28,6 +31,8 @@ const conflicts = {
   ASSET_INTERNAL_TAG_DUPLICATE: 'This internal tag is already registered.',
   ASSET_DISPOSED: 'Disposed assets are read-only.',
   ASSET_SAMPLE_MARKER_REQUIRED: 'Sample / test assets must keep the [SAMPLE DATA] note prefix and DEMO- serial number.',
+  ASSET_TEST_MARKERS_IMMUTABLE: 'Test identifiers cannot be added to or changed on an existing official asset.',
+  ASSET_DEPRECIATION_BASIS_LOCKED: 'This asset has a depreciation schedule or posted history. Finance must review any currency or capitalized-basis change.',
   ASSET_CUSTODY_LOCKED: 'Use Return or Transfer to change the location of an assigned asset.',
   ASSET_ALREADY_ASSIGNED: 'This asset is already assigned to an employee. Record a return first.',
   ASSET_NOT_AVAILABLE: 'Only an available asset can be assigned.',
@@ -42,7 +47,12 @@ const conflicts = {
   ASSET_STATUS_RULE: 'This change is not allowed for the asset’s current status.',
   ASSET_PROCUREMENT_PO_DUPLICATE: 'This vendor already has a procurement with that purchase order number.',
   ASSET_PROCUREMENT_DRAFT_LOCKED: 'Only drafts without invoices, recorded tax, documents or linked assets can be edited here.',
+  ASSET_TEST_PROCUREMENT_LOCKED: 'This existing test purchase order is read-only. Procurement drafts do not support test classification.',
+  ASSET_PROCUREMENT_DATE_REQUIRED: 'Record the purchase date on the draft before posting it.',
   ASSET_PROCUREMENT_LINES_CHANGED: 'Keep the existing purchase lines. Refresh the draft before editing again.',
+  ASSET_VERIFICATION_REQUEST_CONFLICT: 'This verification submission has already been used. Open a new verification.',
+  ASSET_MAINTENANCE_OPEN: 'This asset already has an open maintenance request.',
+  ASSET_MAINTENANCE_WRITE_CONFLICT: 'Another change was in progress. Refresh and try again.',
   ASSET_WARRANTY_ASSET_IMMUTABLE: 'An existing warranty belongs to its original asset and cannot be moved.',
   ASSET_WARRANTY_READ_ONLY: 'Superseded and void warranties are read-only.',
 };
@@ -59,6 +69,10 @@ const missing = {
   ASSET_WARRANTY_NOT_FOUND: 'The warranty could not be found.',
 };
 const duplicateIndexes = [
+  ['uq_asset_spec_attributes_key', 'ASSET_SPECIFICATION_DUPLICATE'],
+  ['uq_asset_stocktakes_code', 'ASSET_VERIFICATION_REQUEST_CONFLICT'],
+  ['uq_maintenance_requests_open', 'ASSET_MAINTENANCE_OPEN'],
+  ['uq_maintenance_requests_ticket', 'ASSET_MAINTENANCE_WRITE_CONFLICT'],
   ['uq_physical_assets_serial', 'ASSET_SERIAL_DUPLICATE'], ['uq_physical_assets_barcode', 'ASSET_BARCODE_DUPLICATE'],
   ['uq_physical_assets_internal_tag', 'ASSET_INTERNAL_TAG_DUPLICATE'], ['uq_asset_assignments_open', 'ASSET_ALREADY_ASSIGNED'],
 ];
@@ -92,6 +106,32 @@ async function run(operation) {
   }
 }
 
+async function runMaintenance(operation) {
+  return run(async () => {
+    try {
+      return await operation();
+    } catch (error) {
+      if (['ER_LOCK_DEADLOCK', 'ER_LOCK_WAIT_TIMEOUT'].includes(error.code)) {
+        throw new AssetRuleError('ASSET_MAINTENANCE_WRITE_CONFLICT');
+      }
+      throw error;
+    }
+  });
+}
+
+function runCustody(operation) {
+  return run(async () => {
+    try {
+      return await operation();
+    } catch (error) {
+      if (['ER_LOCK_DEADLOCK', 'ER_LOCK_WAIT_TIMEOUT'].includes(error.code)) {
+        throw new AuthError(409, 'ASSET_CUSTODY_WRITE_CONFLICT', 'Custody or exit clearance changed concurrently. Refresh and try again.');
+      }
+      throw error;
+    }
+  });
+}
+
 function notFound(item) {
   if (!item) throw new AuthError(404, 'PHYSICAL_ASSET_NOT_FOUND', missing.PHYSICAL_ASSET_NOT_FOUND);
   return item;
@@ -103,6 +143,13 @@ function createPhysicalAssetService(repository = createPhysicalAssetRepository()
     listAssets: () => run(() => repository.listAssets()),
     records: () => run(() => repository.records()),
     procurements: () => run(() => repository.procurements()),
+    verifications: () => run(() => repository.verifications()),
+    createVerification: (input, context) => run(() => repository.createVerification(validation.readVerification(input), context)),
+    maintenance: () => run(() => repository.maintenance()),
+    getMaintenance: id => run(() => repository.getMaintenance(validation.maintenancePathId(id))),
+    createMaintenance: (input, context) => runMaintenance(() => repository.createMaintenance(validation.readMaintenance(input), context)),
+    updateMaintenance: (id, input, context) => runMaintenance(() => repository.updateMaintenance(
+      validation.maintenancePathId(id), validation.readMaintenance(input, { editing: true }), context)),
     warranties: () => run(() => repository.warranties()),
     getWarranty: id => run(() => repository.getWarranty(validation.pathId(id, 'warranty'))),
     createWarranty: (input, context) => run(() => repository.createWarranty(validation.readWarranty(input), context)),
@@ -122,12 +169,14 @@ function createPhysicalAssetService(repository = createPhysicalAssetRepository()
       repository.createAsset(validation.readAsset(input, { creating: true }), context)),
     updateAsset: (id, input, context) => run(() =>
       repository.updateAsset(validation.pathId(id, 'physical asset'), validation.readAsset(input, { creating: false }), context)),
-    assignAsset: (id, input, context) => run(() =>
+    assignAsset: (id, input, context) => runCustody(() =>
       repository.assignAsset(validation.pathId(id, 'physical asset'), validation.readAssignment(input), context)),
     createProcurement: (input, context) => run(() => repository.createProcurement(validation.readProcurement(input), context)),
     updateProcurement: (id, input, context) => run(() => repository.updateProcurement(
       validation.pathId(id, 'procurement draft'), validation.readProcurement(input, { editing: true }), context)),
-    returnAsset: (id, input, context) => run(() =>
+    decideProcurement: (id, action, input, context) => run(() => repository.decideProcurement(
+      validation.pathId(id, 'procurement draft'), action, validation.readProcurementDecision(action, input), context)),
+    returnAsset: (id, input, context) => runCustody(() =>
       repository.returnAsset(validation.pathId(id, 'physical asset'), validation.readReturn(input), context)),
   };
 }

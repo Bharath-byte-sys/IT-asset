@@ -18,7 +18,12 @@ function parsePort(value, fallback, name) {
     return port;
 }
 function getServerConfig(environment = loadEnvironment()) {
+    const backgroundJobs = environment.ITAM_BACKGROUND_JOBS_ENABLED ?? 'true';
+    if (backgroundJobs !== 'true' && backgroundJobs !== 'false') {
+        throw new Error('ITAM_BACKGROUND_JOBS_ENABLED must be true or false.');
+    }
     return {
+        backgroundJobsEnabled: backgroundJobs === 'true',
         port: parsePort(environment.PORT, 5000, 'PORT'),
         frontendOrigin: environment.FRONTEND_ORIGIN || 'http://localhost:5173',
         nodeEnv: environment.NODE_ENV || 'development',

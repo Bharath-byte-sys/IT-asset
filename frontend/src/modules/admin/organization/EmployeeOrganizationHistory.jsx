@@ -6,6 +6,7 @@ export function useEmployeeOrganizationHistory(employeeId, handleSessionError) {
     const [attempt, setAttempt] = useState(0);
     const [result, setResult] = useState(null);
     useEffect(() => {
+        if (employeeId == null) return undefined;
         const controller = new AbortController();
         void organizationApi.getEmployeeOrganizationHistory(employeeId, controller.signal).then(data => {
             if (!controller.signal.aborted) setResult({ attempt, employeeId, data });
@@ -17,7 +18,7 @@ export function useEmployeeOrganizationHistory(employeeId, handleSessionError) {
         return () => controller.abort();
     }, [employeeId, handleSessionError, attempt]);
     const current = result?.attempt === attempt && result.employeeId === employeeId ? result : null;
-    return { ...current, loading: current == null, retry: () => setAttempt(value => value + 1) };
+    return { ...current, loading: employeeId != null && current == null, retry: () => setAttempt(value => value + 1) };
 }
 
 export function EmployeeOrganizationHistory({ data }) {

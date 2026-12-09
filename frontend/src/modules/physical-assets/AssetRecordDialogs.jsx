@@ -1,5 +1,6 @@
 import { X } from 'lucide-react';
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { assetFinancialCurrency, formatReportCell } from './AssetReportingData.js';
 import { assetConditions, capitalizationLabels, depreciationLabels, registrationStatuses, titleLabel } from './physicalAssetData.js';
 import './asset-operations.css';
 
@@ -75,6 +76,24 @@ export function AssetField({ label, as = 'input', children, choices, placeholder
     return <label className="asset-field">{label}{input}{children}</label>;
 }
 
+const specificationBooleanChoices = [{ id: 'true', name: 'Yes' }, { id: 'false', name: 'No' }];
+export const specificationLabel = attribute => attribute.label + (attribute.unit ? ' (' + attribute.unit + ')' : '');
+export function specificationDisplayValue(attribute, value) {
+    if (value == null || value === '') return '?';
+    return attribute.dataType === 'boolean'
+        ? specificationBooleanChoices.find(choice => choice.id === String(value))?.name ?? value : value;
+}
+
+export function SpecificationInput({ attribute, value, required, disabled, onChange }) {
+    const isBoolean = attribute.dataType === 'boolean';
+    return <AssetField label={specificationLabel(attribute)} value={value ?? ''} required={required} disabled={disabled}
+        type={isBoolean ? undefined : attribute.dataType}
+        choices={isBoolean ? specificationBooleanChoices : undefined}
+        maxLength={attribute.dataType === 'text' ? 500 : undefined}
+        step={attribute.dataType === 'number' ? 'any' : undefined}
+        onChange={event => onChange(event.currentTarget.value)}/>;
+}
+
 export function AssetFormSection({ title, children }) {
     return <fieldset className="asset-ops-section">
         <legend>{title}</legend>
@@ -140,10 +159,72 @@ export function useEmployeeChoices(employees) {
     }, [employees]);
 }
 
+const specValues = entries => new Map((entries ?? []).map(entry => [String(entry.attributeId), entry.value]));
+
+function specificationContext(data, categoryId, modelId, asset) {
+    const model = data.masters.models.find(row => String(row.id) === String(modelId));
+    const defaults = specValues(model?.specifications);
+    const overrides = specValues(asset?.specificationOverrides);
+    const attributes = (data.masters.specificationAttributes ?? []).filter(attribute => {
+        const id = String(attribute.id);
+        if (String(attribute.categoryId) !== String(categoryId)) return false;
+        if (!isActive(attribute)) return Boolean(asset && (overrides.has(id) || defaults.has(id)));
+        return attribute.appliesTo !== 'model' || defaults.has(id);
+    });
+    return { attributes, defaults, overrides };
+}
+
+function resolveSpecifications(specifications, drafts) {
+    return specifications.attributes.filter(attribute => isActive(attribute) && attribute.appliesTo !== 'model'
+        && drafts.has(String(attribute.id))).flatMap(attribute => {
+        const id = String(attribute.id);
+        const value = String(drafts.get(id) ?? '').trim() || null;
+        const inherited = specifications.defaults.get(id) ?? null;
+        const override = value === inherited ? null : value;
+        return override === (specifications.overrides.get(id) ?? null) ? [] : [{ attributeId: attribute.id, value: override }];
+    });
+}
+
+function AssetSpecificationFields({ specifications, drafts, update, pending, validateRequired }) {
+    if (!specifications.attributes.length) return <p>No technical specification attributes apply to this model.</p>;
+    return specifications.attributes.map(attribute => {
+        const id = String(attribute.id);
+        const inherited = specifications.defaults.get(id);
+        const original = specifications.overrides.get(id);
+        const draft = drafts.has(id) ? drafts.get(id) : original;
+        const override = attribute.appliesTo !== 'model' ? draft : null;
+        const value = override ?? inherited ?? '';
+        const editable = isActive(attribute) && attribute.appliesTo !== 'model';
+        return <div key={id}>
+            <SpecificationInput attribute={attribute} value={value}
+                required={editable && validateRequired && attribute.required && inherited == null}
+                disabled={!editable || pending} onChange={value => update(id, value)}/>
+            {inherited != null && <small>{editable ? 'Model default: ' + specificationDisplayValue(attribute, inherited) : 'Model specification'}</small>}
+            {editable && draft != null && <button type="button" className="asset-button" disabled={pending}
+                aria-label={'Reset ' + attribute.label + (inherited == null ? '' : ' to model default')}
+                onClick={() => update(id, null)}>{inherited == null ? 'Clear value' : 'Use model default'}</button>}
+        </div>;
+    });
+}
+
+function technicalSpecificationDetails(data, asset) {
+    const { attributes, defaults, overrides } = specificationContext(data, asset.categoryId, asset.modelId, asset);
+    return attributes.flatMap(attribute => {
+        const id = String(attribute.id);
+        const override = attribute.appliesTo !== 'model' ? overrides.get(id) : null;
+        const value = override ?? defaults.get(id);
+        return value == null || value === '' ? [] : [
+            [specificationLabel(attribute), specificationDisplayValue(attribute, value)
+                + (override == null ? ' ? Model default' : ' ? Asset-specific')],
+        ];
+    });
+}
+
 export function AssetForm({ asset, data, onSave, onClose }) {
     const [categoryId, setCategoryId] = useState(asset?.categoryId ?? '');
     const [manufacturerId, setManufacturerId] = useState(asset?.manufacturerId ?? '');
     const [modelId, setModelId] = useState(asset?.modelId ?? '');
+    const [specificationDrafts, setSpecificationDrafts] = useState(() => new Map());
     const [ownership, setOwnership] = useState({
         buh: asset?.buh ?? '', division: asset?.division ?? '', department: asset?.department ?? '',
     });
@@ -151,6 +232,13 @@ export function AssetForm({ asset, data, onSave, onClose }) {
     const [pending, setPending] = useState(false);
     const models = data.masters.models.filter(item => item.manufacturerId === manufacturerId && item.categoryId === categoryId);
     const title = asset ? 'Edit Asset' : 'Register Asset';
+    const specifications = specificationContext(data, categoryId, modelId, asset);
+    const validateSpecifications = !asset || asset.modelId !== modelId || specificationDrafts.size > 0;
+    const changeModel = id => {
+        setModelId(id);
+        setSpecificationDrafts(new Map());
+    };
+    const updateSpecification = (id, value) => setSpecificationDrafts(previous => new Map(previous).set(id, value));
     // Ownership stays editable while assigned; only the physical location follows Return or Transfer.
     const locationLocked = Boolean(asset?.assignmentId) || asset?.status === 'Assigned';
     const departmentId = departmentIdFor(data.organization, ownership, asset);
@@ -175,7 +263,8 @@ export function AssetForm({ asset, data, onSave, onClose }) {
             setError('Enter an asset name and serial number.');
             return;
         }
-        Object.assign(values, { categoryId, manufacturerId, modelId, departmentId });
+        Object.assign(values, { categoryId, manufacturerId, modelId, departmentId,
+            specifications: resolveSpecifications(specifications, specificationDrafts) });
         // An assigned asset keeps its location; Return or Transfer moves it.
         if (locationLocked) values.locationId = asset.locationId;
         setError('');
@@ -194,13 +283,13 @@ export function AssetForm({ asset, data, onSave, onClose }) {
                 <AssetField label="Asset ID" value={asset?.id ?? 'Generated on registration'} readOnly/>
                 {input('name', 'Asset name', { required: true, maxLength: 200 })}
                 <AssetField label="Category" name="categoryId" required choices={activeChoices(data.masters.categories, categoryId)} value={categoryId}
-                    onChange={event => { setCategoryId(event.target.value); setModelId(''); }}/>
+                    onChange={event => { setCategoryId(event.target.value); changeModel(''); }}/>
                 <AssetField label="Manufacturer" name="manufacturerId" required choices={activeChoices(data.masters.manufacturers, manufacturerId)}
-                    value={manufacturerId} onChange={event => { setManufacturerId(event.target.value); setModelId(''); }}/>
+                    value={manufacturerId} onChange={event => { setManufacturerId(event.target.value); changeModel(''); }}/>
                 <AssetField label="Model" name="modelId" required choices={activeChoices(models, modelId)} value={modelId}
                     disabled={!manufacturerId || !categoryId} placeholder={manufacturerId && categoryId && !models.length
                         ? 'No model for this manufacturer and category' : 'Select a model'}
-                    onChange={event => setModelId(event.target.value)}/>
+                    onChange={event => changeModel(event.target.value)}/>
                 {input('serialNumber', 'Serial number', { required: true, maxLength: 100 })}
                 {input('serviceTag', 'Service tag', { maxLength: 100 })}
                 {input('internalTag', 'Internal tag', { maxLength: 60 })}
@@ -210,8 +299,10 @@ export function AssetForm({ asset, data, onSave, onClose }) {
             <AssetFormSection title="Technical details">
                 {input('macAddress', 'MAC address', { maxLength: 17, placeholder: '00:1A:2B:3C:4D:5E' })}
                 {input('ipAddress', 'IP address', { maxLength: 45 })}
+                {modelId && <AssetSpecificationFields specifications={specifications} drafts={specificationDrafts}
+                    update={updateSpecification} pending={pending} validateRequired={validateSpecifications}/>}
                 {input('configuration', 'Configuration and specifications', { as: 'textarea', maxLength: 4000,
-                    placeholder: 'Processor, RAM, storage, operating system and other specifications' })}
+                    placeholder: 'Additional technical notes' })}
             </AssetFormSection>
             <AssetFormSection title="Procurement">
                 {input('purchaseDate', 'Purchase date', { type: 'date', max: assetDate() })}
@@ -278,6 +369,8 @@ function StatusHistory({ asset, actions }) {
 }
 
 export function AssetDetail({ asset, data, actions, onClose }) {
+    const currency = assetFinancialCurrency(asset);
+    const maintenance = (data.records.maintenance ?? []).filter(request => request.assetId === asset.id);
     const events = [
         ...(data.records.assignments ?? []).filter(record => record.assetId === asset.id)
             .map(record => ({ key: 'a' + record.id, date: record.date, text: 'Assigned to ' + record.employee + ' (' + record.employeeId + ')' })),
@@ -285,14 +378,14 @@ export function AssetDetail({ asset, data, actions, onClose }) {
             .map(record => ({ key: 'r' + record.id, date: record.date, text: 'Returned by ' + record.employee + ' · ' + record.status })),
     ].sort((first, second) => String(second.date).localeCompare(String(first.date)));
     const groups = [
-        ['Identification', [['Asset ID', asset.id], ['Data class', asset.isSample ? 'SAMPLE / TEST — fictional, not company data' : 'Official'],
-            ['Status', asset.status], ['Category', asset.category],
+        ['Identification', [['Asset ID', asset.id], ['Status', asset.status], ['Category', asset.category],
             ['Manufacturer', asset.manufacturer], ['Model', asset.model], ['Serial number', asset.serialNumber],
             ['Service tag', asset.serviceTag], ['Internal tag', asset.internalTag], ['Barcode or QR code', asset.barcode],
             ['Description', asset.description]]],
         ['Technical details', [['MAC address', asset.macAddress], ['IP address', asset.ipAddress],
-            ['Configuration and specifications', asset.configuration]]],
-        ['Procurement', [['Purchase date', asset.purchaseDate], ['Purchase cost', assetMoney(asset.purchaseValue, asset.currency)],
+            ...technicalSpecificationDetails(data, asset), ['Configuration and specifications', asset.configuration]]],
+        ['Procurement', [['Purchase date', asset.purchaseDate], ['Purchase cost', currency ? assetMoney(asset.purchaseValue, currency) : 'N/A'],
+            ['Book value', formatReportCell(asset.bookValue, 'money', currency)],
             ['Warranty expiry', asset.warrantyEnd || 'Not recorded'],
             ['Vendor', asset.vendor], ['Purchase order number', asset.poNumber], ['Invoice number', asset.invoiceNumber]]],
         ['Organizational ownership', [['BUH', asset.buh], ['Division', asset.division], ['Department', asset.department],
@@ -301,10 +394,9 @@ export function AssetDetail({ asset, data, actions, onClose }) {
             ["Employee's BUH at assignment", asset.employee && asset.employeeBuh],
             ["Employee's division at assignment", asset.employee && asset.employeeDivision],
             ["Employee's department at assignment", asset.employee && asset.employeeDepartment],
-            ['Assigned on', asset.assignedDate],
-            ['Custody type', asset.employee && (asset.assignmentIsTest ? 'TEST assignment of sample hardware — not genuine custody' : 'Official')]]],
+            ['Assigned on', asset.assignedDate]]],
         ['Lifecycle', [['Condition', asset.condition], ['Capitalization', asset.capitalization], ['Depreciation method', asset.depreciationMethod],
-            ['Useful life (months)', asset.usefulLife], ['Expected residual value', assetMoney(asset.residualValue, asset.currency)],
+            ['Useful life (months)', asset.usefulLife], ['Expected residual value', currency ? assetMoney(asset.residualValue, currency) : 'N/A'],
             ['Disposal date', asset.disposalDate], ['Notes', asset.notes]]],
     ];
 
@@ -315,6 +407,12 @@ export function AssetDetail({ asset, data, actions, onClose }) {
         {events.length > 0 && <section className="asset-ops-group">
             <h3>Assignment history</h3>
             <ul>{events.map(event => <li key={event.key}>{event.date} · {event.text}</li>)}</ul>
+        </section>}
+        {maintenance.length > 0 && <section className="asset-ops-group">
+            <h3>Maintenance history</h3>
+            <ul>{maintenance.map(request => <li key={request.id}>
+                {request.ticketNumber} · {request.reportedDate} · {request.status} · {request.issue}
+            </li>)}</ul>
         </section>}
         <StatusHistory asset={asset} actions={actions}/>
         <button type="button" className="asset-button" onClick={onClose}>Close</button>

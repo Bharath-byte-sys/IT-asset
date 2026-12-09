@@ -116,6 +116,9 @@ async function setup(page, firstUser = manager, { extraGrants = [], domainPurcha
             policyConfigured: false, actions: { configure: false },
         });
         if (path === '/approvals/notifications') return json({ items: [], unreadCount: 0 });
+        if (method === 'GET' && /^\/subscriptions\/\d+\/status-change-requests$/u.test(path)) {
+            return json({ error: { code: 'STATUS_CHANGE_SCHEMA_UNAVAILABLE', message: 'This fixture uses the purchase approval schema.' } }, 503);
+        }
         if (/^\/subscriptions\/\d+\/approval-history$/u.test(path)) return json({ items: [] });
         if (path === '/vendors' && method === 'GET') return json({ items: [vendor, { ...vendor, id: 3, vendorName: 'Former Supplier', status: 'inactive' }], actions });
         if (path === '/vendors/1' && method === 'GET') return json({ item: { ...vendor, products: [product], subscriptions: [] }, actions });
@@ -309,8 +312,8 @@ test('staff dashboard applies cascading filters and projects the matching drill-
     const buhFilter = select('BUH');
     const divisionFilter = select('Division');
     const departmentFilter = select('Department');
-    await expect(select('Financial Year')).toBeDisabled();
-    await expect(page.getByText('Financial Year requires an approved company calendar.')).toBeVisible();
+    await expect(select('Financial Year')).toBeEnabled();
+    await expect(page.getByText('Financial years run April to March.', { exact: false })).toBeVisible();
     await buhFilter.selectOption(String(buh.id));
     await expect(divisionFilter.getByRole('option', { name: 'Second Division' })).toHaveCount(0);
     await divisionFilter.selectOption(String(division.id));

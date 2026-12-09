@@ -1,11 +1,13 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 
 const defaultLabel = option => option.name ?? String(option.id);
 
 export function PagedSelect({
     label, searchLabel, placeholder = 'Select an option', load, selected, onChange, optionLabel = defaultLabel,
     isOptionDisabled, handleSessionError, disabled = false, required = false, name, maxSearchLength = 100, fieldClassName,
+    searchPlaceholder, loadingMessage = 'Loading choices...', emptyMessage = 'No matching choices.',
 }) {
+    const choicesId = useId();
     const [request, setRequest] = useState({ q: '', page: 1 });
     const [result, setResult] = useState(null);
     const current = result?.request === request && result?.load === load ? result : null;
@@ -38,11 +40,11 @@ export function PagedSelect({
     return <div className="paged-select">
         <label className={fieldClassName}>{searchLabel ?? 'Search ' + label.toLowerCase()}
             <input type="search" value={input} maxLength={maxSearchLength} autoComplete="off" disabled={disabled}
-                onChange={event => search(event.target.value)}
+                placeholder={searchPlaceholder} aria-controls={choicesId} onChange={event => search(event.target.value)}
                 onKeyDown={event => { if (event.key === 'Enter') event.preventDefault(); }}/>
         </label>
         <label className={fieldClassName}>{label}
-            <select name={name} required={required} value={selected ? String(selected.id) : ''} disabled={disabled}
+            <select id={choicesId} name={name} required={required} value={selected ? String(selected.id) : ''} disabled={disabled}
                 onChange={event => onChange(options.find(item => String(item.id) === event.target.value) ?? null)}>
                 <option value="">{placeholder}</option>
                 {options.map(item => <option key={item.id} value={String(item.id)} disabled={Boolean(isOptionDisabled?.(item))}>
@@ -50,12 +52,12 @@ export function PagedSelect({
                 </option>)}
             </select>
         </label>
-        {!disabled && load && !current && <p role="status">Loading choices...</p>}
+        {!disabled && load && !current && <p role="status">{loadingMessage}</p>}
         {!disabled && current?.error && <div>
             <p role="alert">{current.error}</p>
             <button type="button" className="admin-records-button" onClick={() => setRequest({ ...request })}>Retry {label.toLowerCase()}</button>
         </div>}
-        {!disabled && page && !items.length && <p role="status">No matching choices.</p>}
+        {!disabled && page && !items.length && <p role="status">{emptyMessage}</p>}
         {!disabled && page && (page.page > 1 || page.hasNext) && <div className="admin-records-actions">
             <button type="button" className="admin-records-button" aria-label={'Previous ' + label.toLowerCase() + ' choices'}
                 disabled={page.page <= 1} onClick={() => setRequest({ ...request, page: page.page - 1 })}>Previous</button>

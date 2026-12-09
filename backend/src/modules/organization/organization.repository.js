@@ -342,18 +342,24 @@ function createOrganizationRepository(database = getDatabase) {
     }
 
     async function listEmployeeManagers({ q, excludeId, page, hideEmployeeCode = false } = {}) {
-      const query = db('employees').where('is_active', true).whereNull('exit_date')
-        .select('id', 'full_name as fullName').orderBy('full_name').orderBy('id');
+      const query = db('employees').where('is_active', true).whereNull('exit_date').whereNull('archived_at')
+        .select('id', 'full_name as fullName');
       if (excludeId !== undefined) query.whereNot('id', excludeId);
       if (!hideEmployeeCode) query.select('employee_code as employeeCode');
       if (q) {
         const pattern = '%' + q.replace(/[!%_]/gu, '!$&') + '%';
+        const recordId = /^[1-9]\d{0,9}$/u.test(q) && Number(q) <= 4294967295 ? Number(q) : null;
+        const fields = ['full_name', 'work_email'];
+        if (!hideEmployeeCode) fields.push('employee_code');
         query.where(match => {
-          match.whereRaw("full_name LIKE ? ESCAPE '!'", [pattern]);
-          if (!hideEmployeeCode) match.orWhereRaw("employee_code LIKE ? ESCAPE '!'", [pattern]);
-          if (/^[1-9]\d{0,9}$/u.test(q) && Number(q) <= 4294967295) match.orWhere('id', Number(q));
+          for (const field of fields) match.orWhereRaw("?? LIKE ? ESCAPE '!'", [field, pattern]);
+          if (recordId != null) match.orWhere('id', recordId);
         });
+        // Exact ID and email results must appear before partial matches on a paginated list.
+        if (recordId != null) query.orderByRaw('?? = ? DESC', ['id', recordId]);
+        for (const field of fields.toReversed()) query.orderByRaw('?? = ? DESC', [field, q]);
       }
+      query.orderBy('full_name').orderBy('id');
       if (page === undefined) return query;
       const size = 25;
       const items = await query.limit(size + 1).offset((page - 1) * size);
@@ -398,7 +404,7 @@ function createOrganizationRepository(database = getDatabase) {
 
     function findEmployeeProfile(id) {
       return locked(db('employees').where({ id }).first(
-        'id', 'department_id', 'is_active', 'exit_date', 'reporting_manager_employee_id', 'full_name', 'work_email', 'designation',
+        'id', 'department_id', 'is_active', 'exit_date', 'archived_at', 'reporting_manager_employee_id', 'full_name', 'work_email', 'designation',
       ));
     }
 

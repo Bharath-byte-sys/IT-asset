@@ -75,6 +75,7 @@ async function purchaseFixture(db, manager) {
   const subscriptions = createSubscriptionService(createSubscriptionRepository(() => db));
   const options = { userId: manager.id, nonDomainOnly: true };
   const { employee_id: ownerEmployeeId } = await db('users').where({ id: manager.id }).first('employee_id');
+  await db('employees').where({ id: ownerEmployeeId }).update({ department_id: departmentId });
 
   async function draft(name) {
     const fields = { subscriptionName: name, vendorId, productId, billingCycle: 'quarterly', scopeType: 'department', scopeId: departmentId,

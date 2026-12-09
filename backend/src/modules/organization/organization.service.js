@@ -196,16 +196,17 @@ function costCenterAuditValues(item) {
 async function requireEmployeeDepartment(tx, departmentId, expected = {}) {
   const department = await tx.findDepartment(departmentId);
   if (!department) throw invalid('The selected department does not exist.');
-  if (department.status !== 'active') throw invalid('The selected department is inactive.');
+  if (department.status !== 'active' || department.archived_at != null) throw invalid('Select an active department.');
   if (department.division_id == null) throw invalid('The selected department has no division yet.');
   const division = await tx.findDivision(department.division_id);
   if (!division) throw invalid('The selected division does not exist.');
-  if (division.status === 'inactive') throw invalid('The selected division is inactive.');
+  if (division.status === 'inactive' || division.archived_at != null) throw invalid('Select an active division.');
   if ((Object.hasOwn(expected, 'divisionId') && department.division_id !== expected.divisionId) ||
       (Object.hasOwn(expected, 'buhId') && (division.buh_id ?? null) !== expected.buhId)) {
     throw invalid('The selected department, division and BUH do not match.');
   }
   const buh = division.buh_id == null ? null : await requireActiveBuh(tx, division.buh_id);
+  if (buh?.archived_at != null) throw invalid('Select an active BUH.');
   return { department, division, buh };
 }
 
@@ -217,7 +218,7 @@ async function requireReportingManager(tx, managerId, employeeId) {
     if (seen.has(id)) throw invalid('The reporting manager would create a reporting cycle.');
     seen.add(id);
     const manager = await tx.findEmployeeProfile(id);
-    if (!manager || (id === managerId && (!manager.is_active || manager.exit_date != null))) {
+    if (!manager || (id === managerId && (!manager.is_active || manager.exit_date != null || manager.archived_at != null))) {
       throw invalid('Select an existing active reporting manager.');
     }
     id = manager.reporting_manager_employee_id;
@@ -293,6 +294,59 @@ async function createEmployeeRecord(tx, data, actorUserId, { source = 'creation'
     remarks: imported ? 'Employee imported.' : 'Employee created.', ipAddress,
   });
   return employeeId;
+}
+
+async function assignEmployeeDepartment(tx, id, employee, data, actorUserId, audit) {
+  const { departmentId } = data;
+  if (employee.department_id === departmentId) return;
+  if (employee.department_id != null) {
+    throw conflict('EMPLOYEE_TRANSFER_REQUIRES_REVIEW', 'This employee already has a department. A transfer needs separate review.');
+  }
+  await requireEmployeeDepartment(tx, departmentId, data);
+  const today = await tx.history.currentDate();
+  const reason = 'Initial department assignment.';
+  await recordOrganizationChange(tx.history, employee, await tx.history.departmentSnapshot(departmentId), {
+    today, effectiveDate: today, source: 'assignment', reason, actorUserId,
+  });
+  if (await tx.assignEmployeeDepartment(id, departmentId) !== 1) {
+    throw conflict('ORGANIZATION_WRITE_CONFLICT', 'The employee assignment changed. Refresh the page and try again.');
+  }
+  await centralAudit(tx, { actorUserId, module: 'employees', action: 'employee_department_assigned', recordId: id,
+    previousValues: { departmentId: employee.department_id }, newValues: { departmentId }, remarks: reason, ipAddress: audit.ipAddress });
+}
+
+function staleTransfer() {
+  return conflict('EMPLOYEE_TRANSFER_STALE', 'The employee department changed. Refresh the page and review the transfer.');
+}
+
+async function transferEmployeeRecord(tx, employee, data, actorUserId, audit) {
+  const { departmentId, expectedDepartmentId, effectiveDate, reason } = data;
+  if (!employee.is_active || employee.exit_date != null) throw invalid('An active employee is required for transfer.');
+  if (employee.department_id !== expectedDepartmentId) throw staleTransfer();
+  if (employee.department_id === departmentId) throw invalid('Choose a different destination department.');
+  await requireEmployeeDepartment(tx, departmentId, data);
+  const today = await tx.history.currentDate();
+  await recordOrganizationChange(tx.history, employee, await tx.history.departmentSnapshot(departmentId), {
+    effectiveDate, reason, today, source: 'transfer', actorUserId,
+  });
+  if (await tx.transferEmployeeDepartment(employee.id, employee.department_id, departmentId) !== 1) throw staleTransfer();
+  await centralAudit(tx, { actorUserId, module: 'employees', action: 'employee_transferred', recordId: employee.id,
+    previousValues: { departmentId: employee.department_id }, newValues: { departmentId, effectiveDate }, remarks: reason,
+    ipAddress: audit.ipAddress });
+}
+
+async function editEmployeeOrganization(tx, id, data, actorUserId, audit) {
+  const employee = await tx.findEmployeeForTransfer(id);
+  if (!employee) throw notFound('Employee');
+  if (employee.department_id !== data.expectedDepartmentId) throw staleTransfer();
+  if (employee.department_id === data.departmentId) {
+    await requireEmployeeDepartment(tx, data.departmentId, data);
+  } else if (employee.department_id == null) {
+    if (employee.exit_date != null) throw invalid('An exited employee cannot receive a department assignment.');
+    await assignEmployeeDepartment(tx, id, employee, data, actorUserId, audit);
+  } else {
+    await transferEmployeeRecord(tx, employee, data, actorUserId, audit);
+  }
 }
 
 function createOrganizationService(repository = createOrganizationRepository()) {
@@ -536,11 +590,12 @@ function createOrganizationService(repository = createOrganizationRepository()) 
       });
     },
 
-    editEmployee(id, data, actorUserId, readOptions, audit = {}) {
+    editEmployee(id, { organization, ...profile }, actorUserId, readOptions, audit = {}) {
       return transaction(async tx => {
-        await editEmployeeRecord(tx, id, data, actorUserId, audit);
+        if (Object.keys(profile).length) await editEmployeeRecord(tx, id, profile, actorUserId, audit);
+        if (organization) await editEmployeeOrganization(tx, id, organization, actorUserId, audit);
         return firstOrNotFound(tx.listEmployees, id, 'Employee', readOptions);
-      });
+      }, 'The employee already has a current organization period. Refresh the page and try again.');
     },
 
     setEmployeeActiveStatus(id, isActive, reason, actorUserId, readOptions, audit = {}) {
@@ -571,23 +626,7 @@ function createOrganizationService(repository = createOrganizationRepository()) 
       return transaction(async (tx) => {
         const employee = await tx.findEmployee(id);
         if (!employee) throw notFound('Employee');
-        if (employee.department_id === departmentId) {
-          return firstOrNotFound(tx.listEmployees, id, 'Employee', readOptions);
-        }
-        if (employee.department_id != null) {
-          throw conflict('EMPLOYEE_TRANSFER_REQUIRES_REVIEW', 'This employee already has a department. A transfer needs separate review.');
-        }
-        await requireEmployeeDepartment(tx, departmentId);
-        const today = await tx.history.currentDate();
-        await recordOrganizationChange(tx.history, employee, await tx.history.departmentSnapshot(departmentId), {
-          today, effectiveDate: today, source: 'assignment', reason: 'Initial department assignment.', actorUserId,
-        });
-        if (await tx.assignEmployeeDepartment(id, departmentId) !== 1) {
-          throw conflict('ORGANIZATION_WRITE_CONFLICT', 'The employee assignment changed. Refresh the page and try again.');
-        }
-        await centralAudit(tx, { actorUserId, module: 'employees', action: 'employee_department_assigned', recordId: id,
-          previousValues: { departmentId: employee.department_id }, newValues: { departmentId },
-          remarks: 'Initial department assignment.', ipAddress: audit.ipAddress });
+        await assignEmployeeDepartment(tx, id, employee, { departmentId }, actorUserId, audit);
         return firstOrNotFound(tx.listEmployees, id, 'Employee', readOptions);
       });
     },
@@ -596,23 +635,7 @@ function createOrganizationService(repository = createOrganizationRepository()) 
       return transaction(async tx => {
         const employee = await tx.findEmployeeForTransfer(id);
         if (!employee) throw notFound('Employee');
-        if (!employee.is_active || employee.exit_date != null) throw invalid('An active employee is required for transfer.');
-        if (employee.department_id !== data.expectedDepartmentId) {
-          throw conflict('EMPLOYEE_TRANSFER_STALE', 'The employee department changed. Refresh the page and review the transfer.');
-        }
-        if (employee.department_id === data.departmentId) throw invalid('Choose a different destination department.');
-        await requireEmployeeDepartment(tx, data.departmentId, data);
-        const today = await tx.history.currentDate();
-        await recordOrganizationChange(tx.history, employee, await tx.history.departmentSnapshot(data.departmentId), {
-          ...data, today, source: 'transfer', actorUserId,
-        });
-        if (await tx.transferEmployeeDepartment(id, employee.department_id, data.departmentId) !== 1) {
-          throw conflict('EMPLOYEE_TRANSFER_STALE', 'The employee department changed. Refresh the page and review the transfer.');
-        }
-        await centralAudit(tx, { actorUserId, module: 'employees', action: 'employee_transferred', recordId: id,
-          previousValues: { departmentId: employee.department_id },
-          newValues: { departmentId: data.departmentId, effectiveDate: data.effectiveDate }, remarks: data.reason,
-          ipAddress: audit.ipAddress });
+        await transferEmployeeRecord(tx, employee, data, actorUserId, audit);
         return firstOrNotFound(tx.listEmployees, id, 'Employee', readOptions);
       }, 'The employee already has a current organization period. Refresh the page and try again.');
     },

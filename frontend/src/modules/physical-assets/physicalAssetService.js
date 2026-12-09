@@ -59,6 +59,17 @@ export function createPhysicalAssetStore({ api = physicalAssetApi, vendors = ven
             const payload = procurementPayload(values);
             return afterWrite(draftId == null ? await api.createProcurement(payload) : await api.updateProcurement(draftId, payload));
         },
+        decideProcurement: async (draftId, action, payload) => afterWrite(await api.decideProcurement(draftId, action, payload)),
+        clearanceApi: api.listClearances ? api : undefined,
+        amcApi: api.listAmc ? api : undefined,
+        listActiveAmc: api.listAmc ? async signal => (await api.listAmc(signal, 'active')).items : undefined,
+        listAmcRenewalsDue: api.listAmc ? async signal => (await api.listAmc(signal, 'renewals-due')).items : undefined,
+        listTransfers: api.listTransfers ? signal => api.listTransfers(signal) : undefined,
+        listDisposals: api.listDisposals ? signal => api.listDisposals(signal) : undefined,
+        saveVerification: async payload => afterWrite(await api.createVerification(payload)),
+        async saveMaintenance(payload, id) {
+            return afterWrite(id == null ? await api.createMaintenance(payload) : await api.updateMaintenance(id, payload));
+        },
         async saveWarranty(record, id) {
             const asset = data.assets.find(item => item.id === record.assetId);
             if (!asset?.recordId) throw new Error('Select a registered asset.');

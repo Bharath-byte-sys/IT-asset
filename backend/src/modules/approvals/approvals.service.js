@@ -7,8 +7,12 @@ const { readMoney } = require('../finance/cost-calculation.service.js');
 const { writeNotifications } = require('../notifications/notification.repository.js');
 const {
   policyKey, requestBy, eligibleUser, eligibleAdmins, readPolicy, readRequests, readRequestDetail,
-  readSubscriptionHistory, readNotifications, isDemoRequest,
+  readSubscriptionHistory, readNotifications, isDemoRequest, statusChangeSupported,
+  readStatusChangeSubject, assertNoPendingStatusChange,
 } = require('./approvals.repository.js');
+const {
+  lockStatusChangeTarget, previewStatusChange, prepareStatusChange, applyApprovedStatusChange,
+} = require('../subscription-lifecycle/subscription-lifecycle.service.js');
 const {
   outcomes, readApprovalId, readUserId, readApprovalQuery, readPolicyInput, readDecision, approvalAmount, approvalCurrency,
 } = require('./approvals.validation.js');
@@ -38,6 +42,18 @@ const subscriptionSubmissionGrants = Object.freeze({
   admin: Object.freeze(['dashboard.admin.view', 'settings.manage', 'licenses.view', 'requests.monitor']),
   it_manager: Object.freeze(['requests.submit', 'subscriptions.update']),
 });
+
+const statusChangeSubmissionGrants = Object.freeze(['subscriptions.view', ...subscriptionSubmissionGrants.it_manager]);
+
+async function requireStatusChangeAccess(db, actor, lock = false) {
+  if (actor.role !== 'it_manager') throw forbidden();
+  for (const permission of statusChangeSubmissionGrants) {
+    if (!await eligibleUser(db, actor.id, actor.role, permission, lock)) throw forbidden();
+  }
+  if (!await statusChangeSupported(db)) {
+    throw new AuthError(503, 'STATUS_CHANGE_SCHEMA_UNAVAILABLE', 'Subscription status requests are unavailable on this database.');
+  }
+}
 
 async function requirePurchasePolicy(db, { requireEligibleApprover = false } = {}) {
   const policy = await readPolicy(db, true);
@@ -109,6 +125,8 @@ async function appendEvent(db, request, {
     actorId, moduleName: 'approvals', action: 'request_' + action, recordId: request.id,
     previous: previousStatus == null ? null : { status: previousStatus }, next: {
       status: newStatus, requestType: request.requestType, subscriptionId: request.subscriptionId, renewalId: request.renewalId,
+      ...(request.requestType === 'status_change' && { currentStatus: request.snapshot.currentStatus,
+        requestedStatus: request.snapshot.requestedStatus, effectiveDate: request.snapshot.effectiveDate }),
     },
     timestamp, remarks, ipAddress, historyId,
   });
@@ -152,6 +170,7 @@ async function insertPending(db, request, policy, ipAddress) {
   await appendEvent(db, pending, {
     actorId: request.requesterId, action: previous ? 'resubmitted' : 'submitted',
     previousStatus: null, newStatus: 'pending', timestamp, recipients: approvers.map(row => row.id), ipAddress,
+    ...(request.requestType === 'status_change' && { remarks: request.snapshot.reason }),
   });
   return pending;
 }
@@ -162,6 +181,7 @@ async function submitRenewalApproval(db, prepared, actorUserId, { ipAddress } = 
     (await eligibleUser(db, requesterId, 'it_manager', 'requests.submit', true) &&
       await eligibleUser(db, requesterId, 'it_manager', 'subscriptions.update', true));
   if (!canReview) throw forbidden();
+  await assertNoPendingStatusChange(db, prepared.subscriptionId);
   const policy = await requirePurchasePolicy(db);
   const request = await insertPending(db, {
     requestType: 'renewal', subscriptionId: readUserId(prepared.subscriptionId, 'Subscription ID'),
@@ -190,10 +210,10 @@ async function withDataErrors(work) {
 }
 
 function createApprovalsService({ database = getDatabase } = {}) {
-  const transaction = work => withDataErrors(() => database().transaction(work));
+  const transaction = (work, options) => withDataErrors(() => database().transaction(work, options));
   const read = work => withDataErrors(() => database().transaction(work, { readOnly: true }));
 
-  async function applyDecision(db, actor, request, action, body, ipAddress) {
+  async function applyDecision(db, actor, request, action, body, ipAddress, lifecycleContext) {
     const outcome = outcomes[action];
     if (!Object.hasOwn(outcomes, action)) throw missing();
     await requireGrant(db, actor, actor.role === 'admin' ? 'requests.monitor' : 'requests.submit');
@@ -207,9 +227,15 @@ function createApprovalsService({ database = getDatabase } = {}) {
     if (await isDemoRequest(db, request.id)) {
       throw conflict('DEMO_APPROVAL_READ_ONLY', 'Demo approval history is read-only.');
     }
-    const remarks = readDecision(body, outcome);
+    const statusChange = request.requestType === 'status_change';
+    if (statusChange && outcome === 'returned') {
+      throw conflict('STATUS_CHANGE_DECISION_UNSUPPORTED', 'Approve or reject this status request.');
+    }
+    const remarks = readDecision(body, outcome, { requireRemarks: statusChange && outcome === 'approved' });
 
-    if (request.requestType === 'renewal') {
+    if (statusChange) {
+      if (outcome === 'approved') await applyApprovedStatusChange(db, lifecycleContext, request, { actorId: actor.id, ipAddress });
+    } else if (request.requestType === 'renewal') {
       const { applyRenewalDecision } = require('../renewals/renewal.service.js');
       await applyRenewalDecision(db, { request, outcome, actorUserId: actor.id, remarks });
     } else {
@@ -246,8 +272,8 @@ function createApprovalsService({ database = getDatabase } = {}) {
       const actor = readActor(principal);
       const filters = readApprovalQuery(query);
       return read(async db => {
-        const [policy, authorized] = await Promise.all([readPolicy(db), canDecideFor(db, actor)]);
-        return { ...(await readRequests(db, actor, filters, authorized)), actions: { configure: canConfigure },
+        const [policy, authorized, statusChange] = await Promise.all([readPolicy(db), canDecideFor(db, actor), statusChangeSupported(db)]);
+        return { ...(await readRequests(db, actor, filters, authorized)), actions: { configure: canConfigure, statusChange },
           policyConfigured: policy !== null };
       });
     },
@@ -266,6 +292,48 @@ function createApprovalsService({ database = getDatabase } = {}) {
       const actor = readActor(principal);
       const id = readUserId(subscriptionId, 'Subscription ID');
       return read(async db => ({ items: await readSubscriptionHistory(db, actor, id, await canDecideFor(db, actor)) }));
+    },
+
+    statusChangeOptions(principal, subscriptionId) {
+      const actor = readActor(principal);
+      const id = readUserId(subscriptionId, 'Subscription ID');
+      return read(async db => {
+        await requireStatusChangeAccess(db, actor);
+        const options = await previewStatusChange(db, id);
+        const subject = await readStatusChangeSubject(db, id);
+        let blockedReason = options.blockedReason;
+        if (Number(subject?.isDemo)) blockedReason = 'Demo subscription history is read-only.';
+        else if (!blockedReason && Object.values(options.actions).some(Boolean)) {
+          const policy = await readPolicy(db);
+          if (!policy || !(await eligibleAdmins(db, { configured: true, excludeId: actor.id })).length) {
+            blockedReason = 'An eligible IT Admin must be configured before a status request can be submitted.';
+          }
+        }
+        const { pendingRequestId, ...publicOptions } = options;
+        const pending = pendingRequestId == null ? null : await requestBy(db, { id: pendingRequestId, requester_user_id: actor.id });
+        return { ...publicOptions, blockedReason,
+          actions: blockedReason ? { suspend: false, reactivate: false, cancel: false } : options.actions,
+          ...(pending && { pendingRequestId: pending.id }) };
+      });
+    },
+
+    submitStatusChange(principal, subscriptionId, body, { ipAddress } = {}) {
+      const actor = readActor(principal);
+      const id = readUserId(subscriptionId, 'Subscription ID');
+      return transaction(async db => {
+        await requireStatusChangeAccess(db, actor, true);
+        const context = await lockStatusChangeTarget(db, id);
+        const { isDemo, ...subject } = await readStatusChangeSubject(db, id);
+        if (Number(isDemo)) throw conflict('DEMO_APPROVAL_READ_ONLY', 'Demo subscription history is read-only.');
+        const snapshot = { ...subject, ...await prepareStatusChange(db, context, body) };
+        const policy = await readPolicy(db, true);
+        if (!policy) throw conflict('APPROVAL_POLICY_UNCONFIGURED', 'An IT Admin must configure approval before a status request can be submitted.');
+        const pending = await insertPending(db, {
+          requestType: 'status_change', subscriptionId: id, renewalId: null, termId: null, requesterId: actor.id,
+          requestedAmount: null, currency: null, snapshot,
+        }, policy, ipAddress);
+        return { item: await readRequestDetail(db, actor, pending.id, false), subscriptionStatus: snapshot.currentStatus };
+      }, { isolationLevel: 'read committed' });
     },
 
     submitSubscription(principal, subscriptionId, body, { ipAddress } = {}) {
@@ -306,11 +374,16 @@ function createApprovalsService({ database = getDatabase } = {}) {
         const criteria = { id, ...(actor.role === 'it_manager' && { requester_user_id: actor.id }) };
         const initial = await requestBy(db, criteria);
         if (!initial) throw missing();
-        await db('subscriptions').where('id', initial.subscriptionId).first('id').forUpdate();
+        let lifecycleContext;
+        if (initial.requestType === 'status_change' && action === 'approve') {
+          lifecycleContext = await lockStatusChangeTarget(db, initial.subscriptionId);
+        } else {
+          await db('subscriptions').where('id', initial.subscriptionId).first('id').forUpdate();
+        }
         const request = await requestBy(db, criteria, true);
         if (!request) throw missing();
-        return applyDecision(db, actor, request, action, body, ipAddress);
-      });
+        return applyDecision(db, actor, request, action, body, ipAddress, lifecycleContext);
+      }, { isolationLevel: 'read committed' });
     },
 
     withdrawSubscription(principal, subscriptionId, body, { ipAddress } = {}) {
@@ -391,6 +464,6 @@ function createApprovalsService({ database = getDatabase } = {}) {
   };
 }
 
-module.exports = {
+module.exports = { statusChangeSubmissionGrants,
   createApprovalsService, submitRenewalApproval, canDecideApproval, requirePurchasePolicy, requiresApproval, subscriptionSubmissionGrants,
 };

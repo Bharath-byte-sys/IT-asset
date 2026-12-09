@@ -45,3 +45,17 @@ it('starts the detail checklist collapsed with its saved completion count', () =
     expect(within(screen.getByRole('region', { name: 'Purchase readiness' })).getAllByRole('listitem')).toHaveLength(3);
     expect(screen.getByText('Contract price confirmed')).toBeVisible();
 });
+
+it('separates saved submission blockers from the later Admin decision and supporting records', () => {
+    const items = [
+        { key: 'price', label: 'Contract price confirmed', done: false, owner: 'finance', stage: 'submission' },
+        { key: 'approval', label: 'Purchase approval', done: false, owner: 'admin', stage: 'decision' },
+        { key: 'invoice', label: 'Invoice recorded', done: false, owner: 'finance', stage: 'recordkeeping' },
+        { key: 'documents', label: 'Supporting documents saved', done: false, owner: 'finance' },
+    ];
+    render(<PurchaseReadiness readiness={{ complete: 0, total: 4, missing: 4, items }} missingOnly submissionOnly/>);
+    const section = screen.getByRole('region', { name: 'Before submitting for approval' });
+    expect(within(section).getAllByRole('listitem')).toHaveLength(1);
+    expect(within(section).getByText('Contract price confirmed')).toBeVisible();
+    expect(within(section).getByText(/1 of 1 saved submission requirements are incomplete/u)).toBeVisible();
+});

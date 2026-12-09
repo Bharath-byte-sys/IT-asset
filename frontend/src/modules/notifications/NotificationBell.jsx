@@ -3,7 +3,7 @@ import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { notificationsApi } from '../../api/notifications.api.js';
 import { useApiSessionError } from '../auth/useApiSessionError.js';
-import { notificationDate, notificationTypeLabel, safeNotificationPath } from './notification-presentation.js';
+import { notificationDate, notificationTypeLabel, notificationDestination } from './notification-presentation.js';
 import './notifications.css';
 
 export function NotificationBell({ home }) {
@@ -111,7 +111,7 @@ export function NotificationBell({ home }) {
             {result.status === 'ready' && result.items.length === 0 && <p className="notification-bell__status">No notifications yet.</p>}
             {result.items.length > 0 && <ul className="notification-list">
                 {result.items.map(item => {
-                    const path = safeNotificationPath(item.navigationPath, home);
+                    const path = notificationDestination(item, home);
                     return <li key={item.id} className={item.readAt ? '' : 'notification-list__item--unread'}>
                         <div className="notification-list__meta">
                             <span>{notificationTypeLabel(item.type)}</span><time dateTime={item.createdAt}>{notificationDate(item.createdAt)}</time>

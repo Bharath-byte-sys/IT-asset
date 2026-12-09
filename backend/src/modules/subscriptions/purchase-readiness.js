@@ -39,7 +39,8 @@ function purchaseReadiness(item, { invoiceCount = 0, documentCount = 0, policySt
   const confirmedPrice = Boolean(submittedPurchase) || (purchase?.verified === true && present(savedPrice));
   const oneTime = item.billingCycle === 'one_time';
   const seatless = item.seatlessPurchase === true;
-  const quantity = Number(purchase?.purchasedQuantity);
+  const quantity = Number(submittedPurchase?.snapshot?.purchasedQuantity ?? purchase?.purchasedQuantity);
+  const licenseTypeId = submittedPurchase?.snapshot?.licenseTypeId ?? purchase?.licenseTypeId;
   const currency = submittedPurchase?.currency ?? purchase?.currency;
   const estimate = item.sourceMonthlyEstimate;
   const policyDetails = {
@@ -75,8 +76,8 @@ function purchaseReadiness(item, { invoiceCount = 0, documentCount = 0, policySt
     ...(!domain ? [check('quantity', 'Purchased quantity', seatless || (Number.isSafeInteger(quantity) && quantity > 0),
       seatless ? 'This purchase has no license seats.'
         : (Number.isSafeInteger(quantity) && quantity > 0 ? String(quantity) : 'Enter the verified purchased quantity in Edit Draft.'), 'requester')] : []),
-    ...(seatless || domain ? [] : [check('licenseType', 'License type', present(purchase?.licenseTypeId),
-      present(purchase?.licenseTypeId) ? null : 'Select the license type in Edit Draft.', 'requester')]),
+    ...(seatless || domain ? [] : [check('licenseType', 'License type', present(licenseTypeId),
+      present(licenseTypeId) ? null : 'Select the license type in Edit Draft.', 'requester')]),
     check('currency', 'Purchase currency', /^[A-Z]{3}$/u.test(currency ?? ''),
       currency ?? 'Select the currency from the contract or invoice.', 'finance'),
     check('price', 'Contract price confirmed', confirmedPrice, priceDetail, 'finance'),
@@ -91,9 +92,16 @@ function purchaseReadiness(item, { invoiceCount = 0, documentCount = 0, policySt
     check('approvalPolicy', 'Purchase approval configured', Boolean(submittedPurchase) || policyState === 'configured',
       submittedPurchase ? null : policyDetails[policyState], 'admin'),
     approvalCheck(approvalStatus, policyState, policyMode),
-  ];
-  const missing = items.filter(entry => !entry.done).length;
-  return { complete: items.length - missing, total: items.length, missing, items };
+  ].map(entry => ({
+    ...entry,
+    stage: entry.key === 'approval' ? 'decision' :
+      !domain && ['documents', 'invoice'].includes(entry.key) ? 'recordkeeping' : 'submission',
+  }));
+  const progress = checks => {
+    const missing = checks.filter(entry => !entry.done).length;
+    return { complete: checks.length - missing, total: checks.length, missing };
+  };
+  return { ...progress(items), items, submission: progress(items.filter(entry => entry.stage === 'submission')) };
 }
 
 module.exports = { purchaseReadiness, readinessStatuses };

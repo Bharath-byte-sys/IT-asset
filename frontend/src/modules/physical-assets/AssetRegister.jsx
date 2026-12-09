@@ -5,8 +5,8 @@ import { ActionIconButton } from '../../components/common/ActionIconButton.jsx';
 import { Pagination } from '../../components/common/Pagination.jsx';
 import { DashboardStatCard } from '../admin/overview/AdminOverview.jsx';
 import { AssetAssignmentDialog, AssetDetail, AssetForm } from './AssetOperations.jsx';
-import { assetStatuses, officialAssets, sampleAssets } from './physicalAssetData.js';
-import { formatReportCell, totalByCurrency } from './AssetReportingData.js';
+import { assetStatuses } from './physicalAssetData.js';
+import { assetFinancialCurrency, compareMoneyRows, completeAssetTotals, formatReportCell } from './AssetReportingData.js';
 
 const pageSize = 8;
 const filterLabels = {
@@ -16,7 +16,7 @@ const filterLabels = {
 const columns = [
     ['id', 'Asset ID'], ['name', 'Asset Name'], ['category', 'Category'], ['manufacturer', 'Manufacturer / Model'],
     ['serialNumber', 'Serial Number'], ['employee', 'Employee'], ['department', 'Owning Department'], ['division', 'Owning Division'],
-    ['buh', 'Owning BUH'], ['location', 'Location'], ['status', 'Status'],
+    ['buh', 'Owning BUH'], ['location', 'Location'], ['status', 'Status'], ['bookValue', 'Book Value'],
 ];
 const display = value => value || '—';
 const sortedChoices = values => [...new Set(values.filter(Boolean))].sort((left, right) => left.localeCompare(right));
@@ -78,18 +78,10 @@ function registerOptions(assets, filters, data) {
     };
 }
 
-function moneyLabel(totals) {
-    return totals.map(({ amount, currency }) => formatReportCell(amount, 'money', currency)).join(' · ');
-}
-
 function RegisterSummary({ assets }) {
-    // Official purchase value excludes fictional sample/test hardware, which is shown on its own card.
-    const purchaseTotals = totalByCurrency(officialAssets(assets), 'purchaseValue');
-    const samples = sampleAssets(assets);
-    const singleCurrency = purchaseTotals.length < 2 ? purchaseTotals[0] ?? { currency: 'INR', amount: 0 } : null;
-    const purchaseValue = singleCurrency
-        ? new Intl.NumberFormat('en-IN', { style: 'currency', currency: singleCurrency.currency, maximumFractionDigits: 0 })
-            .format(singleCurrency.amount)
+    const purchaseTotals = completeAssetTotals(assets, 'purchaseValue');
+    const purchaseValue = purchaseTotals.length < 2
+        ? formatReportCell(purchaseTotals[0]?.amount, 'money', purchaseTotals[0]?.currency)
         : <span className="asset-currency-lines">{purchaseTotals.map(({ amount, currency }) =>
             <span key={currency}>{formatReportCell(amount, 'money', currency)}</span>)}</span>;
     const cards = [
@@ -100,8 +92,6 @@ function RegisterSummary({ assets }) {
         ['Retired', Archive, assets.filter(asset => asset.status === 'Retired').length],
         ['Purchase Value', CircleDollarSign, purchaseValue],
     ];
-    if (samples.length) cards.push(['Sample / Test Value (not official)', CircleDollarSign,
-        moneyLabel(totalByCurrency(samples, 'purchaseValue')) || '—']);
     return <dl className="asset-register-summary">
         {cards.map(([label, icon, value]) => <DashboardStatCard key={label} label={label} icon={icon} value={value}/>)}
     </dl>;
@@ -121,6 +111,9 @@ export function AssetRegister({ data, actions, canRegister, canAssign }) {
             && (!term || [asset.id, asset.name, asset.serialNumber, asset.employee].some(value =>
                 String(value ?? '').toLocaleLowerCase().includes(term))))
             .sort((left, right) => {
+                if (sort.field === 'bookValue') {
+                    return compareMoneyRows(left, right, sort.field, sort.ascending) || left.id.localeCompare(right.id);
+                }
                 const order = String(left[sort.field] ?? '').localeCompare(String(right[sort.field] ?? ''), undefined, { numeric: true });
                 return (sort.ascending ? order : -order) || left.id.localeCompare(right.id);
             });
@@ -148,7 +141,7 @@ export function AssetRegister({ data, actions, canRegister, canAssign }) {
     }
     const closeDialog = () => setDialog(null);
     return <>
-        <RegisterSummary assets={assets}/>
+        <RegisterSummary assets={rows}/>
         <section className="asset-panel asset-register" aria-label="Asset inventory">
             <div className="asset-toolbar asset-register-toolbar">
                 <label className="asset-search">
@@ -177,7 +170,7 @@ export function AssetRegister({ data, actions, canRegister, canAssign }) {
             </div>
             <div className="asset-table-wrap asset-register-table" tabIndex={0} role="region" aria-label="Scrollable asset register">
                 <table>
-                    <colgroup>{[6, 10, 7, 10, 8, 8, 8, 8, 8, 7, 8, 12].map((width, index) =>
+                    <colgroup>{[7, 9, 6, 9, 8, 8, 8, 7, 7, 6, 7, 8, 10].map((width, index) =>
                         <col key={index} style={{ width: width + '%' }}/>)}</colgroup>
                     <thead><tr>{columns.map(([field, title]) => {
                         const current = sort.field === field;
@@ -189,14 +182,11 @@ export function AssetRegister({ data, actions, canRegister, canAssign }) {
                     <tbody>
                         {rows.slice(offset, offset + pageSize).map(asset => <tr key={asset.id}>
                             <th scope="row" className="asset-register-id">{asset.id}</th>
-                            <td className="asset-register-name">{asset.name}
-                                {asset.isSample && <span className="asset-sample-badge" title="Fictional sample/test asset, not company data">SAMPLE</span>}</td>
+                            <td className="asset-register-name">{asset.name}</td>
                             <td>{display(asset.category)}</td>
                             <td>{display(asset.manufacturer)}<small>{asset.model}</small></td>
                             <td>{display(asset.serialNumber)}</td>
                             <td>{display(asset.employee)}
-                                {asset.assignmentIsTest && <span className="asset-sample-badge"
-                                    title="TEST assignment of sample hardware: not genuine custody">TEST</span>}
                                 {asset.employee && asset.employeeDepartment && <small title="Assigned employee's organization at assignment">
                                     {asset.employeeDepartment}</small>}</td>
                             <td>{display(asset.department)}</td>
@@ -204,6 +194,7 @@ export function AssetRegister({ data, actions, canRegister, canAssign }) {
                             <td>{display(asset.buh)}</td>
                             <td>{display(asset.location)}</td>
                             <td><span className="asset-badge" data-state={asset.status}>{asset.status}</span></td>
+                            <td>{formatReportCell(asset.bookValue, 'money', assetFinancialCurrency(asset))}</td>
                             <td><div className="asset-row-actions">
                                 <ActionIconButton icon={Eye} label="View" aria-label={'View ' + asset.id}
                                     onClick={() => setDialog({ kind: 'view', id: asset.id })}/>
@@ -213,7 +204,7 @@ export function AssetRegister({ data, actions, canRegister, canAssign }) {
                                     label="Assign" aria-label={'Assign ' + asset.id} onClick={() => setDialog({ kind: 'assign', id: asset.id })}/>}
                             </div></td>
                         </tr>)}
-                        {!rows.length && <tr><td colSpan={12} className="asset-empty">{assets.length
+                        {!rows.length && <tr><td colSpan={columns.length + 1} className="asset-empty">{assets.length
                             ? 'No assets found.' : 'No assets are registered yet.'}</td></tr>}
                     </tbody>
                 </table>

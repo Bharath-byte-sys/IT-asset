@@ -38,7 +38,7 @@ function cellValue(item, field) {
     return approvalText(item[field]);
 }
 
-function Filters({ query, setQuery }) {
+function Filters({ query, setQuery, statusChanges }) {
     const [input, setInput] = useState('');
     const searchRef = useRef(null);
     function update(changes) {
@@ -59,7 +59,7 @@ function Filters({ query, setQuery }) {
         <label>Request type
             <select value={query.requestType ?? ''} onChange={event => update({ requestType: event.target.value || undefined })}>
                 <option value="">All request types</option>
-                {Object.entries(approvalTypes).map(([key, label]) => <option value={key} key={key}>{label}</option>)}
+                {Object.entries(approvalTypes).filter(([key]) => key !== 'status_change' || statusChanges).map(([key, label]) => <option value={key} key={key}>{label}</option>)}
             </select>
         </label>
         <label>Sort by
@@ -95,6 +95,7 @@ export function ApprovalRequestsPage({ workspace }) {
     const current = response?.query === query && response?.revision === revision ? response : null;
     const data = current?.data;
     const canConfigure = response?.data?.actions?.configure === true;
+    const statusChanges = response?.data?.actions?.statusChange === true;
 
     useEffect(() => {
         const controller = new AbortController();
@@ -141,7 +142,7 @@ export function ApprovalRequestsPage({ workspace }) {
             <div className="admin-records-header">
                 <div>
                     <h2 id={heading}>Requests</h2>
-                    <p>{workspace === 'manager' ? 'Track your subscription and renewal requests.' : 'Review subscription and renewal requests.'}</p>
+                    <p>{workspace === 'manager' ? 'Track your approval requests.' : 'Review approval requests.'}</p>
                 </div>
                 <div className="admin-records-actions approval-header-actions">
                     {canConfigure && <button type="button" className="admin-records-button" aria-expanded={settings}
@@ -152,7 +153,7 @@ export function ApprovalRequestsPage({ workspace }) {
             {data?.policyConfigured === false && <p className="approval-policy-notice">
                 Approval policy is awaiting configuration. IT Managers can continue to save drafts.
             </p>}
-            <Filters query={query} setQuery={setQuery}/>
+            <Filters query={query} setQuery={setQuery} statusChanges={statusChanges}/>
             <AdminDataTable headingId={heading} regionLabel="Approval Requests table" columns={tableColumns}
                 loading={!current} serverPagination={pageControls} className="admin-records-table approval-table">
                 {data?.items.map(item => <tr key={item.id}>

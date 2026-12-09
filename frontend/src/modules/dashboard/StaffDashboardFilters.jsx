@@ -29,7 +29,7 @@ export function StaffDashboardFilters({ applied, options, loading, onApply, onRe
         return { ...applied, calendarYear: applied.calendarYear ?? year, month: String(Number(month)) };
     });
     const fiscalNote = useId();
-    const { buhs = [], divisions = [], departments = [], vendors = [], statuses = [], calendarYears = [] } = options ?? {};
+    const { buhs = [], divisions = [], departments = [], vendors = [], statuses = [], calendarYears = [], financialYears = [] } = options ?? {};
     const availableDivisions = divisions.filter(division => !draft.buhId || String(division.buhId) === draft.buhId);
     const divisionIds = new Set(availableDivisions.map(division => String(division.id)));
     const availableDepartments = departments.filter(department => draft.divisionId
@@ -59,15 +59,16 @@ export function StaffDashboardFilters({ applied, options, loading, onApply, onRe
         <fieldset>
             <legend>Dashboard filters</legend>
             <div className="admin-overview__filter-grid">
-                <DashboardSelect name="financialYear" label="Financial Year" value="" choices={[]}
-                    emptyLabel="Not configured" disabled describedBy={fiscalNote}/>
+                <DashboardSelect name="financialYear" label="Financial Year" value={draft.financialYear}
+                    choices={financialYears.map(year => ({ id: year, name: 'FY ' + year }))}
+                    emptyLabel="All financial years" disabled={!options} describedBy={fiscalNote} onChange={update}/>
                 {fields.map(({ key, label, empty, choices }) => <DashboardSelect key={key}
                     name={key} label={label} value={draft[key]} emptyLabel={empty}
                     choices={choices} disabled={!options} onChange={update}/>)}
             </div>
         </fieldset>
         <div className="admin-overview__filter-footer">
-            <p id={fiscalNote}>Financial Year requires an approved company calendar.</p>
+            <p id={fiscalNote}>Financial years run April to March. Choose a financial year or a calendar year and month.</p>
             <div className="admin-overview__filter-actions">
                 <button className="admin-overview__panel-link" type="button" onClick={reset}>Reset</button>
                 <button className="admin-overview__apply" type="submit" disabled={!options || loading}>Apply</button>

@@ -20,6 +20,7 @@ const { createPhysicalAssetService } = require('../src/modules/physical-assets/p
 const { createPhysicalAssetRepository } = require('../src/modules/physical-assets/physical-asset.repository.js');
 const { createPhysicalAssetApprovalService } = require('../src/modules/physical-assets/physical-asset-approval.js');
 const { ensurePhysicalAssetPermissions } = require('../src/modules/physical-assets/physical-asset.provision.js');
+const { createDisposalEvidenceFixture } = require('./asset-disposal-evidence.fixture.js');
 
 async function migrate(db) {
   const directory = path.resolve(__dirname, '../database/migrations');
@@ -60,7 +61,7 @@ async function seed(db) {
   await db('cost_centers').insert({ id: 41, department_id: 31, cost_center_code: 'FIX-CC', cost_center_name: 'Fixture Center' });
 }
 
-async function startApi(db) {
+async function startApi(db, documents) {
   const origin = 'http://127.0.0.1:5173';
   const all = ['physical-assets.view', 'physical-assets.masters', 'physical-assets.register', 'physical-assets.assign',
     'physical-assets.dispose', 'settings.manage'];
@@ -80,7 +81,7 @@ async function startApi(db) {
   const app = express();
   app.use(express.json());
   app.use('/api/v1', createPhysicalAssetRoutes(auth, loadPermissions,
-    createPhysicalAssetService(createPhysicalAssetRepository(() => db)), createPhysicalAssetApprovalService({ database: () => db })));
+    createPhysicalAssetService(createPhysicalAssetRepository(() => db)), createPhysicalAssetApprovalService({ database: () => db, documents }), documents));
   app.use(errorHandler);
   const server = app.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -109,13 +110,15 @@ test('Phase 2 transfer and disposal approvals persist through the API with role 
   let created = false;
   let db;
   let api;
+  let evidence;
   try {
     await admin.raw('CREATE DATABASE ??', [schema]);
     created = true;
     db = knex({ ...config, connection: { ...connection, database: schema } });
     await migrate(db);
     await seed(db);
-    api = await startApi(db);
+    evidence = await createDisposalEvidenceFixture(() => db);
+    api = await startApi(db, evidence.documents);
     const { call } = api;
     const today = new Date().toISOString().slice(0, 10);
 
@@ -200,7 +203,7 @@ test('Phase 2 transfer and disposal approvals persist through the API with role 
     await call('/physical-assets/disposals', { method: 'POST', body: disposalBody, status: 409, code: 'ASSET_APPROVAL_AUTHORITY_UNCONFIGURED' });
     const { item: disposal } = await call('/physical-assets/disposals', { method: 'POST', account: 'manager', body: disposalBody, status: 201 });
     assert.equal(disposal.status, 'pending_approval');
-    await call('/physical-assets/disposals/' + disposal.id + '/complete', { method: 'POST', account: 'manager', status: 409,
+    await call('/physical-assets/disposals/' + disposal.id + '/complete', { method: 'POST', status: 409,
       code: 'ASSET_DISPOSAL_STATUS', body: { disposalDate: today, bookValue: '60000.00' } });
     await call('/physical-assets/disposals/' + disposal.id + '/approve', { method: 'POST', account: 'manager', body: {}, status: 403,
       code: 'ASSET_APPROVAL_SELF_DECISION' });
@@ -208,9 +211,16 @@ test('Phase 2 transfer and disposal approvals persist through the API with role 
       code: 'ASSET_APPROVAL_NOT_CONFIGURED_APPROVER' });
     const { item: approved } = await call('/physical-assets/disposals/' + disposal.id + '/approve', { method: 'POST', body: { remarks: 'OK' } });
     assert.deepEqual([approved.status, approved.approvedBy], ['approved', 'Fixture Administrator']);
-    await call('/physical-assets/disposals/' + disposal.id + '/complete', { method: 'POST', account: 'manager', status: 400,
+    await call('/physical-assets/disposals/' + disposal.id + '/complete', { method: 'POST', account: 'manager', status: 403,
       body: { disposalDate: today, bookValue: '60000.00' } });
-    const { item: completed } = await call('/physical-assets/disposals/' + disposal.id + '/complete', { method: 'POST', account: 'manager',
+    await call('/physical-assets/disposals/' + disposal.id + '/complete', { method: 'POST', status: 400,
+      body: { disposalDate: today, bookValue: '60000.00' } });
+    for (const documentType of ['disposal', 'sanitization']) {
+      await evidence.documents.upload(String(disposal.id), { documentType, encodedFilename: 'fixture.csv',
+        bytes: Buffer.from('evidence,scope\n' + documentType + ',isolated fixture\n'), mimeType: 'text/csv' },
+      { actorUserId: 1, role: 'admin', ipAddress: '127.0.0.1' });
+    }
+    const { item: completed } = await call('/physical-assets/disposals/' + disposal.id + '/complete', { method: 'POST',
       body: { disposalDate: today, bookValue: '60000.00', saleValue: '0.00', sanitizedDate: today, sanitizationMethod: 'Secure erase',
         sanitizationCertificateRef: 'CERT-1' } });
     assert.deepEqual([completed.status, completed.assetStatus, completed.gainLoss, completed.purchaseCost],
@@ -229,5 +239,6 @@ test('Phase 2 transfer and disposal approvals persist through the API with role 
     await db?.destroy();
     if (created) await admin.raw('DROP DATABASE ??', [schema]);
     await admin.destroy();
+    await evidence?.cleanup();
   }
 });

@@ -16,7 +16,7 @@ const projects = { id: 21, departmentName: 'Projects', division: delivery, buh: 
 const studio = { id: 22, departmentName: 'Studio', division: production, buh: west, employeeEligible: true };
 const closed = { id: 23, departmentName: 'Closed Department', division: production, buh: west, employeeEligible: false };
 const departments = [projects, studio, closed];
-const manager = { id: 1, employeeCode: 'EMP-001', fullName: 'Avery Manager', employmentStatus: 'active',
+const manager = { id: 1, employeeCode: 'EMP-001', fullName: 'Avery Manager', workEmail: 'manager-fixture@example.test', employmentStatus: 'active',
     isActive: true, department: projects, division: delivery, buh: east };
 const today = '2026-11-27';
 const originalPeriod = { id: 1, department: projects, division: delivery, buh: east,
@@ -26,8 +26,11 @@ const savedTransfer = { ...originalPeriod, id: 2, department: studio, division: 
 const activeLicense = { id: 32, subscriptionName: 'Sample Editor', vendorName: 'Vendor', productName: 'Editor',
     licenseTypeName: 'Named user', seatNumber: 5, status: 'allocated', effectiveDate: today, allocatedAt: today };
 
-async function fixture(page, onImport) {
+async function fixture(page, onImport, additionalManagers = []) {
     const employees = [manager];
+    const managerChoices = () => [...employees, ...additionalManagers]
+        .filter(item => item.isActive && !item.archivedAt && !item.exitDate);
+    const managerById = id => managerChoices().find(item => item.id === id) ?? null;
     const writes = [];
     let periods = [originalPeriod];
     await page.route('**/api/v1/**', async route => {
@@ -47,17 +50,20 @@ async function fixture(page, onImport) {
         if (path === '/org/divisions') return ok({ items: [delivery, production] });
         if (path === '/org/departments') return ok({ items: departments });
         if (path === '/employees' && method === 'GET') return ok(employeeDirectoryFixture(employees, actions, params));
-        if (path === '/employees/managers') return ok({
-            items: [manager].filter(item => params.excludeId !== String(item.id)),
-            ...(params.page && { pagination: { page: Number(params.page), hasNext: false } }),
-        });
+        if (path === '/employees/managers') {
+            const items = managerChoices().filter(item => params.excludeId !== String(item.id)
+                && [item.fullName, item.employeeCode, item.workEmail].some(value => value.toLowerCase().includes((params.q ?? '').toLowerCase())));
+            const page = Number(params.page);
+            return ok(page ? { items: items.slice((page - 1) * 25, page * 25),
+                pagination: { page, hasNext: items.length > page * 25 } } : { items });
+        }
         if (path.startsWith('/employees/import/') && onImport) return onImport(route, path, params, employees);
         if (method !== 'GET') expect(request.headers()['x-csrf-token']).toBe('fixture-token');
         const body = method === 'GET' ? undefined : request.postDataJSON();
         if (path === '/employees' && method === 'POST') {
             const department = departments.find(item => item.id === body.departmentId);
             const item = { ...body, id: 2, isActive: body.employmentStatus === 'active', department,
-                buh: department.buh, division: department.division, reportingManager: manager };
+                buh: department.buh, division: department.division, reportingManager: managerById(body.reportingManagerId) };
             employees.push(item);
             writes.push([path, body]);
             return ok({ item }, 201);
@@ -70,8 +76,10 @@ async function fixture(page, onImport) {
                 allocations: { active: [{ ...activeLicense, pendingDeallocation: Boolean(employee.exitDate) }],
                     history: [{ ...activeLicense, id: 29, status: 'revoked', revokedAt: today }] } } });
         }
-        if (method === 'PUT' && path === '/employees/2') Object.assign(employee, body);
-        else if (path === '/employees/2/deactivate') Object.assign(employee, { employmentStatus: 'inactive', isActive: false });
+        if (method === 'PUT' && path === '/employees/2') {
+            Object.assign(employee, body);
+            if ('reportingManagerId' in body) employee.reportingManager = managerById(body.reportingManagerId);
+        } else if (path === '/employees/2/deactivate') Object.assign(employee, { employmentStatus: 'inactive', isActive: false });
         else if (path === '/employees/2/activate') Object.assign(employee, { employmentStatus: 'active', isActive: true });
         else if (path === '/employees/2/transfer') {
             Object.assign(employee, { department: studio, buh: west, division: production });
@@ -97,23 +105,51 @@ test('manages employee details, derived transfer destination, deactivation and e
     await add.getByLabel('Employee Name', { exact: true }).fill('Jamie Worker');
     await add.getByLabel('Official Email', { exact: true }).fill('jamie@example.test');
     await add.getByLabel('Designation', { exact: true }).fill('Engineer');
-    await expect(add.getByRole('option', { name: /Closed Department/ })).toHaveCount(0);
-    await add.getByRole('combobox', { name: 'Department', exact: true }).selectOption('21');
-    await expect(add.getByText('Delivery Division', { exact: true })).toBeVisible();
-    await expect(add.getByText('East Unit', { exact: true })).toBeVisible();
-    await expect(add.getByRole('option', { name: 'Avery Manager (EMP-001)' })).toHaveCount(1);
-    await add.getByRole('combobox', { name: 'Reporting Manager', exact: true }).selectOption('1');
+    const buh = add.getByRole('combobox', { name: 'BUH', exact: true });
+    const division = add.getByRole('combobox', { name: 'Division', exact: true });
+    const department = add.getByRole('combobox', { name: 'Department', exact: true });
+    await expect(department.getByRole('option', { name: /Closed Department/ })).toHaveCount(0);
+    await buh.selectOption('1');
+    await expect(division.locator('option[value="12"]')).toHaveCount(0);
+    await division.selectOption('11');
+    await department.selectOption('21');
+    await buh.selectOption('2');
+    await expect(division).toHaveValue('');
+    await expect(department).toHaveValue('');
+    await buh.selectOption('');
+    await department.selectOption('21');
+    await expect(division).toHaveValue('11');
+    await expect(buh).toHaveValue('1');
+    const reportingManager = add.getByRole('combobox', { name: 'Reporting Manager', exact: true });
+    await expect(add.getByLabel('Search reporting managers', { exact: true })).toHaveCount(0);
+    await reportingManager.click();
+    const managerOption = add.getByRole('option', { name: 'Avery Manager (EMP-001)', exact: true });
+    await expect(managerOption).toBeVisible();
+    for (const query of ['Avery', 'EMP-001', 'manager-fixture@example.test']) {
+        const searched = page.waitForResponse(response => {
+            const url = new URL(response.url());
+            return url.pathname.endsWith('/employees/managers') && url.searchParams.get('q') === query;
+        });
+        await reportingManager.fill(query);
+        await searched;
+        await expect(managerOption).toBeVisible();
+    }
+    await managerOption.click();
     await add.getByRole('button', { name: 'Save employee' }).click();
     await expect(page.getByText('Employee created.', { exact: true })).toBeVisible();
     expect(writes[0]).toEqual(['/employees', { employeeCode: '00042', fullName: 'Jamie Worker',
-        workEmail: 'jamie@example.test', departmentId: 21, designation: 'Engineer', reportingManagerId: 1, employmentStatus: 'active' }]);
+        workEmail: 'jamie@example.test', departmentId: 21, divisionId: 11, buhId: 1,
+        designation: 'Engineer', reportingManagerId: 1, employmentStatus: 'active' }]);
     const employee = page.getByRole('row').filter({ has: page.getByText('00042', { exact: true }) });
     await expect(employee.getByText('jamie@example.test', { exact: true })).toBeVisible();
     await expect(employee.getByRole('cell')).toHaveCount(6);
 
     await employee.getByRole('button', { name: 'Edit Jamie Worker' }).click();
     const edit = page.getByRole('dialog', { name: 'Edit employee', exact: true });
-    await expect(edit.getByRole('combobox', { name: 'Department', exact: true })).toHaveCount(0);
+    await expect(edit.getByRole('combobox', { name: 'BUH', exact: true })).toHaveValue('1');
+    await expect(edit.getByRole('combobox', { name: 'Division', exact: true })).toHaveValue('11');
+    await expect(edit.getByRole('combobox', { name: 'Department', exact: true })).toHaveValue('21');
+    await expect(edit.getByRole('combobox', { name: 'Reporting Manager', exact: true })).toHaveValue('Avery Manager (EMP-001)');
     await edit.getByLabel('Designation', { exact: true }).fill('Senior Engineer');
     await edit.getByRole('button', { name: 'Save employee' }).click();
     await expect(edit).toHaveCount(0);
@@ -168,6 +204,55 @@ test('manages employee details, derived transfer destination, deactivation and e
         ['/employees/2/deactivate', { reason: 'Employee on leave.' }], ['/employees/2/activate', {}],
         ['/employees/2/exit', { exitDate: today, remarks: 'Confirmed exit' }],
     ]);
+});
+
+test('finds managers across the full active directory and preserves or clears the saved selection after refresh', async ({ page }) => {
+    const candidates = Array.from({ length: 72 }, (_, index) => ({ ...manager, id: index + 100,
+        employeeCode: 'MGR-' + index, fullName: 'Manager Candidate ' + index, workEmail: 'candidate-' + index + '@example.test',
+        department: studio, division: production, buh: west }));
+    const unavailable = [
+        { ...manager, id: 712, employeeCode: 'SMP0001', archivedAt: today },
+        { ...manager, id: 713, employeeCode: 'INACTIVE-1', isActive: false },
+        { ...manager, id: 714, employeeCode: 'EXITED-1', exitDate: today },
+    ];
+    const { writes } = await fixture(page, undefined, [...candidates, ...unavailable]);
+    const selected = candidates.at(-1);
+    const selectedLabel = selected.fullName + ' (' + selected.employeeCode + ')';
+    await page.goto(employeePage);
+    await page.getByRole('button', { name: 'Add Employee', exact: true }).click();
+    const add = page.getByRole('dialog', { name: 'Add employee', exact: true });
+    await add.getByLabel('Employee ID', { exact: true }).fill('00042');
+    await add.getByLabel('Employee Name', { exact: true }).fill('Jamie Worker');
+    await add.getByLabel('Official Email', { exact: true }).fill('jamie@example.test');
+    await add.getByRole('combobox', { name: 'Department', exact: true }).selectOption('21');
+    const addManager = add.getByRole('combobox', { name: 'Reporting Manager', exact: true });
+    await addManager.click();
+    const options = add.getByRole('listbox').getByRole('option');
+    await expect(options).toHaveCount(candidates.length + 1);
+    await expect(add.getByRole('option', { name: /SMP0001|INACTIVE-1|EXITED-1/ })).toHaveCount(0);
+    await add.getByRole('option', { name: selectedLabel, exact: true }).click();
+    await add.getByRole('button', { name: 'Save employee' }).click();
+    await expect(add).toHaveCount(0);
+    expect(writes[0][1].reportingManagerId).toBe(selected.id);
+
+    await page.reload();
+    await page.getByRole('button', { name: 'Edit Jamie Worker' }).click();
+    const edit = page.getByRole('dialog', { name: 'Edit employee', exact: true });
+    await expect(edit.getByLabel('Search reporting managers', { exact: true })).toHaveCount(0);
+    const editManager = edit.getByRole('combobox', { name: 'Reporting Manager', exact: true });
+    await expect(editManager).toHaveValue(selectedLabel);
+    await editManager.click();
+    await expect(edit.getByRole('option', { name: selectedLabel, exact: true })).toHaveCount(1);
+    await expect(edit.getByRole('option', { name: /Jamie Worker/ })).toHaveCount(0);
+    await edit.getByRole('option', { name: 'Clear reporting manager', exact: true }).click();
+    await expect(editManager).toHaveValue('');
+    await edit.getByRole('button', { name: 'Save employee' }).click();
+    await expect(edit).toHaveCount(0);
+    expect(writes[1][1].reportingManagerId).toBeNull();
+
+    await page.reload();
+    await page.getByRole('button', { name: 'Edit Jamie Worker' }).click();
+    await expect(editManager).toHaveValue('');
 });
 
 const csvType = 'text/csv';

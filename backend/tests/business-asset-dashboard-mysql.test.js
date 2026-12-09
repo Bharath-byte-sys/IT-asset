@@ -189,6 +189,9 @@ test('BUH physical asset dashboard reads scoped MySQL data and keeps SAMPLE hard
     const officialIds = north.official.reports.assets.map(item => item.id).sort((x, y) => x - y);
     assert.deepEqual(officialIds, [a1, a2, a4].sort((x, y) => x - y));
     assert.ok(north.official.reports.assets.every(item => !item.isSample));
+    assert.deepEqual(north.operational.reports.assets.map(item => item.id).sort((x, y) => x - y), [...officialIds, s1].sort((x, y) => x - y));
+    assert.equal(north.operational.kpis.totalAssets, 4);
+    assert.deepEqual(north.operational.kpis.procurementCost, [{ currency: 'INR', amount: '15999.00' }]);
     assert.equal(north.official.reports.assets.find(item => item.id === a4).warrantyStatus, 'not_recorded');
     assert.equal(north.official.reports.assets.find(item => item.id === a1).warrantyStatus, 'expiring');
     assert.deepEqual(north.official.reports.employeeAllocation.map(row => [row.employeeCode, row.assetCode, row.isTest]),
@@ -207,6 +210,7 @@ test('BUH physical asset dashboard reads scoped MySQL data and keeps SAMPLE hard
     // Filters narrow within the grant; other BUH units are refused.
     const strategy = await call('/physical-assets?departmentId=33');
     assert.deepEqual(strategy.official.reports.assets.map(item => item.id), [a2]);
+    assert.deepEqual(strategy.operational.reports.assets.map(item => item.id), [a2]);
     assert.equal(strategy.sample.assets.length, 0);
     await call('/physical-assets?departmentId=32', { status: 403 });
     await call('/physical-assets?divisionId=22', { status: 403 });
@@ -229,13 +233,17 @@ test('BUH physical asset dashboard reads scoped MySQL data and keeps SAMPLE hard
     assert.ok(unowned);
 
     // Net book value stays "not available" until every official asset has a posted, unreversed entry.
+    await db('physical_assets').whereIn('id', [a1, a2, a4]).update({
+      capitalization_status: 'capitalized', capitalized_cost: db.ref('purchase_cost'),
+    });
+    await db('physical_assets').where('id', a1).update({ capitalized_cost: '1001.00' });
     const schedule = async (assetId, cost) => (await db('asset_depreciation_schedules').insert({ asset_id: assetId, method: 'straight_line',
       depreciable_cost: cost, useful_life_months: 36, start_date: '2026-11-01', created_by: 1 }))[0];
     const entry = (scheduleId, assetId, opening, status = 'posted') => ({
       schedule_id: scheduleId, asset_id: assetId, period_start: '2026-11-01', period_end: '2026-11-30', financial_year: '2026-27',
       opening_book_value: opening, depreciation_amount: (Number(opening) / 10).toFixed(2), accumulated_depreciation: (Number(opening) / 10).toFixed(2),
       closing_book_value: (Number(opening) * 0.9).toFixed(2), status,
-      ...(status === 'calculated' ? {} : { posted_by_user_id: 1, posted_at: today + ' 10:00:00' }),
+      ...(status === 'calculated' ? {} : { posted_by_user_id: 1, posted_at: db.raw('UTC_TIMESTAMP(3)') }),
     });
     const s1Schedule = await schedule(a1, '1000.00');
     const s2Schedule = await schedule(a2, '2000.00');
@@ -245,8 +253,15 @@ test('BUH physical asset dashboard reads scoped MySQL data and keeps SAMPLE hard
     let nbv = (await call('/physical-assets')).official.kpis.netBookValue;
     assert.deepEqual(nbv, { status: 'not_available', amounts: [], assetsWithDepreciation: 2, assetsInScope: 3 });
     await db('asset_depreciation_entries').insert({ ...entry(s4Schedule, a4, '3000.00'), period_start: '2026-11-01' });
-    nbv = (await call('/physical-assets')).official.kpis.netBookValue;
-    assert.deepEqual(nbv, { status: 'available', amounts: [{ currency: 'INR', amount: '5400.00' }], assetsWithDepreciation: 3, assetsInScope: 3 });
+    const valued = await call('/physical-assets');
+    nbv = valued.official.kpis.netBookValue;
+    assert.deepEqual(nbv, { status: 'available', amounts: [{ currency: 'INR', amount: '5401.00' }], assetsWithDepreciation: 3, assetsInScope: 3 });
+    assert.deepEqual(valued.operational.kpis.netBookValue, {
+      status: 'not_available', amounts: [], assetsWithDepreciation: 3, assetsInScope: 4,
+    });
+    const staffAsset = await service.getAsset(String(a1));
+    assert.equal(staffAsset.netBookValue, '901.00');
+    assert.equal(staffAsset.accumulatedDepreciation, '100.00');
     // A reversed entry is no longer valid.
     await db('asset_depreciation_entries').where({ asset_id: a2, status: 'posted' }).update({ status: 'reversed' });
     nbv = (await call('/physical-assets')).official.kpis.netBookValue;

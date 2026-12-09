@@ -9,6 +9,7 @@ const { eligibleRecipientIds, writeNotifications } = require('../notifications/n
 const { writeAuditEvent } = require('../audit/audit.service.js');
 const { preferBuhNameSql } = require('../organization/buh-name.js');
 const { lockEmployeeAccount, suspendEmployeeAccount } = require('../user-access/access-write-guard.js');
+const { assertExitClearanceReady } = require('../physical-assets/employee-asset-clearance.js');
 
 function listFilters(query) {
   if (Object.keys(query).some(key => !['q', 'status', 'page', 'pageSize'].includes(key))) {
@@ -144,6 +145,7 @@ async function markExit(db, employeeId, { exitDate, remarks, actorUserId }, audi
     return { employeeId, exitDate, flaggedAllocations: 0 };
   }
 
+  await assertExitClearanceReady(db, employeeId);
   await suspendEmployeeAccount(db, account, { actorUserId, employeeWasActive: Boolean(employee.isActive), reason: remarks,
     ipAddress: audit.ipAddress });
   await db('employees').where({ id: employeeId }).update({

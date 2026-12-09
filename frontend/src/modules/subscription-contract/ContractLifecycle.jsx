@@ -95,7 +95,7 @@ export function ContractLifecycle({ subscriptionId, subscriptionName, domain = f
             {!eligibleActions.length && !impact.cancellationBlockedReason && !impact.archiveApprovalPending &&
                 <p>{data.status === 'draft' ? 'Use the purchase readiness checklist to prepare the contract and submit any required approval.'
                     : data.status === 'archived' ? 'Archived contracts retain their recorded history.'
-                        : 'Lifecycle changes require an authorized administrator and an eligible contract status.'}</p>}
+                        : 'Direct lifecycle changes require an authorized administrator and an eligible contract status.'}</p>}
             {!action && eligibleActions.length > 0 && <div className="admin-records-actions">
                 {eligibleActions.map(name => <button key={name} type="button" className="admin-records-button"
                     onClick={() => selectAction(name)}>{labelFor(name)}</button>)}

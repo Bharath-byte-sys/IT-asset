@@ -4,7 +4,7 @@ import { Link } from 'react-router-dom';
 import { notificationsApi } from '../../api/notifications.api.js';
 import { AdminDataTable } from '../admin/records/AdminDataTable.jsx';
 import { useApiSessionError } from '../auth/useApiSessionError.js';
-import { notificationDate, notificationTypeLabel, safeNotificationPath } from './notification-presentation.js';
+import { notificationDate, notificationTypeLabel, notificationDestination } from './notification-presentation.js';
 import './notifications.css';
 
 const columns = ['Notification', 'Type', 'Source', 'Timestamp', 'Status', 'Actions'];
@@ -124,7 +124,7 @@ export function NotificationsPage({ home }) {
             descriptionId={empty ? statusId : undefined} serverPagination={pagination}
             className="notification-page__table" regionLabel="Notification inbox table">
             {items.map(item => {
-                const path = safeNotificationPath(item.navigationPath, home);
+                const path = notificationDestination(item, home);
                 return <tr key={item.id} className={item.readAt ? '' : 'notification-page__unread'}>
                     <td><strong>{item.title}</strong><span>{item.message}</span></td>
                     <td><span className={'notification-type notification-type--' + item.type}>{notificationTypeLabel(item.type)}</span></td>

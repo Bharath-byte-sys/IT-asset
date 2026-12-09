@@ -5,18 +5,18 @@ import { suggestVendorCode, vendorCategories } from '../admin/vendors/vendorValu
 import { ActionIconButton } from '../../components/common/ActionIconButton.jsx';
 import {
     AssetDialog, AssetFacts, AssetField, AssetFormActions, AssetFormSection,
-    activeMasterNames, assetConditions, assetDate, assetMoney,
+    assetConditions, assetDate, assetMoney,
 } from './AssetRecordDialogs.jsx';
 import { assignmentTypes, returnOutcomes, storedValue } from './physicalAssetData.js';
 
 import { AssetApprovalWorkflow } from './AssetApprovals.jsx';
+import { EmployeeAssetClearance } from './EmployeeAssetClearance.jsx';
 
 export { AssetDetail, AssetForm } from './AssetRecordDialogs.jsx';
 
 const missingOrganization = 'This employee has no active Department in the employee master. Update the employee record first.';
 
 const assetChoices = assets => assets.map(asset => ({ id: asset.id, name: asset.id + ' · ' + asset.name }));
-const assetIdentity = asset => ({ assetId: asset.id, assetName: asset.name, serialNumber: asset.serialNumber });
 const employeeDisplay = (employee, id) => employee ? employee + (id ? ' (' + id + ')' : '') : 'Unassigned';
 
 function AssetOperationForm({ title, action, onClose, onSubmit, disabled, preview = false, children }) {
@@ -68,7 +68,6 @@ export function AssetAssignmentDialog({ asset: preselected, data, actions, onClo
     const [employeeId, setEmployeeId] = useState('');
     const [assetId, setAssetId] = useState(preselected?.id ?? '');
     const employee = employees.find(item => String(item.id) === employeeId);
-    const sampleAsset = assets.find(item => item.id === assetId)?.isSample;
     const today = assetDate();
 
     async function submit(form) {
@@ -104,8 +103,6 @@ export function AssetAssignmentDialog({ asset: preselected, data, actions, onClo
         </AssetFormSection>
         {employee && <AssetFacts entries={[['BUH', employee.buh], ['Division', employee.division], ['Department', employee.department]]}/>}
         {employee && !employee.department && <p role="status">{missingOrganization}</p>}
-        {sampleAsset && <p role="note" className="asset-test-note">This is fictional SAMPLE hardware, so it will be saved as a TEST
-            assignment. It is not genuine custody and is excluded from exit clearance and official reports.</p>}
         <AccessoryFields options={data.masters.accessories.filter(item => item.status === 'Active')} name="accessories" legend="Accessories issued"/>
         {assets.length === 0 && <p role="status">No available assets can be assigned.</p>}
     </AssetOperationForm>;
@@ -324,94 +321,118 @@ function ReturnDialog({ data, actions, onClose }) {
             {accessories.map(item => <AccessoryReturn key={item.id} item={item}/>)}
             {!accessories.length && <p>No accessories were issued with this assignment.</p>}
         </AssetFormSection>}
-        {asset?.assignmentIsTest && <p role="note" className="asset-test-note">This is a TEST return. It is excluded from employee exit clearance.</p>}
         {!assigned.length && <p role="status">No assets are currently assigned.</p>}
-    </AssetOperationForm>;
-}
-
-function belongsToEmployee(record, employee) {
-    return record.employeeId ? record.employeeId === employee.id : record.employee === employee.name;
-}
-
-function CheckoutList({ returns, assets }) {
-    return <section className="asset-ops-group">
-        <h3>Return checklist</h3>
-        <div className="asset-table-wrap">
-            <table className="admin-records-table">
-                <thead><tr><th>Asset</th><th>Serial number</th><th>Return status</th></tr></thead>
-                <tbody>
-                    {assets.map(asset => <tr key={asset.id}><td>{asset.id} · {asset.name}</td><td>{asset.serialNumber}</td><td>Outstanding</td></tr>)}
-                    {returns.map(record => <tr key={record.id}>
-                        <td>{record.assetId} · {record.assetName}</td><td>{record.serialNumber}</td>
-                        <td>{record.missingAccessories?.length ? 'Returned with missing items' : 'Returned'}{record.damage ? ' · Damage recorded' : ''}</td>
-                    </tr>)}
-                    {assets.length + returns.length === 0 && <tr><td colSpan={3}>No assigned assets or recorded returns.</td></tr>}
-                </tbody>
-            </table>
-        </div>
-    </section>;
-}
-
-function ClearanceDialog({ data, onClose, actions }) {
-    const [employeeId, setEmployeeId] = useState('');
-    const employee = data.employees.find(person => String(person.id) === employeeId);
-    // TEST assignments of sample hardware never count as custody to clear on exit.
-    const assets = employee ? data.assets.filter(asset => asset.status === 'Assigned' && !asset.assignmentIsTest && !asset.isSample
-        && belongsToEmployee(asset, employee)) : [];
-    const returns = employee ? (data.records.returns ?? []).filter(record => !record.isTest && belongsToEmployee(record, employee)) : [];
-
-    function submit(form) {
-        if (!employee) throw new Error('Choose an employee to review their assigned assets.');
-        const reviewItems = returns.filter(record => record.damage || record.missingAccessories?.length);
-        const status = assets.length ? 'Pending return' : reviewItems.length ? 'Exceptions to review' : 'Ready for review';
-        const prior = (data.records.clearance ?? []).find(record => record.employeeId === employee.id);
-        actions.saveRecord('clearance', { id: prior?.id, employee: employee.name, employeeId: employee.id, department: employee.department,
-            date: form.get('date'), notes: String(form.get('notes')).trim(), outstanding: assets.length, status,
-            items: assets.map(item => item.id + ' · ' + item.serialNumber).concat(reviewItems.map(item => item.assetId + ' · inspection exception')) });
-    }
-
-    return <AssetOperationForm preview title="Employee Exit Checklist" action="Save Checklist" onClose={onClose} onSubmit={submit}>
-        <AssetFormSection title="Exit details">
-            <EmployeeField employees={data.employees} required value={employeeId} onChange={event => setEmployeeId(event.target.value)}/>
-            <AssetField label="Exit date" name="date" type="date" defaultValue={assetDate()} required/>
-            <AssetField label="Notes" name="notes" as="textarea" maxLength={800}/>
-        </AssetFormSection>
-        {employee && <CheckoutList assets={assets} returns={returns}/>}
     </AssetOperationForm>;
 }
 
 function StocktakeDialog({ data, onClose, actions }) {
     const eligible = data.assets.filter(asset => asset.status !== 'Disposed');
     const [assetId, setAssetId] = useState('');
+    const [serial, setSerial] = useState('');
+    const [locationId, setLocationId] = useState('');
+    const [result, setResult] = useState('');
+    const [requestKey] = useState(() => crypto.randomUUID());
     const asset = eligible.find(item => item.id === assetId);
+    const missing = result === 'Missing';
+    const date = assetDate();
+    const locations = data.masters.locations.filter(item =>
+        item.status === 'Active' || String(item.id) === asset?.locationId);
+    const discrepancies = asset && !missing && serial.trim() && locationId
+        ? [
+            !sameText(serial, asset.serialNumber) && 'Serial number differs',
+            locationId !== asset.locationId && 'Location differs',
+        ].filter(Boolean) : null;
 
-    function submit(form) {
+    async function submit(form) {
         if (!asset) throw new Error('Choose an asset to verify.');
-        const condition = form.get('condition');
-        const observedLocation = form.get('observedLocation');
-        const observedSerialNumber = String(form.get('observedSerialNumber')).trim();
-        const status = observedSerialNumber.toLowerCase() === asset.serialNumber.toLowerCase() && observedLocation === asset.location
-            && condition === 'Confirmed present' ? 'Matched' : 'Discrepancy';
-        actions.saveRecord('stocktake', { ...assetIdentity(asset), location: asset.location, observedLocation, observedSerialNumber,
-            date: form.get('date'), condition, notes: String(form.get('notes')).trim(), status });
+        if (!missing && !discrepancies) throw new Error('Enter the observed serial number and location.');
+        if (result === 'Matched' && discrepancies.length) {
+            throw new Error('Serial number or location differs from the register. Select Mismatch.');
+        }
+        if (result === 'Mismatch' && !discrepancies.length) {
+            throw new Error('Observed serial number and location match the register. Select Matched.');
+        }
+        await actions.saveVerification({
+            requestKey,
+            assetId: asset.recordId,
+            verificationDate: form.get('date'),
+            observedSerialNumber: missing ? null : serial.trim(),
+            observedLocationId: missing ? null : locationId,
+            physicalCondition: missing ? null : storedValue(form.get('condition')),
+            result: storedValue(result),
+            findings: String(form.get('notes')).trim() || null,
+        });
     }
 
-    return <AssetOperationForm preview title="Verify Physical Asset" action="Record Finding" onClose={onClose} onSubmit={submit}
+    return <AssetOperationForm title="Verify Physical Asset" action="Save Verification" onClose={onClose} onSubmit={submit}
         disabled={!eligible.length}>
-        <AssetFormSection title="Observation">
+        <AssetFormSection title="Verification">
             <AssetField label="Asset" choices={assetChoices(eligible)} required value={assetId}
-                onChange={event => setAssetId(event.target.value)}/>
-            <AssetField label="Verification date" name="date" type="date" defaultValue={assetDate()} max={assetDate()} required/>
-            <AssetField key={assetId + 'serial'} label="Observed serial number" name="observedSerialNumber" maxLength={100}
-                defaultValue={asset?.serialNumber}/>
-            <AssetField key={assetId + 'location'} label="Observed location" name="observedLocation"
-                choices={activeMasterNames(data.masters.locations, asset?.location)} defaultValue={asset?.location}/>
-            <AssetField label="Observed condition" name="condition" choices={['Confirmed present', 'Damage noted', 'Not found']}
-                defaultValue="Confirmed present" required/>
-            <AssetField label="Findings" name="notes" as="textarea" maxLength={800}/>
+                onChange={event => {
+                    setAssetId(event.target.value);
+                    setSerial('');
+                    setLocationId('');
+                    setResult('');
+                }}/>
+            <AssetField label="Verification Date" name="date" type="date" defaultValue={date} max={date} required/>
+            <AssetField label="Verified By" value={data.receiverName ?? ''} readOnly/>
+            <AssetField label="Verification Result" choices={['Matched', 'Mismatch', 'Missing']} required value={result}
+                onChange={event => {
+                    const value = event.target.value;
+                    setResult(value);
+                    if (value === 'Missing') {
+                        setSerial('');
+                        setLocationId('');
+                    }
+                }}/>
         </AssetFormSection>
-        {asset && <AssetFacts entries={[['Expected serial number', asset.serialNumber], ['Expected location', asset.location]]}/>}
+        <AssetFormSection title="Asset details">
+            <AssetField label="Registered Serial Number" value={asset?.serialNumber ?? ''} readOnly/>
+            <AssetField label="Observed Serial Number" maxLength={100} value={serial} disabled={missing}
+                required={!missing} onChange={event => setSerial(event.target.value)}/>
+            <AssetField label="Registered Location" value={asset ? asset.location || 'Not recorded' : ''} readOnly/>
+            <AssetField label="Observed Location" choices={locations} value={locationId} disabled={missing}
+                required={!missing} onChange={event => setLocationId(event.target.value)}/>
+            <AssetField key={assetId + (missing ? '-missing' : '-present')} label="Physical Condition" name="condition" choices={['Good', 'Fair', 'Damaged']}
+                disabled={missing} required={!missing}/>
+            <div className="asset-verification-findings">
+                <AssetField label="Findings" name="notes" as="textarea" maxLength={500}/>
+            </div>
+        </AssetFormSection>
+        {discrepancies && <p className="asset-verification-comparison" role="status">
+            {discrepancies.length ? discrepancies.join(' · ') : 'Serial number and location match the register.'}
+        </p>}
     </AssetOperationForm>;
+}
+
+// Post records the supplier invoice and closes the draft; Cancel withdraws it. Both keep the record (Phase 2 PRD §5.5 Section C).
+function ProcurementDecisionDialog({ record, action, actions, onClose }) {
+    const [pending, setPending] = useState(false);
+    const [error, setError] = useState('');
+    async function submit(event) {
+        event.preventDefault();
+        const fields = new FormData(event.currentTarget);
+        const payload = action === 'post'
+            ? { invoiceNumber: fields.get('invoiceNumber').trim(), invoiceDate: fields.get('invoiceDate') }
+            : { reason: fields.get('reason').trim() };
+        setPending(true); setError('');
+        try { await actions.decideProcurement(record.id, action, payload); onClose(); }
+        catch (failure) { setError(failure.message || 'The procurement could not be updated.'); }
+        finally { setPending(false); }
+    }
+    return <AssetDialog title={(action === 'post' ? 'Post ' : 'Cancel ') + record.reference} onClose={() => { if (!pending) onClose(); }}>
+        <form className="asset-ops-form" onSubmit={submit}>
+            {action === 'post' ? <AssetFormSection title="Supplier invoice">
+                <AssetField label="Invoice number" name="invoiceNumber" maxLength={60} required disabled={pending}/>
+                <AssetField label="Invoice date" name="invoiceDate" type="date" required disabled={pending}/>
+            </AssetFormSection> : <AssetFormSection title="Cancellation">
+                <AssetField label="Cancellation reason" name="reason" maxLength={255} required disabled={pending}/>
+            </AssetFormSection>}
+            {error && <p role="alert" className="asset-ops-error">{error}</p>}
+            <AssetFormActions action={action === 'post' ? 'Post procurement' : 'Cancel procurement'}
+                onClose={() => { if (!pending) onClose(); }} pending={pending}/>
+        </form>
+    </AssetDialog>;
 }
 
 const commonAssetColumns = [['Asset ID', 'assetId'], ['Asset', 'assetName']];
@@ -429,8 +450,7 @@ const operationPages = {
     assignments: {
         kind: 'assignments', live: true, title: 'Assignment History', action: 'Assign Asset', dialog: AssetAssignmentDialog, icon: UserPlus,
         columns: [...commonAssetColumns, ['Serial number', 'serialNumber'], ['Employee', record => employeeDisplay(record.employee, record.employeeId)],
-            ['Department', 'department'], ['Assigned date', 'date'], ['Expected return', 'expectedReturnDate'], ['Status', 'status'],
-            ['Custody', 'custody']],
+            ['Department', 'department'], ['Assigned date', 'date'], ['Expected return', 'expectedReturnDate'], ['Status', 'status']],
         details: [['BUH', 'buh'], ['Division', 'division'], ['Assignment type', 'assignmentType'],
             ['Condition', 'condition'], ['Acknowledgement', 'acknowledgement'], ['Accessories', record => record.accessories?.join(', ')],
             ['Handover remarks', 'notes'], ['Assigned by', 'assignedBy']],
@@ -438,24 +458,20 @@ const operationPages = {
     },
     returns: {
         kind: 'returns', live: true, title: 'Asset Returns', action: 'Record Return', dialog: ReturnDialog, icon: PackageCheck,
-        columns: [...commonAssetColumns, ['Returned by', 'employee'], ['Return date', 'date'], ['Condition', 'condition'], ['Outcome', 'status'], ['Custody', 'custody']],
+        columns: [...commonAssetColumns, ['Returned by', 'employee'], ['Return date', 'date'], ['Condition', 'condition'], ['Outcome', 'status']],
         details: [['Received by', 'receivedBy'], ['Return status', 'returnStatus'], ['Accessories returned', record => record.accessories?.join(', ')],
             ['Missing accessories', record => record.missingAccessories?.join(', ')], ['Damage details', 'damage'], ['Inspection remarks', 'notes']],
         empty: 'No asset returns have been recorded.',
     },
-    clearance: {
-        kind: 'clearance', title: 'Employee Exit Checklists', action: 'Create Exit Checklist', dialog: ClearanceDialog, icon: ClipboardCheck,
-        columns: [['Employee', record => employeeDisplay(record.employee, record.employeeId)], ['Department', 'department'],
-            ['Exit date', 'date'], ['Outstanding assets', 'outstanding'], ['Status', 'status']],
-        details: [['Checklist', record => record.items?.join('; ')], ['Notes', 'notes']],
-        empty: 'No exit checklists in this session.',
-    },
     verification: {
-        kind: 'stocktake', title: 'Stocktake Findings', action: 'Verify Asset', dialog: StocktakeDialog, icon: ClipboardCheck,
-        columns: [...commonAssetColumns, ['Expected location', 'location'], ['Observed location', 'observedLocation'], ['Date', 'date'],
-            ['Condition', 'condition'], ['Result', 'status']],
-        details: [['Expected serial number', 'serialNumber'], ['Observed serial number', 'observedSerialNumber'], ['Findings', 'notes']],
-        empty: 'No stocktake findings in this session.',
+        kind: 'stocktake', live: true, permission: 'verification', title: 'Stocktake Findings',
+        action: 'Verify Asset', dialog: StocktakeDialog, icon: ClipboardCheck,
+        columns: [...commonAssetColumns, ['Registered Location', 'location'], ['Observed Location', 'observedLocation'],
+            ['Verification Date', 'date'], ['Physical Condition', 'condition'], ['Verification Result', 'status']],
+        details: [['Stocktake', 'stocktakeCode'], ['Registered Serial Number', 'serialNumber'],
+            ['Observed Serial Number', 'observedSerialNumber'], ['Verified By', 'verifiedBy'],
+            ['Discrepancies', 'discrepancies'], ['Findings', 'notes']],
+        empty: 'No physical verifications have been saved.',
     },
 };
 
@@ -484,8 +500,9 @@ function OperationPanel({ config, data, actions, canEdit, canAddVendor = false }
                 <tbody>{records.map(record => <tr key={record.id}>
                     {config.columns.map(([label, field]) => {
                         const value = readValue(record, field);
-                        return <td key={label}>{field === 'status' && value ? <span className="asset-badge">{value}</span>
-                            : value === '' || value == null ? '—' : value}</td>;
+                        return <td key={label}>{field === 'status' && value ? <span className="asset-badge" data-state={config.kind === 'stocktake' ? value : undefined}>{value}</span>
+                            : value === '' || value == null ? '—' : value}
+                        </td>;
                     })}
                     <td>
                         <ActionIconButton icon={Eye} label="View"
@@ -494,11 +511,18 @@ function OperationPanel({ config, data, actions, canEdit, canAddVendor = false }
                         {config.editDraft && canEdit && record.status === 'Draft' && record.editable !== false &&
                             <ActionIconButton icon={Pencil} label="Edit" aria-label={'Edit ' + record.reference}
                                 onClick={() => setOpen({ mode: 'edit', record })}/>}
+                        {config.kind === 'procurement' && canEdit && record.status === 'Draft' && actions.decideProcurement && <>
+                            {record.editable !== false && <button type="button" className="asset-button"
+                                onClick={() => setOpen({ mode: 'post', record })}>Post</button>}
+                            <button type="button" className="asset-button" onClick={() => setOpen({ mode: 'cancel', record })}>Cancel</button>
+                        </>}
                     </td>
                 </tr>)}</tbody>
             </table>
         </div> : <p className="asset-empty">{config.empty}</p>}
-        {open && open.mode !== 'view' && <Drawer record={open.record} data={data} actions={actions}
+        {(open?.mode === 'post' || open?.mode === 'cancel') && <ProcurementDecisionDialog record={open.record} action={open.mode}
+            actions={actions} onClose={() => setOpen(null)}/>}
+        {open && !['view', 'post', 'cancel'].includes(open.mode) && <Drawer record={open.record} data={data} actions={actions}
             canAddVendor={canAddVendor} onClose={() => setOpen(null)}/>}
         {open?.mode === 'view' && <AssetDialog title={open.record.assetName ?? open.record.employee ?? config.title} preview={!config.live}
             onClose={() => setOpen(null)}>
@@ -509,6 +533,9 @@ function OperationPanel({ config, data, actions, canEdit, canAddVendor = false }
 }
 
 export function AssetOperations({ page, data, actions, canEdit, canAssign = false, canRegister = false, canAddVendor = false, role }) {
+    if (page === 'clearance') return <div className="asset-operations">
+        <EmployeeAssetClearance api={actions.clearanceApi}/>
+    </div>;
     // Transfers are persisted and approved through the API (PRD §5.8); returns stay on the same page.
     if (page === 'transfers') {
         return <div className="asset-operations">
@@ -518,7 +545,8 @@ export function AssetOperations({ page, data, actions, canEdit, canAssign = fals
     }
     const config = operationPages[page];
     if (!config) return null;
-    const allowed = config.permission === 'register' ? canRegister : config.live ? canAssign : canEdit;
+    const allowed = { register: canRegister, verification: Boolean(data.permissions?.verification) }[config.permission]
+        ?? (config.live ? canAssign : canEdit);
     return <div className="asset-operations">
         <OperationPanel key={page} config={config} data={data} actions={actions} canEdit={allowed} canAddVendor={canAddVendor}/>
         {page === 'transfers' && <OperationPanel config={operationPages.returns} data={data} actions={actions} canEdit={canAssign}/>}

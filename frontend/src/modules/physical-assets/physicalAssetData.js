@@ -14,6 +14,21 @@ export const assignmentTypes = ['permanent', 'temporary', 'loan'].map(sentenceLa
 export const locationTypes = ['site', 'building', 'floor', 'room', 'store', 'data_center', 'remote', 'other'].map(sentenceLabel);
 export const modelLifecycles = ['active', 'end_of_sale', 'end_of_life', 'inactive'].map(sentenceLabel);
 export const masterStatuses = ['Active', 'Inactive'];
+export const maintenanceTypes = { repair: 'Repair', preventive: 'Preventive maintenance', inspection: 'Inspection' };
+export const maintenanceCategories = {
+    hardware: 'Hardware', software: 'Software', physical_damage: 'Physical damage', performance: 'Performance',
+    battery: 'Battery', display: 'Display', network: 'Network', preventive: 'Preventive', other: 'Other',
+};
+export const maintenanceTransitions = {
+    reported: ['assigned', 'rejected'],
+    assigned: ['in_progress', 'awaiting_parts', 'awaiting_vendor', 'rejected'],
+    in_progress: ['awaiting_parts', 'awaiting_vendor', 'resolved'],
+    awaiting_parts: ['in_progress', 'awaiting_vendor', 'resolved'],
+    awaiting_vendor: ['in_progress', 'awaiting_parts', 'resolved'],
+    resolved: ['closed', 'in_progress'],
+    closed: [],
+    rejected: [],
+};
 export const warrantyTypeLabels = {
     manufacturer: 'Manufacturer', extended: 'Extended', vendor: 'Vendor / Depot',
     onsite: 'On-site', accidental: 'Accidental', other: 'Other',
@@ -30,14 +45,15 @@ export const storedValue = label => label ? String(label).trim().toLowerCase().r
 export const keyForLabel = (labels, label) => Object.keys(labels).find(key => labels[key] === label) ?? null;
 
 // Preview entries stay in this browser session.
-export const previewKinds = ['transfers', 'clearance', 'stocktake', 'amc', 'maintenance', 'depreciation', 'disposal'];
+export const previewKinds = ['transfers', 'disposal'];
 
 export function emptyAssetData() {
     return {
         status: 'idle', error: '',
-        assets: [], employees: [], organization: [], costCenters: [], vendors: [],
+        assets: [], employees: [], organization: [], costCenters: [], vendors: [], maintenanceTechnicians: [],
         masters: { categories: [], manufacturers: [], models: [], locations: [], accessories: [], specificationAttributes: [] },
-        records: Object.fromEntries(['assignments', 'returns', 'procurement', 'warranties', ...previewKinds].map(kind => [kind, []])),
-        permissions: { masters: false, register: false, assign: false, dispose: false, warranty: false },
+        records: Object.fromEntries(['assignments', 'returns', 'procurement', 'warranties', 'maintenance', 'stocktake', ...previewKinds]
+            .map(kind => [kind, []])),
+        permissions: { masters: false, register: false, assign: false, dispose: false, warranty: false, maintenance: false, verification: false },
     };
 }

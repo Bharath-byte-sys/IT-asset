@@ -1,6 +1,7 @@
 import { useEffect, useId, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { approvalsApi } from '../../api/approvals.api.js';
+import { statusLabel } from '../admin/records/subscriptionPresentation.js';
 import { approvalActions, approvalDate, approvalMoney, approvalPath, approvalStatuses, approvalText, approvalTypes } from './approval-presentation.js';
 import './approvals.css';
 
@@ -44,8 +45,7 @@ export function SubscriptionApprovalHistory({ subscriptionId, workspace, handleS
             <p>{current.error}</p>
             <button type="button" className="admin-records-button" onClick={() => setAttempt(value => value + 1)}>Retry</button>
         </div>}
-        {current?.items?.length === 0 && <p>No approval requests have been recorded. When an eligible purchase or renewal
-            requires approval, its request appears here after submission.</p>}
+        {current?.items?.length === 0 && <p>No approval requests have been recorded.</p>}
         {current?.items?.map(item => <div className="approval-history-request" key={item.id}>
             <div className="approval-history-heading">
                 <Link to={approvalPath(workspace, item.id)}>Request #{item.id}</Link>
@@ -53,14 +53,17 @@ export function SubscriptionApprovalHistory({ subscriptionId, workspace, handleS
                 <span className="admin-records-status-badge" data-status={item.status}>{approvalStatuses[item.status]}</span>
             </div>
             <dl className="admin-records-details">
-                <div><dt>Requested amount</dt><dd>{approvalMoney(item.requestedAmount, item.currency)}</dd></div>
+                {item.requestType === 'status_change' ? <>
+                    <div><dt>Requested status</dt><dd>{approvalText(statusLabel(item.snapshot?.requestedStatus))}</dd></div>
+                    <div><dt>Reason</dt><dd>{approvalText(item.snapshot?.reason)}</dd></div>
+                </> : <div><dt>Requested amount</dt><dd>{approvalMoney(item.requestedAmount, item.currency)}</dd></div>}
                 <div><dt>Requested by</dt><dd>{approvalText(item.requesterName)}</dd></div>
                 <div><dt>Submitted at</dt><dd>{item.submittedAt ? approvalDate(item.submittedAt) + ' UTC' : approvalText(null)}</dd></div>
                 {item.decisionActorName && <div><dt>Decision by</dt><dd>{item.decisionActorName}</dd></div>}
                 {item.decisionAt && <div><dt>Decision at</dt><dd>{approvalDate(item.decisionAt)} UTC</dd></div>}
                 {item.policyRevision != null && <div><dt>Approval policy revision</dt><dd>{item.policyRevision}</dd></div>}
             </dl>
-            {item.status === 'pending' && <p>Awaiting a decision from an authorized purchase or renewal approver.</p>}
+            {item.status === 'pending' && <p>Awaiting a decision from an authorized approver.</p>}
             <ApprovalTimeline events={item.history ?? []}/>
         </div>)}
     </section>;

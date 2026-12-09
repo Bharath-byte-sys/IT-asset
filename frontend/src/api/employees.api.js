@@ -31,8 +31,8 @@ async function managers(signal, { q, page, excludeId }) {
     const { data } = await apiClient.get(employeesPath + '/managers', {
         params: { q: q || undefined, page, excludeId }, signal,
     });
-    if (!Array.isArray(data?.items) || !Number.isSafeInteger(data.pagination?.page)
-        || typeof data.pagination.hasNext !== 'boolean') {
+    if (!Array.isArray(data?.items) || (page !== undefined && (!Number.isSafeInteger(data.pagination?.page)
+        || typeof data.pagination.hasNext !== 'boolean'))) {
         throw new Error('The reporting manager list is unavailable.');
     }
     return data;

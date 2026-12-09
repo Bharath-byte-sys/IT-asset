@@ -29,7 +29,7 @@ async function openWithRole(page, role, tail, api = createFakePhysicalAssetApi({
             }
             const isWarrantyUpload = request.method() === 'POST' && /^\/physical-assets\/warranties\/\d+\/documents$/u.test(path);
             const body = isWarrantyUpload ? request.postDataBuffer() : request.postDataJSON();
-            return route.fulfill(await api.handle(request.method(), path, body, request.headers()));
+            return route.fulfill(await api.handle(request.method(), path, body, request.headers(), role));
         }
         return route.fulfill({ status: 404, json: {} });
     });
@@ -301,7 +301,7 @@ test('SAMPLE partial return keeps accessory counts in history and out of Employe
     const returns = page.getByRole('region', { name: 'Asset Returns', exact: true });
     const returnedRow = returns.getByRole('row').filter({ hasText: name });
     await expect(returnedRow).toContainText('Under Inspection');
-    await expect(returnedRow).toContainText('TEST');
+    await expect(returns.getByRole('columnheader', { name: 'Custody', exact: true })).toHaveCount(0);
     await returnedRow.getByRole('button', { name: 'View ' + name, exact: true }).click();
     const detail = page.getByRole('dialog', { name, exact: true });
     const fact = label => detail.getByText(label, { exact: true }).locator('xpath=following-sibling::dd');
@@ -312,17 +312,118 @@ test('SAMPLE partial return keeps accessory counts in history and out of Employe
 
     await page.goto('/dashboard/admin/physical-assets/register');
     const registerRow = page.getByRole('row').filter({ has: page.getByRole('rowheader', { name: asset.assetCode, exact: true }) });
-    await expect(registerRow.getByText('SAMPLE', { exact: true })).toBeVisible();
+    await expect(registerRow.getByText('SAMPLE', { exact: true })).toHaveCount(0);
     await expect(registerRow.getByText('Under Inspection', { exact: true })).toBeVisible();
     await expect(registerRow.getByRole('cell').nth(4)).toHaveText('\u2014');
     await page.goto('/dashboard/admin/physical-assets/clearance');
     await page.getByRole('button', { name: 'Create Exit Checklist', exact: true }).click();
     const exit = page.getByRole('dialog', { name: 'Employee Exit Checklist', exact: true });
-    await exit.locator('select[name="employeeId"]').selectOption('FX002');
-    await expect(exit.getByText('No assigned assets or recorded returns.', { exact: true })).toBeVisible();
+    await exit.getByRole('combobox', { name: 'Employee', exact: true }).selectOption('102');
+    await expect(exit.getByText('No physical returns require clearance.', { exact: true })).toBeVisible();
     await expect(exit.getByText(/Returned with missing items/u)).toHaveCount(0);
     await expect(exit.getByText('DEMO-RETURN-001', { exact: true })).toHaveCount(0);
     expect(requests.filter(([method]) => method !== 'GET')).toEqual([['POST', '/physical-assets/' + asset.id + '/returns']]);
+});
+
+test('Manager persists employee exit clearance and Admin authorizes a documented return exception', async ({ page }) => {
+    await page.clock.setFixedTime(new Date('2026-12-09T12:00:00Z'));
+    const api = createFakePhysicalAssetApi({ masters: fixtureMasters });
+    const base = { categoryId: 1, manufacturerId: 2, modelId: 3, locationId: 4 };
+    const clean = await api.createAsset({ ...base, name: 'Fixture Exit Laptop', serialNumber: 'FX-EXIT-GOOD' });
+    const damaged = await api.createAsset({ ...base, name: 'Fixture Exit Spare', serialNumber: 'FX-EXIT-DAMAGE' });
+    await api.assignAsset(clean.id, { employeeId: 101, assignedDate: '2026-12-01' });
+    await api.assignAsset(damaged.id, { employeeId: 101, assignedDate: '2026-12-02' });
+
+    const { requests } = await openWithRole(page, 'it_manager', 'clearance', api);
+    const checklist = page.getByRole('dialog', { name: 'Employee Exit Checklist', exact: true });
+    const checks = checklist.getByRole('table', { name: 'Return checklist', exact: true });
+    const assetRow = serial => checks.getByRole('row').filter({ hasText: serial });
+    const finalize = checklist.getByRole('button', { name: 'Finalize Clearance', exact: true });
+    const view = name => page.getByRole('button', { name: 'View ' + name + ' clearance', exact: true });
+    await expect(page.getByText('PREVIEW', { exact: true })).toHaveCount(0);
+    await page.getByRole('button', { name: 'Create Exit Checklist', exact: true }).click();
+    await checklist.getByRole('combobox', { name: 'Employee', exact: true }).selectOption('101');
+    await expect(assetRow(clean.serialNumber)).toContainText(clean.assetCode);
+    await expect(assetRow(clean.serialNumber)).toContainText('Awaiting return');
+    await expect(assetRow(damaged.serialNumber)).toContainText('Outstanding');
+    await checklist.getByRole('textbox', { name: 'Notes', exact: true }).fill('Fixture exit initiated.');
+    await checklist.getByRole('button', { name: 'Save Checklist', exact: true }).click();
+    await expect(finalize).toBeDisabled();
+    await expect(checklist.getByRole('button', { name: 'Authorize exception', exact: true })).toHaveCount(0);
+    await expect(checklist).toContainText('Finalize clearance after outstanding returns and findings are resolved.');
+    const blocked = await api.handle('POST', '/physical-assets/clearances/1/finalize', {}, {}, 'it_manager');
+    expect(blocked).toMatchObject({ status: 409, json: { error: { code: 'ASSET_CLEARANCE_OUTSTANDING' } } });
+
+    await checklist.getByRole('button', { name: 'Edit checklist', exact: true }).click();
+    await checklist.getByRole('textbox', { name: 'Notes', exact: true }).fill('Updated fixture notes.');
+    await checklist.getByRole('button', { name: 'Update checklist', exact: true }).click();
+    await expect(checklist.getByText('Updated fixture notes.', { exact: true })).toBeVisible();
+    await page.reload();
+    await view('Fixture Analyst').click();
+    await expect(checklist).toContainText('Updated fixture notes.');
+    await expect(checklist.getByRole('heading', { name: 'Clearance history', exact: true })).toBeVisible();
+
+    await assetRow(damaged.serialNumber).getByRole('button', { name: 'Record missing', exact: true }).click();
+    await checklist.getByRole('textbox', { name: 'Reason', exact: true }).fill('Fixture asset was unavailable during inventory.');
+    await checklist.getByRole('button', { name: 'Record missing asset', exact: true }).click();
+    await expect(assetRow(damaged.serialNumber)).toContainText('Missing');
+    await expect(finalize).toBeDisabled();
+
+    const nav = page.getByRole('navigation', { name: 'IT Manager navigation', exact: true });
+    await checklist.getByRole('button', { name: 'Close', exact: true }).click();
+    await nav.getByRole('link', { name: 'Transfers & Returns', exact: true }).click();
+    const returns = page.getByRole('region', { name: 'Asset Returns', exact: true });
+    const returnDialog = page.getByRole('dialog', { name: 'Record Asset Return', exact: true });
+    async function returnAsset(asset, issue) {
+        await returns.getByRole('button', { name: 'Record Return', exact: true }).click();
+        await returnDialog.locator('select[name="assetId"]').selectOption(asset.assetCode);
+        if (issue) {
+            await returnDialog.locator('select[name="condition"]').selectOption('Damaged');
+            await returnDialog.locator('select[name="outcome"]').selectOption('Under Repair');
+            await returnDialog.getByRole('textbox', { name: 'Damage details', exact: true }).fill(issue);
+        }
+        await returnDialog.getByRole('button', { name: 'Record Return', exact: true }).click();
+        await expect(returnDialog).toHaveCount(0);
+    }
+    await returnAsset(clean);
+    await returnAsset(damaged, 'Fixture screen damage.');
+    await nav.getByRole('link', { name: 'Employee Exit Clearance', exact: true }).click();
+    await view('Fixture Analyst').click();
+    await expect(assetRow(clean.serialNumber).getByRole('cell', { name: 'Returned', exact: true })).toBeVisible();
+    await expect(assetRow(damaged.serialNumber).getByRole('cell', { name: 'Damaged', exact: true })).toBeVisible();
+    await expect(assetRow(damaged.serialNumber)).toContainText('Fixture screen damage.');
+    await expect(finalize).toBeDisabled();
+    expect(api.state.clearances[0].items.map(item => item.outcome)).toEqual(['returned', 'damaged']);
+    expect((await api.handle('POST', '/physical-assets/clearances/1/exception', { reason: 'Fixture exception' }, {}, 'it_manager')).status).toBe(403);
+    expect((await api.handle('GET', '/physical-assets/clearances', null, {}, 'business_user')).status).toBe(403);
+
+    const admin = await page.context().newPage();
+    const { requests: adminRequests } = await openWithRole(admin, 'admin', 'clearance', api);
+    await admin.getByRole('button', { name: 'View Fixture Analyst clearance', exact: true }).click();
+    const adminChecklist = admin.getByRole('dialog', { name: 'Employee Exit Checklist', exact: true });
+    await adminChecklist.getByRole('button', { name: 'Authorize exception', exact: true }).click();
+    await expect(adminChecklist.getByRole('textbox', { name: 'Reason', exact: true })).toHaveAttribute('required', '');
+    await adminChecklist.getByRole('textbox', { name: 'Reason', exact: true }).fill('Fixture damage retained for repair.');
+    await adminChecklist.getByRole('button', { name: 'Authorize exception', exact: true }).click();
+    await expect(adminChecklist.getByText('Cleared With Exception', { exact: true }).first()).toBeVisible();
+    await expect(adminChecklist.getByText('Exception approved by', { exact: true }).locator('xpath=following-sibling::dd')).toHaveText('Fixture Admin');
+    await expect(adminChecklist.getByText('Exception reason', { exact: true }).locator('xpath=following-sibling::dd')).toHaveText('Fixture damage retained for repair.');
+    await expect(adminChecklist.getByRole('button', { name: 'Edit checklist', exact: true })).toHaveCount(0);
+    await admin.reload();
+    await admin.getByRole('button', { name: 'View Fixture Analyst clearance', exact: true }).click();
+    await expect(adminChecklist.getByText('Exception reason', { exact: true }).locator('xpath=following-sibling::dd')).toHaveText('Fixture damage retained for repair.');
+    expect(adminRequests.filter(([method]) => method !== 'GET')).toEqual([['POST', '/physical-assets/clearances/1/exception']]);
+
+    expect(requests.filter(([method]) => method !== 'GET')).toEqual([
+        ['POST', '/physical-assets/clearances'], ['PUT', '/physical-assets/clearances/1'],
+        ['POST', '/physical-assets/clearances/1/items/' + api.state.clearances[0].items[1].id + '/missing'],
+        ['POST', '/physical-assets/' + clean.id + '/returns'], ['POST', '/physical-assets/' + damaged.id + '/returns'],
+    ]);
+    expect(api.state.assignments.map(row => row.status)).toEqual(['returned', 'returned']);
+    expect(api.state.clearances[0].history.map(event => event.action)).toEqual([
+        'created', 'updated', 'item_missing', 'return_recorded', 'return_recorded', 'cleared_with_exception',
+    ]);
+    await admin.close();
 });
 
 test('Procurement Draft validates inputs and saves, edits and reloads without registering assets', async ({ page }) => {
@@ -539,6 +640,383 @@ test('Admin adds, views and edits a category and can select it in the register a
     expect(lookups.masters.categories.find(item => item.code === 'QA-ROBOT2').assetCodePrefix).toBe('QAROBOT');
 });
 
+test('IT Manager records a repair and sees its lifecycle, parts and costs after refresh', async ({ page }) => {
+    await page.clock.setFixedTime(new Date('2026-12-09T12:00:00Z'));
+    const api = createFakePhysicalAssetApi({
+        masters: fixtureMasters, actions: { masters: false, register: false, assign: true, dispose: false, maintenance: true },
+    });
+    const asset = await api.createAsset({
+        name: 'Fixture SAMPLE Repair Laptop', serialNumber: 'DEMO-MAINT-001', notes: '[SAMPLE DATA] Repair fixture',
+        categoryId: 1, manufacturerId: 2, modelId: 3, locationId: 4, departmentId: 21,
+        currency: 'USD', status: 'available',
+    });
+    const { requests } = await openWithRole(page, 'it_manager', 'maintenance', api);
+    const base = '/dashboard/it-manager/physical-assets/';
+    const workspace = page.getByRole('region', { name: 'Physical Assets', exact: true });
+    await expect(workspace.getByText('PREVIEW', { exact: true })).toHaveCount(0);
+    await workspace.getByRole('button', { name: 'Add Maintenance Request', exact: true }).click();
+    const add = page.getByRole('dialog', { name: 'Add Maintenance Request', exact: true });
+    await expect(add.getByLabel('Ticket number', { exact: true })).toHaveAttribute('readonly', '');
+    await add.getByRole('combobox', { name: 'Asset', exact: true }).selectOption(asset.assetCode);
+    const detailsValue = label => add.getByLabel(label, { exact: true });
+    await expect(detailsValue('Asset ID')).toHaveValue(asset.assetCode);
+    await expect(detailsValue('Serial number')).toHaveValue(asset.serialNumber);
+    await expect(detailsValue('Model')).toHaveValue('Fieldbook 14');
+    await expect(detailsValue('Current asset status')).toHaveValue('Available');
+    await add.getByRole('combobox', { name: 'Maintenance type', exact: true }).selectOption({ label: 'Repair' });
+    await add.getByRole('combobox', { name: 'Issue category', exact: true }).selectOption({ label: 'Hardware' });
+    await add.getByLabel('Issue description', { exact: true }).fill('Fictional power connector fault');
+    await add.getByRole('combobox', { name: 'Reported by', exact: true }).selectOption('101');
+    await add.getByLabel('Reported date', { exact: true }).fill('2026-12-07');
+    await add.getByRole('combobox', { name: 'Service provider', exact: true }).selectOption('41');
+    await add.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(add).toHaveCount(0);
+    expect(api.calls.at(-1)).toEqual(['createMaintenance', expect.objectContaining({
+        assetId: asset.id, maintenanceType: 'repair', issueCategory: 'hardware', reportedByEmployeeId: '101',
+        reportedDate: '2026-12-07', serviceProviderVendorId: '41', issueDescription: 'Fictional power connector fault',
+    })]);
+    expect(api.calls.at(-1)[1]).not.toHaveProperty('ticketNumber');
+    expect(api.calls.at(-1)[1]).not.toHaveProperty('status');
+    const { id, ticketNumber } = api.state.maintenance[0];
+    const row = workspace.getByRole('row').filter({ hasText: ticketNumber });
+    const edit = page.getByRole('dialog', { name: 'Edit Maintenance Request', exact: true });
+    async function startEdit() {
+        await row.getByRole('button', { name: 'Edit ' + ticketNumber, exact: true }).click();
+        await expect(edit).toBeVisible();
+        return edit.getByRole('combobox', { name: 'Status', exact: true });
+    }
+    async function saveEdit() {
+        await edit.getByRole('button', { name: 'Save', exact: true }).click();
+        await expect(edit).toHaveCount(0);
+    }
+
+    await expect(row).toContainText('Reported');
+    let status = await startEdit();
+    await status.selectOption({ label: 'Assigned' });
+    await edit.getByRole('combobox', { name: 'Assigned technician', exact: true }).selectOption('501');
+    await saveEdit();
+    expect(api.calls.at(-1)).toEqual(['updateMaintenance', id, expect.objectContaining({
+        status: 'assigned', expectedStatus: 'reported', technicianUserId: '501',
+    })]);
+    await expect(row).toContainText('Assigned');
+
+    status = await startEdit();
+    await status.selectOption({ label: 'In progress' });
+    await edit.getByText('Repair Details', { exact: true }).click();
+    await edit.getByLabel('Repair start date', { exact: true }).fill('2026-12-08');
+    await saveEdit();
+    await expect(row).toContainText('In progress');
+    const assetRow = () => workspace.getByRole('row').filter({ hasText: asset.serialNumber });
+    await page.goto(base + 'register');
+    await expect(assetRow()).toContainText('Under Repair');
+
+    await page.goto(base + 'maintenance');
+    await workspace.getByRole('button', { name: 'Refresh', exact: true }).click();
+    status = await startEdit();
+    await status.selectOption({ label: 'Resolved' });
+    await edit.getByText('Repair Details', { exact: true }).click();
+    await expect(edit.getByLabel('Repair start date', { exact: true })).toHaveValue('2026-12-08');
+    await edit.getByLabel('Repair completion date', { exact: true }).fill('2026-12-09');
+    await edit.getByLabel(/^Repair cost/u).fill('125.50');
+    await edit.getByRole('textbox', { name: /^Parts replaced/u }).fill('Power connector\nHarness');
+    await edit.getByLabel('Resolution remarks', { exact: true }).fill('Passed fixture power checks.');
+    await saveEdit();
+    expect(api.calls.at(-1)).toEqual(['updateMaintenance', id, expect.objectContaining({
+        status: 'resolved', expectedStatus: 'in_progress', repairStartDate: '2026-12-08', repairCompletionDate: '2026-12-09',
+    })]);
+    expect(api.state.maintenance[0].costs.map(cost => [Number(cost.amount), cost.currency])).toEqual([[125.5, 'USD']]);
+    expect(api.state.maintenance[0].parts).toMatchObject([{ name: 'Power connector', quantity: 1 }, { name: 'Harness', quantity: 1 }]);
+    await expect(row).toContainText('Resolved');
+
+    status = await startEdit();
+    await status.selectOption({ label: 'Closed' });
+    await saveEdit();
+    await expect(row).toContainText('Closed');
+    await expect(row.getByText('SAMPLE', { exact: true })).toHaveCount(0);
+    await page.reload();
+    await row.getByRole('button', { name: 'View ' + ticketNumber, exact: true }).click();
+    const view = page.getByRole('dialog', { name: ticketNumber, exact: true });
+    await expect(view).toContainText('Fixture Engineer');
+    await expect(view).toContainText('Power connector');
+    await expect(view).toContainText('Passed fixture power checks.');
+    await expect(view.getByRole('heading', { name: 'Status history', exact: true })).toBeVisible();
+    expect(api.state.maintenance[0].statusHistory.map(event => event.status)).toEqual([
+        'reported', 'assigned', 'in_progress', 'resolved', 'closed',
+    ]);
+    expect(api.state.maintenance[0].costs).toHaveLength(1);
+
+    await page.goto(base + 'register');
+    await expect(assetRow()).toContainText('Available');
+    await assetRow().getByRole('button', { name: 'View ' + asset.assetCode, exact: true }).click();
+    const assetDetail = page.getByRole('dialog', { name: asset.name, exact: true });
+    await expect(assetDetail.getByRole('heading', { name: 'Maintenance history', exact: true })).toBeVisible();
+    await expect(assetDetail.getByText(new RegExp(ticketNumber + '.*Closed', 'u'))).toBeVisible();
+    await page.goto(base + 'dashboard');
+    await expect(page.getByRole('region', { name: 'Maintenance Expenditure (USD)', exact: true })).toContainText(/125\.5(?:0)?/u);
+    await expect(page.getByRole('region', { name: /^SAMPLE Maintenance Expenditure/u })).toHaveCount(0);
+    await page.goto(base + 'reports');
+    await page.getByRole('combobox', { name: 'Report', exact: true }).selectOption({ label: 'Maintenance History' });
+    const report = page.getByRole('table', { name: 'Maintenance History', exact: true });
+    const repair = report.getByRole('row').filter({ hasText: asset.assetCode });
+    await expect(page.getByRole('combobox', { name: 'Data scope', exact: true })).toHaveCount(0);
+    await expect(repair).toContainText('Passed fixture power checks.');
+    await expect(repair).toContainText('Fixture Hardware Vendor');
+    await expect(repair).toContainText(/USD\s+125\.5(?:0)?/u);
+    await expect(repair).toContainText('Closed');
+    expect(requests.filter(([method, path]) => method !== 'GET' && path.startsWith('/physical-assets'))).toEqual([
+        ['POST', '/physical-assets/maintenance-requests'],
+        ...Array.from({ length: 4 }, () => ['PUT', '/physical-assets/maintenance-requests/' + id]),
+    ]);
+});
+
+test('IT Manager saves SAMPLE Physical Verification results and sees reconciliation after refresh', async ({ page }) => {
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await page.clock.setFixedTime(new Date('2026-12-09T12:00:00Z'));
+    const api = createFakePhysicalAssetApi({
+        masters: fixtureMasters, actions: { masters: false, register: false, assign: true, dispose: false, verification: true },
+    });
+    const [matched, mismatch, missing] = await Promise.all(['Matched', 'Mismatch', 'Missing'].map(result => api.createAsset({
+        name: 'Fixture SAMPLE Verification ' + result, serialNumber: 'DEMO-VERIFY-' + result.toUpperCase(),
+        notes: '[SAMPLE DATA] Physical verification fixture', categoryId: 1, manufacturerId: 2, modelId: 3,
+        locationId: 4, departmentId: 21, status: 'available', condition: 'good',
+    })));
+    const before = structuredClone(api.state.assets);
+    const { requests } = await openWithRole(page, 'it_manager', 'verification', api);
+    await expect(page.locator('.internal-theme')).toHaveAttribute('data-theme', 'dark');
+    const workspace = page.getByRole('region', { name: 'Physical Assets', exact: true });
+    const base = '/dashboard/it-manager/physical-assets/';
+    const form = page.getByRole('dialog', { name: 'Verify Physical Asset', exact: true });
+    const field = label => form.getByLabel(label, { exact: true });
+    const select = label => form.getByRole('combobox', { name: label, exact: true });
+    const savedRow = asset => workspace.getByRole('row').filter({ hasText: asset.name });
+
+    async function start(asset) {
+        await workspace.getByRole('button', { name: 'Verify Asset', exact: true }).click();
+        await select('Asset').selectOption(asset.assetCode);
+        await expect(field('Registered Serial Number')).toHaveValue(asset.serialNumber);
+        await expect(field('Registered Location')).toHaveValue('Fixture Store');
+        await expect(field('Verified By')).toHaveValue('Fixture Account');
+        await expect(field('Verified By')).toHaveAttribute('readonly', '');
+        await expect(field('Observed Serial Number')).toHaveValue('');
+        await expect(select('Observed Location')).toHaveValue('');
+        await field('Verification Date').fill('2026-12-08');
+    }
+    async function observe(serialNumber) {
+        await field('Observed Serial Number').fill(serialNumber);
+        await select('Observed Location').selectOption({ label: 'Fixture Store' });
+        await select('Physical Condition').selectOption({ label: 'Good' });
+    }
+    async function save() {
+        await form.getByRole('button', { name: 'Save Verification', exact: true }).click();
+        await expect(form).toHaveCount(0);
+    }
+
+    await start(matched);
+    await observe(matched.serialNumber.toLowerCase());
+    await select('Verification Result').selectOption({ label: 'Matched' });
+    await save();
+    await expect(savedRow(matched)).toContainText('Matched');
+    await expect(savedRow(matched).getByText('SAMPLE', { exact: true })).toHaveCount(0);
+
+    await start(mismatch);
+    await observe('FX-SCANNED-DIFFERENT');
+    await select('Verification Result').selectOption({ label: 'Matched' });
+    await field('Findings').fill('Scanned serial differs from the label in the register.');
+    await form.getByRole('button', { name: 'Save Verification', exact: true }).click();
+    await expect(form.getByRole('alert')).toContainText('Serial number or location differs from the register. Select Mismatch.');
+    expect(api.state.stocktake).toHaveLength(1);
+    await select('Verification Result').selectOption({ label: 'Mismatch' });
+    await save();
+    await expect(savedRow(mismatch).getByRole('cell', { name: 'Mismatch', exact: true })).toBeVisible();
+
+    await start(missing);
+    await observe(missing.serialNumber);
+    await select('Verification Result').selectOption({ label: 'Missing' });
+    await expect(field('Observed Serial Number')).toBeDisabled();
+    await expect(field('Observed Serial Number')).toHaveValue('');
+    await expect(select('Observed Location')).toBeDisabled();
+    await expect(select('Physical Condition')).toBeDisabled();
+    await field('Findings').fill('Asset unavailable at the registered location.');
+    await save();
+    await expect(savedRow(missing).getByRole('cell', { name: 'Missing', exact: true })).toBeVisible();
+    expect(api.state.stocktake).toMatchObject([
+        { assetId: matched.id, result: 'matched', verifiedByName: 'Fixture Account', verificationDate: '2026-12-08' },
+        { assetId: mismatch.id, result: 'mismatch', observedSerialNumber: 'FX-SCANNED-DIFFERENT' },
+        { assetId: missing.id, result: 'missing', observedSerialNumber: null, observedLocationId: null, physicalCondition: null },
+    ]);
+    expect(api.state.assets).toEqual(before);
+    const writes = api.calls.filter(([action]) => action === 'createVerification');
+    expect(writes).toHaveLength(3);
+    for (const [, payload] of writes) {
+        expect(payload.requestKey).toMatch(/^[0-9a-f-]{36}$/u);
+        expect(payload).not.toHaveProperty('verifiedByName');
+        expect(payload).not.toHaveProperty('registeredLocationId');
+    }
+
+    await page.reload();
+    await workspace.getByRole('button', { name: 'Refresh', exact: true }).click();
+    await savedRow(mismatch).getByRole('button', { name: 'View ' + mismatch.name, exact: true }).click();
+    const view = page.getByRole('dialog');
+    await expect(view).toContainText('Fixture Account');
+    await expect(view).toContainText(mismatch.serialNumber);
+    await expect(view).toContainText('FX-SCANNED-DIFFERENT');
+    await expect(view).toContainText('Scanned serial differs from the label in the register.');
+
+    await page.goto(base + 'register');
+    const inventoryRow = workspace.getByRole('row').filter({ hasText: mismatch.serialNumber });
+    await expect(inventoryRow).toContainText('Fixture Store');
+    await expect(inventoryRow).toContainText('Available');
+    await expect(inventoryRow).not.toContainText('FX-SCANNED-DIFFERENT');
+
+    await page.goto(base + 'reports');
+    await page.getByRole('combobox', { name: 'Report', exact: true }).selectOption({ label: 'Asset Reconciliation Report' });
+    const report = page.getByRole('table', { name: 'Asset Reconciliation Report', exact: true });
+    const reportRow = asset => report.getByRole('row').filter({ hasText: asset.assetCode });
+    await expect(page.getByRole('combobox', { name: 'Data scope', exact: true })).toHaveCount(0);
+    await expect(reportRow(matched)).toContainText('Matched');
+    await expect(reportRow(mismatch)).toContainText('FX-SCANNED-DIFFERENT');
+    await expect(reportRow(mismatch)).toContainText('Mismatch');
+    await expect(reportRow(missing)).toContainText('Missing');
+    expect(requests.filter(([method, path]) => method !== 'GET' && path.startsWith('/physical-assets'))).toEqual(
+        Array.from({ length: 3 }, () => ['POST', '/physical-assets/verifications']),
+    );
+});
+
+test('IT Manager reads persisted transfer and disposal reports without workflow write access', async ({ page }) => {
+    const api = createFakePhysicalAssetApi({
+        masters: fixtureMasters, actions: { masters: false, register: false, assign: false, dispose: false },
+    });
+    const fields = { categoryId: 1, manufacturerId: 2, modelId: 3, locationId: 4, departmentId: 21, purchaseDate: '2025-06-01' };
+    const first = await api.createAsset({
+        ...fields, name: 'Fixture Transferred Laptop', serialNumber: 'FX-TRANSFER-01', purchaseCost: '1000.00', currency: 'INR',
+    });
+    const second = await api.createAsset({
+        ...fields, name: 'Fixture Disposed Laptop', serialNumber: 'DEMO-HISTORY-02', purchaseCost: '500.00', currency: 'USD',
+        notes: '[SAMPLE DATA] History fixture', status: 'disposed',
+    });
+    await api.assignAsset(first.id, { employeeId: 101, assignedDate: '2026-12-08' });
+
+    const transfers = Array.from({ length: 7 }, (_, position) => ({
+        id: position + 1, reference: 'TRF-' + String(position + 1).padStart(6, '0'),
+        assetId: first.id, assetCode: first.assetCode, assetName: first.name, transferType: 'employee',
+        previousEmployee: position === 0 ? 'Original Holder' : 'Fixture Engineer', previousEmployeeCode: 'FX002',
+        newEmployee: 'Historical Receiver', newEmployeeCode: 'FX104', previousDepartment: 'Fixture Support',
+        newDepartment: 'Fixture Operations Lab', previousDivision: 'Fixture Operations', newDivision: 'Fixture Platform',
+        previousBuh: 'Fixture BUH West', newBuh: 'Fixture BUH East', previousLocation: 'Fixture Store', newLocation: 'Fixture Lab',
+        transferDate: '2026-12-0' + (position + 1), status: 'completed',
+        approvedBy: 'Fixture Approver',
+        history: [{ id: position + 101, fromStatus: 'requested', toStatus: 'approved',
+            actorName: 'Fixture Approver', occurredAt: '2026-12-0' + (position + 1) + 'T10:00:00.000Z' }],
+    }));
+    api.state.transferHistory.push(...transfers, {
+        ...transfers[0], id: 12, reference: 'TRF-000012', assetId: 99, assetCode: 'NOT-IN-INVENTORY',
+    });
+    api.state.disposalHistory.push({
+        id: 4, reference: 'DSP-000004', assetId: second.id, assetCode: second.assetCode, assetName: second.name,
+        status: 'completed', method: 'e_waste', reason: 'Failed fixture inspection', disposalDate: '2026-12-08', currency: 'USD',
+        registeredPurchaseCost: '500.00', registeredCurrency: 'USD', postedAccumulatedDepreciation: null, postedBookValue: null,
+        purchaseCost: '450.00', accumulatedDepreciation: null, bookValue: '0.00', saleValue: '0.00',
+    });
+
+    const { requests } = await openWithRole(page, 'it_manager', 'reports', api);
+    const workspace = page.getByRole('region', { name: 'Physical Assets', exact: true });
+    const select = name => workspace.getByRole('combobox', { name, exact: true });
+    const report = name => workspace.getByRole('table', { name, exact: true });
+    const transfer = report('Asset Transfer History');
+    const disposal = report('Asset Disposal Report');
+    const search = workspace.getByRole('searchbox', { name: 'Search report', exact: true });
+    const csv = workspace.getByRole('button', { name: 'Excel CSV', exact: true });
+    const pdf = workspace.getByRole('button', { name: 'Print / PDF', exact: true });
+    const refresh = workspace.getByRole('button', { name: 'Refresh', exact: true });
+    const transferLoads = () => requests.filter(([method, path]) => method === 'GET' && path === '/physical-assets/transfers').length;
+    async function exportReport(filename) {
+        const download = page.waitForEvent('download');
+        await csv.click();
+        const exported = await download;
+        expect(exported.suggestedFilename()).toBe(filename);
+        return readFileSync(await exported.path(), 'utf8');
+    }
+
+    expect(transferLoads()).toBe(0);
+    await select('Report').selectOption({ label: 'Asset Transfer History' });
+    await expect(transfer).toBeVisible();
+    await select('Sort by').selectOption({ label: 'Transfer Date' });
+    await select('Sort direction').selectOption({ label: 'Ascending' });
+    await expect(transfer.locator('tbody tr')).toHaveCount(6);
+    await expect(transfer.getByText('NOT-IN-INVENTORY', { exact: true })).toHaveCount(0);
+    await expect(transfer.getByText('Fixture Analyst', { exact: true })).toHaveCount(0);
+    await expect(transfer.getByText('Original Holder', { exact: true })).toBeVisible();
+    await expect(transfer.getByText('Historical Receiver', { exact: true }).first()).toBeVisible();
+    await expect(transfer.getByText('Fixture Support', { exact: true }).first()).toBeVisible();
+    await expect(transfer.getByText('Fixture Operations Lab', { exact: true }).first()).toBeVisible();
+    await expect(transfer.getByText(/Fixture Approver/u).first()).toBeVisible();
+    await select('Sort direction').selectOption({ label: 'Descending' });
+    await expect(transfer.locator('tbody tr').first()).toContainText('TRF-000007');
+    await workspace.getByRole('button', { name: 'Next', exact: true }).click();
+    await expect(transfer.locator('tbody tr')).toHaveCount(1);
+    await expect(transfer.locator('tbody tr').first()).toContainText('TRF-000001');
+
+    await search.fill('TRF-000006');
+    await expect(transfer.locator('tbody tr')).toHaveCount(1);
+    await expect(transfer.locator('tbody tr').first()).toContainText('TRF-000006');
+    await search.clear();
+    await select('Department').selectOption({ label: 'Fixture Support' });
+    await select('Status').selectOption({ label: 'Completed' });
+    await workspace.getByLabel('Transfer date from', { exact: true }).fill('2026-12-04');
+    await workspace.getByLabel('Transfer date through', { exact: true }).fill('2026-12-06');
+    await expect(transfer.locator('tbody tr')).toHaveCount(3);
+    await expect(transfer.locator('tbody tr').first()).toContainText('TRF-000006');
+    await expect(pdf).toBeEnabled();
+    const exportedText = await exportReport('assetcentral-transfer.csv');
+    expect(exportedText).toContain('Historical Receiver');
+    expect(exportedText).toContain('Fixture Support');
+    for (const reference of ['TRF-000006', 'TRF-000005', 'TRF-000004']) expect(exportedText).toContain(reference);
+    for (const reference of ['TRF-000007', 'TRF-000001', 'TRF-000012']) expect(exportedText).not.toContain(reference);
+
+    await select('Report').selectOption({ label: 'Asset Disposal Report' });
+    const disposed = disposal.getByRole('row').filter({ hasText: second.assetCode });
+    await expect(disposed).toContainText('Failed fixture inspection');
+    await expect(disposed.getByRole('cell', { name: /^USD\s*500$/u })).toBeVisible();
+    await expect(disposed.getByRole('cell', { name: /^USD\s*450$/u })).toHaveCount(0);
+    await expect(disposed.getByRole('cell', { name: 'N/A', exact: true }).first()).toBeVisible();
+    await expect(disposed.getByRole('cell', { name: /^USD\s*0$/u })).toHaveCount(2);
+    await expect(disposed).toContainText('2026-12-08');
+    const disposalCsv = await exportReport('assetcentral-disposal.csv');
+    expect(disposalCsv).toContain('"N/A"');
+    expect(disposalCsv).toContain('"0.00"');
+    expect(disposalCsv).toContain('"500.00"');
+    expect(disposalCsv).not.toContain('"450.00"');
+    api.state.disposalHistory = [];
+    await refresh.click();
+    await expect(workspace.getByText('No disposals have been recorded.', { exact: true })).toBeVisible();
+    await expect(disposal).toHaveCount(0);
+    await expect(csv).toBeDisabled();
+
+    api.state.transferReportError = 'Fixture transfer history is temporarily unavailable.';
+    await select('Report').selectOption({ label: 'Asset Transfer History' });
+    await expect(workspace.getByRole('alert')).toContainText(api.state.transferReportError);
+    await expect(transfer).toHaveCount(0);
+    await expect(csv).toBeDisabled();
+    await expect(pdf).toBeDisabled();
+    await expect(workspace.getByText('No transfer history has been recorded.', { exact: true })).toHaveCount(0);
+    api.state.transferReportError = null;
+    api.state.transferHistory = [];
+    await workspace.getByRole('button', { name: 'Retry', exact: true }).click();
+    await expect(workspace.getByText('No transfer history has been recorded.', { exact: true })).toBeVisible();
+    await expect(workspace.getByRole('alert')).toHaveCount(0);
+    await expect(csv).toBeDisabled();
+
+    api.state.transferHistory = [transfers[0]];
+    const priorLoads = transferLoads();
+    await refresh.click();
+    await expect(transfer.getByText('TRF-000001', { exact: true })).toBeVisible();
+    expect(transferLoads()).toBeGreaterThan(priorLoads);
+    for (const action of ['Request Transfer', 'Configure approvers', 'Complete Disposal']) {
+        await expect(workspace.getByRole('button', { name: action, exact: true })).toHaveCount(0);
+    }
+    expect(requests.filter(([method]) => method !== 'GET')).toEqual([]);
+});
+
 test('Warranty navigation and Refresh pick up changes saved outside the workspace', async ({ page }) => {
     await page.clock.setFixedTime(new Date('2026-12-08T12:00:00Z'));
     const api = createFakePhysicalAssetApi({ masters: fixtureMasters });
@@ -568,7 +1046,7 @@ test('Warranty navigation and Refresh pick up changes saved outside the workspac
     await expect(warrantyRow).toContainText(cover.providerName);
     await expect(warrantyRow).toContainText(cover.startDate);
     await expect(warrantyRow).toContainText(cover.endDate);
-    await expect(warrantyRow.getByText('SAMPLE', { exact: true })).toBeVisible();
+    await expect(warrantyRow.getByText('SAMPLE', { exact: true })).toHaveCount(0);
     await expect(warrantyTable.getByText('Without warranty', { exact: true })).toHaveCount(0);
     expect(fetches()).toBeGreaterThan(initialFetches);
 
@@ -593,7 +1071,6 @@ test('Warranty navigation and Refresh pick up changes saved outside the workspac
     await nav.getByRole('link', { name: 'Reports', exact: true })
         .and(page.locator('a[href="/dashboard/admin/physical-assets/reports"]')).click();
     await page.getByRole('combobox', { name: 'Report', exact: true }).selectOption({ label: 'Warranty Expiry Report' });
-    await page.getByRole('combobox', { name: 'Data scope', exact: true }).selectOption({ label: 'SAMPLE' });
     await page.getByRole('combobox', { name: 'Expiry window', exact: true }).selectOption({ label: 'Expired' });
     const expired = page.getByRole('table', { name: 'Warranty Expiry Report' }).getByRole('row').filter({ hasText: asset.serialNumber });
     await expect(expired).toContainText(updated.providerName);
@@ -601,7 +1078,7 @@ test('Warranty navigation and Refresh pick up changes saved outside the workspac
     expect(requests.filter(([method]) => method !== 'GET')).toEqual([]);
 });
 
-test('SAMPLE warranty can be added from its uncovered row and stays separate in reports and CSV', async ({ page }) => {
+test('Warranty can be added from its uncovered row and shares one report and CSV', async ({ page }) => {
     await page.clock.setFixedTime(new Date('2026-12-08T12:00:00Z'));
     const api = createFakePhysicalAssetApi({ masters: fixtureMasters });
     const asset = await api.createAsset({
@@ -658,10 +1135,10 @@ test('SAMPLE warranty can be added from its uncovered row and stays separate in 
     await expect(row.getByRole('button', { name: /^Add Warranty/u })).toHaveCount(0);
     await page.reload();
     await coverage.selectOption({ label: 'Expires in 30 days' });
-    await expect(row.getByText('SAMPLE', { exact: true })).toBeVisible();
+    await expect(row.getByText('SAMPLE', { exact: true })).toHaveCount(0);
     await row.getByRole('button', { name: 'View WAR-FX-001', exact: true }).click();
     const view = page.getByRole('dialog', { name: 'WAR-FX-001', exact: true });
-    await expect(view.getByText('Data classification', { exact: true }).locator('xpath=following-sibling::dd')).toHaveText('SAMPLE / TEST');
+    await expect(view.getByText('Data classification', { exact: true })).toHaveCount(0);
     const file = view.getByRole('button', { name: 'Download ' + filename, exact: true });
     await expect(file).toBeVisible();
     const download = page.waitForEvent('download');
@@ -688,7 +1165,7 @@ test('SAMPLE warranty can be added from its uncovered row and stays separate in 
     await page.getByRole('button', { name: 'View ' + asset.assetCode, exact: true }).click();
     const detail = page.getByRole('dialog', { name: asset.name, exact: true });
     await expect(detail.getByText('Warranty expiry', { exact: true }).locator('xpath=following-sibling::dd')).toHaveText('2027-01-22');
-    await expect(detail.getByText(/SAMPLE \/ TEST/u)).toBeVisible();
+    await expect(detail.getByText('Data class', { exact: true })).toHaveCount(0);
     // Keep an official fixture warranty outside the 60-day window and in a different trend month.
     const officialAsset = await api.createAsset({
         name: 'Fixture Official Warranty Laptop', serialNumber: 'FX-WAR-OFFICIAL',
@@ -703,48 +1180,34 @@ test('SAMPLE warranty can be added from its uncovered row and stays separate in 
     const metric = label => page.locator('dt', { hasText: new RegExp('^' + label + '$', 'u') })
         .locator('xpath=following-sibling::dd[1]');
     await expect(metric('Warranty Expiring in 30 Days')).toHaveText('0');
-    await expect(metric('Warranty Expiring in 60 Days')).toHaveText('0');
-    await expect(metric('SAMPLE Warranty Expiring in 30 Days')).toHaveText('0');
-    await expect(metric('SAMPLE Warranty Expiring in 60 Days')).toHaveText('1');
-    await expect(metric('Sample / Test Assets')).toHaveText('1');
-    const officialTrend = page.getByRole('region', { name: 'Warranty Expiry Trend', exact: true });
-    const sampleTrend = page.getByRole('region', { name: 'SAMPLE Warranty Expiry Trend', exact: true });
-    await expect(officialTrend.getByRole('listitem')).toHaveCount(1);
-    await expect(officialTrend.getByRole('listitem')).toContainText('Feb 2027');
-    await expect(sampleTrend.getByRole('listitem')).toHaveCount(1);
-    await expect(sampleTrend.getByRole('listitem')).toContainText('Jan 2027');
+    await expect(metric('Warranty Expiring in 60 Days')).toHaveText('1');
+    await expect(metric('Total Registered Assets')).toHaveText('2');
+    await expect(metric('Sample / Test Assets')).toHaveCount(0);
+    const trend = page.getByRole('region', { name: 'Warranty Expiry Trend', exact: true });
+    await expect(trend.getByRole('listitem')).toHaveCount(2);
+    await expect(trend.getByRole('listitem').filter({ hasText: 'Feb 2027' })).toBeVisible();
+    await expect(trend.getByRole('listitem').filter({ hasText: 'Jan 2027' })).toBeVisible();
 
     await page.goto('/dashboard/admin/physical-assets/reports');
     await page.getByRole('combobox', { name: 'Report', exact: true }).selectOption({ label: 'Warranty Expiry Report' });
-    const scopeFilter = page.getByRole('combobox', { name: 'Data scope', exact: true });
-    await expect(scopeFilter.locator('option:checked')).toHaveText('Official');
+    await expect(page.getByRole('combobox', { name: 'Data scope', exact: true })).toHaveCount(0);
     const report = page.getByRole('table', { name: 'Warranty Expiry Report' });
     const sampleRow = report.getByRole('row').filter({ hasText: 'DEMO-WAR-001' });
     const officialRow = report.getByRole('row').filter({ hasText: 'FX-WAR-OFFICIAL' });
     await expect(officialRow).toContainText('Fixture Official Support');
-    await expect(sampleRow).toHaveCount(0);
-    async function reportCsv(expectedFilename) {
-        const pending = page.waitForEvent('download');
-        await page.getByRole('button', { name: 'Excel CSV', exact: true }).click();
-        const exportFile = await pending;
-        expect(exportFile.suggestedFilename()).toBe(expectedFilename);
-        return readFileSync(await exportFile.path(), 'utf8');
-    }
-    const officialCsv = await reportCsv('assetcentral-official-warranty.csv');
-    expect(officialCsv).toContain('"OFFICIAL DATA"');
-    expect(officialCsv).toContain('FX-WAR-OFFICIAL');
-    expect(officialCsv).not.toContain('DEMO-WAR-001');
-
-    await scopeFilter.selectOption({ label: 'SAMPLE' });
+    await expect(sampleRow).toContainText('Fixture Hardware Support');
+    const pending = page.waitForEvent('download');
+    await page.getByRole('button', { name: 'Excel CSV', exact: true }).click();
+    const exported = await pending;
+    expect(exported.suggestedFilename()).toBe('assetcentral-warranty.csv');
+    const csv = readFileSync(await exported.path(), 'utf8');
+    expect(csv).toContain('FX-WAR-OFFICIAL');
+    expect(csv).toContain('DEMO-WAR-001');
+    expect(csv).not.toMatch(/OFFICIAL DATA|SAMPLE DATA/u);
     const window = page.getByRole('combobox', { name: 'Expiry window', exact: true });
     await window.selectOption({ label: 'Next 60 days' });
     await expect(sampleRow).toContainText('2027-01-22');
-    await expect(sampleRow).toContainText('Fixture Hardware Support');
     await expect(officialRow).toHaveCount(0);
-    const sampleCsv = await reportCsv('assetcentral-sample-warranty.csv');
-    expect(sampleCsv).toContain('"SAMPLE DATA"');
-    expect(sampleCsv).toContain('DEMO-WAR-001');
-    expect(sampleCsv).not.toContain('FX-WAR-OFFICIAL');
     await window.selectOption({ label: 'Next 30 days' });
     await expect(sampleRow).toHaveCount(0);
     expect(api.state.assets[0]).toMatchObject({ status: 'available', serialNumber: 'DEMO-WAR-001' });
@@ -849,7 +1312,7 @@ test('live MySQL data renders all five simplified Asset Masters tabs, the regist
     };
     await openWithRole(page, 'admin', 'register', api);
     const table = page.getByRole('table');
-    await expect(page.getByText('12 fictional test assets are included')).toBeVisible();
+    await expect(page.getByText(/fictional test assets are included/u)).toHaveCount(0);
     await expect(page.getByRole('status').filter({ hasText: /^12 assets$/ })).toBeVisible();
     const assigned = snapshot.items.filter(item => item.assignment);
     expect(assigned).toHaveLength(6);
@@ -860,24 +1323,24 @@ test('live MySQL data renders all five simplified Asset Masters tabs, the regist
         await page.getByRole('searchbox', { name: 'Search assets' }).fill(code);
         const row = table.getByRole('row').filter({ has: page.getByRole('rowheader', { name: code, exact: true }) });
         const cell = header => row.locator('th, td').nth(registerHeaders.indexOf(header));
-        await expect(row.getByText('SAMPLE', { exact: true })).toBeVisible();
+        await expect(row.getByText('SAMPLE', { exact: true })).toHaveCount(0);
         await expect(cell('Serial Number')).toHaveText(asset.serialNumber);
         for (const [header, key] of [['Owning Department', 'departmentName'], ['Owning Division', 'divisionName'], ['Owning BUH', 'buhName']]) {
             await expect(cell(header)).toHaveText(asset[key] ?? '\u2014');
         }
         await expect(cell('Status')).toHaveText(asset.assignment ? 'Assigned' : 'Available');
-        if (asset.assignment) await expect(cell('Employee').getByText('TEST', { exact: true })).toBeVisible();
+        if (asset.assignment) await expect(cell('Employee')).toContainText(asset.assignment.employeeName);
         else await expect(cell('Employee')).toHaveText('\u2014');
     }
     await page.getByRole('searchbox', { name: 'Search assets' }).fill('LAP-0001');
     await table.getByRole('button', { name: 'View LAP-0001' }).click();
     const detail = page.getByRole('dialog', { name: 'Latitude 5450' });
-    await expect(detail).toContainText('SAMPLE / TEST — fictional, not company data');
+    await expect(detail.getByText('Data class', { exact: true })).toHaveCount(0);
     await expect(detail).toContainText('SHRI OMKAR SYSTEMS');
-    await expect(detail).toContainText('TEST assignment of sample hardware — not genuine custody');
+    await expect(detail.getByText('Custody type', { exact: true })).toHaveCount(0);
     await expect(detail).toContainText('Research & Development (S)');
     await page.getByRole('button', { name: 'Close dialog' }).click();
-    await expect(page.getByText('Sample / Test Value (not official)', { exact: true })).toBeVisible();
+    await expect(page.getByText('Sample / Test Value (not official)', { exact: true })).toHaveCount(0);
 
     // Organization filters list every active Phase 1 master and cascade BUH → Division → Department by owning organization.
     const { organization, organizationUnits: units } = snapshot.lookups;
@@ -983,8 +1446,7 @@ test('live MySQL data renders all five simplified Asset Masters tabs, the regist
     await page.goto('/dashboard/admin/physical-assets/dashboard');
     const card = label => page.locator('dt', { hasText: label }).locator('xpath=following-sibling::dd[1]');
     await expect(card('Total Registered Assets')).toHaveText('12');
-    await expect(card('Sample / Test Assets')).toHaveText('12');
-    await expect(card('Sample / Test Purchase Value (not official)')).toContainText('5,52,000');
-    await expect(card(/^Total Purchase Value$/)).not.toContainText('5,52,000');
+    await expect(card('Sample / Test Assets')).toHaveCount(0);
+    await expect(card(/^Total Purchase Value$/)).toContainText('5,52,000');
     expect(writes).toEqual([]);
 });

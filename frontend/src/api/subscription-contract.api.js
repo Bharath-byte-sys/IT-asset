@@ -1,6 +1,7 @@
 import { apiClient } from './client.js';
 
 const subscriptionPath = id => '/subscriptions/' + encodeURIComponent(id);
+const statusRequestsPath = id => subscriptionPath(id) + '/status-change-requests';
 const documentPath = (id, documentId) => subscriptionPath(id) + '/documents/' + encodeURIComponent(documentId);
 const statuses = new Set(['draft', 'pending_approval', 'active', 'suspended', 'expired', 'cancelled', 'archived']);
 
@@ -46,6 +47,17 @@ export const contractApi = {
         const data = lifecycle(await mutation('post', subscriptionPath(id) + '/' + action, payload));
         if (data.status !== expected) throw new Error('The API did not confirm the new contract status.');
         return data;
+    },
+    async statusChangePreview(id, signal) {
+        const { data } = await apiClient.get(statusRequestsPath(id), { signal });
+        return lifecycle(data);
+    },
+    async requestStatusChange(id, payload) {
+        const data = await mutation('post', statusRequestsPath(id), payload);
+        const message = 'The API did not confirm the status-change request.';
+        const item = savedItem(data, message);
+        if (item.requestType !== 'status_change' || item.status !== 'pending') throw new Error(message);
+        return item;
     },
     documents(id, signal, context) {
         return getCollection(subscriptionPath(id) + '/documents', signal, context);

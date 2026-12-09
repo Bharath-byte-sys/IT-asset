@@ -8,6 +8,25 @@ const idOptions = { buhId: 'BUH', divisionId: 'Division', departmentId: 'Departm
 const supported = new Set([...Object.keys(idOptions), 'status', 'calendarYear', 'financialYear', 'month']);
 const yearPattern = /^(?:19\d{2}|[2-9]\d{3})$/u;
 const monthPattern = /^(?:0?[1-9]|1[0-2])$/u;
+const financialYearPattern = /^(\d{4})-(\d{2})$/u;
+// The organization reports on an April-March financial year (the same year the depreciation engine uses).
+const financialYearStartMonth = 4;
+
+function financialYearLabel(startYear) {
+  return startYear + '-' + String((startYear + 1) % 100).padStart(2, '0');
+}
+
+function financialYearRange(label) {
+  const startYear = Number(label.slice(0, 4));
+  const start = startYear + '-' + String(financialYearStartMonth).padStart(2, '0') + '-01';
+  const end = new Date(Date.UTC(startYear + 1, financialYearStartMonth - 1, 0)).toISOString().slice(0, 10);
+  return { start, end };
+}
+
+function financialYearOf(date) {
+  const year = Number(date.slice(0, 4));
+  return financialYearLabel(Number(date.slice(5, 7)) >= financialYearStartMonth ? year : year - 1);
+}
 
 function invalidDashboardFilter(message) {
   return new AuthError(400, 'INVALID_DASHBOARD_FILTER', message);
@@ -17,10 +36,17 @@ function readItDashboardQuery(query) {
   if (!query || typeof query !== 'object' || Array.isArray(query) || Object.keys(query).some(key => !supported.has(key))) {
     throw invalidDashboardFilter('The request includes an unsupported dashboard filter.');
   }
-  if (query.financialYear !== undefined) {
-    throw invalidDashboardFilter('The financial-year filter requires an approved financial calendar.');
-  }
   const filters = {};
+  if (query.financialYear !== undefined) {
+    const match = typeof query.financialYear === 'string' && query.financialYear.match(financialYearPattern);
+    if (!match || !yearPattern.test(match[1]) || (Number(match[1]) + 1) % 100 !== Number(match[2])) {
+      throw invalidDashboardFilter('Choose a valid financial year, such as 2026-27.');
+    }
+    if (query.calendarYear !== undefined || query.month !== undefined) {
+      throw invalidDashboardFilter('Choose either a financial year or a calendar year and month.');
+    }
+    filters.financialYear = query.financialYear;
+  }
   for (const [key, name] of Object.entries(idOptions)) {
     if (query[key] === undefined) continue;
     try {
@@ -57,6 +83,11 @@ function readItDashboardQuery(query) {
 }
 
 function resolveItDashboardPeriods(filters, asOf) {
+  if (filters.financialYear !== undefined) {
+    const { start, end } = financialYearRange(filters.financialYear);
+    const historical = { from: start, to: end < asOf ? end : asOf };
+    return { applied: { ...filters, ...historical }, historical };
+  }
   const year = filters.calendarYear ?? Number(asOf.slice(0, 4));
   let historical;
   if (filters.month !== undefined) {
@@ -89,4 +120,7 @@ function validateItDashboardOptions(filters, { buhs, divisions, departments, ven
   }
 }
 
-module.exports = { readItDashboardQuery, resolveItDashboardPeriods, validateItDashboardOptions };
+module.exports = {
+  financialYearLabel, financialYearOf, financialYearStartMonth, readItDashboardQuery, resolveItDashboardPeriods,
+  validateItDashboardOptions,
+};

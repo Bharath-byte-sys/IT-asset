@@ -73,12 +73,9 @@ const isCount = value => Number.isSafeInteger(value) && value >= 0;
 const validMoneyRows = rows => Array.isArray(rows) && rows.every(row => isCurrency(row?.currency) && isMoney(row.amount));
 const assetCountKeys = ['totalAssets', 'assignedAssets', 'availableAssets', 'underRepairAssets'];
 
-function validAssetReport(data) {
-    const kpis = data?.official?.kpis;
-    const charts = data?.official?.charts;
-    const reports = data?.official?.reports;
-    return ['ready', 'empty'].includes(data?.status) && typeof data.asOf === 'string' && isCount(data.warrantyWarningDays)
-        && kpis && assetCountKeys.every(key => isCount(kpis[key]))
+function validAssetSummary(summary) {
+    const { kpis, charts, reports } = summary ?? {};
+    return kpis && assetCountKeys.every(key => isCount(kpis[key]))
         && isCount(kpis.warrantyExpiringSoon) && isCount(kpis.warrantyNotRecorded)
         && validMoneyRows(kpis.procurementCost)
         && ['available', 'not_available'].includes(kpis.netBookValue?.status) && validMoneyRows(kpis.netBookValue.amounts)
@@ -86,9 +83,14 @@ function validAssetReport(data) {
             .every(key => Array.isArray(charts[key]) && charts[key].every(row => isCount(row?.count)))
         && validMoneyRows(charts.monthlyProcurement) && validMoneyRows(charts.maintenanceExpenditure)
         && reports && ['employeeAllocation', 'departmentInventory', 'divisionInventory', 'buhInventory', 'procurement', 'assets']
-            .every(key => Array.isArray(reports[key]))
-        // Sample/test hardware must arrive separately and must never be mixed into official rows.
-        && reports.assets.every(asset => asset?.isSample === false)
+            .every(key => Array.isArray(reports[key]));
+}
+
+function validAssetReport(data) {
+    return ['ready', 'empty'].includes(data?.status) && typeof data.asOf === 'string' && isCount(data.warrantyWarningDays)
+        && validAssetSummary(data.operational) && validAssetSummary(data.official)
+        && data.operational.reports.assets.length === data.operational.kpis.totalAssets
+        && data.official.reports.assets.every(asset => asset?.isSample === false)
         && data.sample && assetCountKeys.every(key => isCount(data.sample.counts?.[key]))
         && Array.isArray(data.sample.assets) && data.sample.assets.every(asset => asset?.isSample === true);
 }

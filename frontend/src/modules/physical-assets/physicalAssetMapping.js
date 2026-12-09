@@ -1,4 +1,7 @@
-import { capitalizationLabels, depreciationLabels, keyForLabel, sentenceLabel, storedValue, titleLabel, warrantyTypeLabels } from './physicalAssetData.js';
+import {
+    capitalizationLabels, depreciationLabels, keyForLabel, maintenanceCategories, maintenanceTypes,
+    sentenceLabel, storedValue, titleLabel, warrantyTypeLabels,
+} from './physicalAssetData.js';
 
 const blank = value => value ?? '';
 const idText = value => value == null ? '' : String(value);
@@ -31,7 +34,10 @@ export function mapLookups(lookups) {
         costCenters: (lookups.costCenters ?? []).map(row => ({ id: row.id, departmentId: row.departmentId, name: row.code + ' — ' + row.name })),
         vendors: (lookups.vendors ?? []).map(row => ({ id: row.id, name: row.name, code: row.code })),
         masters: {
-            specificationAttributes: masters.specificationAttributes ?? [],
+            specificationAttributes: (masters.specificationAttributes ?? []).map(row => ({
+                ...row, categoryId: idText(row.categoryId), status: sentenceLabel(row.status),
+                category: masters.categories.find(category => String(category.id) === String(row.categoryId))?.name ?? '',
+            })),
             categories: masters.categories.map(row => ({
                 id: row.id, code: row.code, name: row.name, parentId: idText(row.parentId), parent: blank(row.parentName),
                 description: blank(row.description), assetCodePrefix: blank(row.assetCodePrefix),
@@ -59,15 +65,18 @@ export function mapLookups(lookups) {
             })),
         },
         receiverName: blank(lookups.receiverName),
+        maintenanceTechnicians: (lookups.maintenanceTechnicians ?? []).map(row => ({
+            id: String(row.userId), employeeId: row.employeeId, name: row.name,
+        })),
         permissions: { masters: Boolean(lookups.actions?.masters), register: Boolean(lookups.actions?.register),
             assign: Boolean(lookups.actions?.assign), dispose: Boolean(lookups.actions?.dispose),
-            warranty: Boolean(lookups.actions?.warranty) },
+            warranty: Boolean(lookups.actions?.warranty), maintenance: Boolean(lookups.actions?.maintenance),
+            verification: Boolean(lookups.actions?.verification) },
     };
 }
 
 export function mapAsset(row) {
     const assignment = row.assignment;
-    const cost = amount(row.purchaseCost);
     return {
         id: row.assetCode, recordId: row.id, name: row.name,
         category: row.categoryName, categoryId: idText(row.categoryId),
@@ -75,12 +84,12 @@ export function mapAsset(row) {
         model: row.modelName, modelId: idText(row.modelId), modelNumber: blank(row.modelNumber),
         serialNumber: row.serialNumber, serviceTag: blank(row.serviceTag), internalTag: blank(row.internalTag), barcode: blank(row.barcode),
         description: blank(row.description), macAddress: blank(row.macAddress), ipAddress: blank(row.ipAddress),
-        configuration: blank(row.configuration),
+        configuration: blank(row.configuration), specificationOverrides: row.specifications ?? [],
         vendor: blank(row.vendorName), vendorId: idText(row.vendorId), poNumber: blank(row.purchaseOrderNumber),
         invoiceNumber: blank(row.invoiceNumber), purchaseDate: blank(row.purchaseDate), currency: row.currency || 'INR',
-        purchaseValue: cost,
-        // No depreciation is posted before the depreciation milestone, so book value equals the capitalized cost.
-        bookValue: amount(row.capitalizedCost) ?? cost,
+        purchaseValue: row.purchaseCost ?? null, capitalizedCost: row.capitalizedCost ?? null,
+        financialCurrency: row.currency ?? null,
+        bookValue: row.netBookValue ?? null, accumulatedDepreciation: row.accumulatedDepreciation ?? null,
         buh: blank(row.buhName), buhId: row.buhId, division: blank(row.divisionName), divisionId: row.divisionId,
         department: blank(row.departmentName), departmentId: row.departmentId,
         costCenter: row.costCenterCode ? row.costCenterCode + ' — ' + row.costCenterName : '', costCenterId: idText(row.costCenterId),
@@ -153,6 +162,43 @@ export function warrantyPayload(record, assetId) {
     };
 }
 
+function mapMaintenance(row) {
+    return {
+        id: idText(row.id), ticketNumber: row.ticketNumber, assetId: row.assetCode, assetRecordId: row.assetId,
+        assetName: row.assetName, serialNumber: row.serialNumber, isSample: Boolean(row.isSample),
+        maintenanceType: maintenanceTypes[row.maintenanceType], maintenanceTypeValue: row.maintenanceType,
+        issueCategory: maintenanceCategories[row.issueCategory], issueCategoryValue: row.issueCategory,
+        issue: row.issueDescription, reportedBy: blank(row.reportedByName), reportedByEmployeeId: idText(row.reportedByEmployeeId),
+        reportedDate: blank(row.reportedDate), technician: blank(row.technicianName), technicianUserId: idText(row.technicianUserId),
+        serviceProvider: blank(row.serviceProviderName), serviceProviderVendorId: idText(row.serviceProviderVendorId),
+        repairStartDate: blank(row.repairStartDate), repairCompletionDate: blank(row.repairCompletionDate),
+        warrantyClaim: Boolean(row.isWarrantyClaim), warrantyId: idText(row.warrantyId), resolution: blank(row.resolutionRemarks),
+        status: sentenceLabel(row.status), statusValue: row.status, readOnly: ['closed', 'rejected'].includes(row.status),
+        updatedAt: row.updatedAt, allowedStatuses: row.allowedStatuses, costs: row.costs ?? [],
+        parts: (row.parts ?? []).map(part => part.name + (Number(part.quantity) > 1 ? ' × ' + part.quantity : '')).join(', '),
+        statusHistory: (row.statusHistory ?? []).map(event => ({
+            ...event, status: sentenceLabel(event.status),
+        })),
+    };
+}
+
+function mapVerification(row) {
+    const discrepancyLabels = {
+        serial_mismatch: 'Serial number mismatch', location_mismatch: 'Location mismatch',
+        condition_mismatch: 'Condition mismatch', missing: 'Asset missing',
+    };
+    return {
+        id: idText(row.id), assetId: row.assetCode, assetName: row.assetName, isSample: Boolean(row.isSample),
+        stocktakeCode: row.stocktakeCode, date: row.verificationDate, verifiedAt: row.verifiedAt,
+        serialNumber: row.registeredSerialNumber ?? '', location: row.registeredLocationName ?? '',
+        observedSerialNumber: blank(row.observedSerialNumber), observedLocation: blank(row.observedLocationName),
+        condition: sentenceLabel(row.physicalCondition), status: sentenceLabel(row.result),
+        verifiedBy: blank(row.verifiedByName), notes: blank(row.findings),
+        discrepancies: (row.discrepancies ?? []).filter(item => item.type !== 'matched').map(item =>
+            discrepancyLabels[item.type] ?? sentenceLabel(item.type)).join(' · '),
+    };
+}
+
 export function mapRecords(records) {
     return {
         assignments: records.assignments.map(row => ({
@@ -167,6 +213,8 @@ export function mapRecords(records) {
         })),
         procurement: (records.procurements ?? []).map(mapProcurement),
         warranties: (records.warranties ?? []).map(mapWarranty),
+        maintenance: (records.maintenance ?? []).map(mapMaintenance),
+        stocktake: (records.stocktake ?? []).map(mapVerification),
         returns: records.returns.map(row => ({
             id: row.id, assignmentId: row.assignmentId, assetId: row.assetCode, assetRecordId: row.assetId, assetName: row.assetName,
             serialNumber: row.serialNumber, employee: row.employeeName, employeeId: row.employeeCode, date: row.returnDate,
@@ -194,6 +242,13 @@ export function masterPayload(group, record) {
         return {
             code: trimmed(record.code), name: trimmed(record.name), website: trimmed(record.website), contactEmail: trimmed(record.contactEmail),
             contactPhone: trimmed(record.contactPhone), supportInformation: trimmed(record.support), status,
+        };
+    }
+    if (group === 'specificationAttributes') {
+        return {
+            categoryId: nullable(record.categoryId), key: trimmed(record.key), label: trimmed(record.label), dataType: record.dataType,
+            unit: trimmed(record.unit), appliesTo: record.appliesTo, required: Boolean(record.required),
+            sortOrder: integer(record.sortOrder), status,
         };
     }
     if (group === 'models') {
@@ -227,6 +282,7 @@ export function assetPayload(values, { creating }) {
     payload.capitalizationStatus = values.capitalization === capitalizationLabels.not_capitalized ? 'not_capitalized' : 'pending';
     payload.depreciationMethod = Object.keys(depreciationLabels).find(key => depreciationLabels[key] === values.depreciationMethod) ?? null;
     payload.usefulLifeMonths = integer(values.usefulLifeMonths);
+    if (values.specifications?.length) payload.specifications = values.specifications;
     if (creating) payload.status = storedValue(values.status) ?? 'available';
     return payload;
 }

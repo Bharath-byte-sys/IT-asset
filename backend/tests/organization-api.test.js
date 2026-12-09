@@ -314,7 +314,7 @@ test('Organization list endpoints pass validated cascaded filters and require an
   ]);
 });
 
-test('Employee Master authorizes profile operations, rejects org changes in Edit and scopes allocation details', async t => {
+test('Employee Master authorizes profile and reviewed organization edits and scopes allocation details', async t => {
   const calls = [];
   const { request, grant } = await api(t, {
     async listEmployees(filters) { calls.push(['list', filters]); return employeeDirectory(); },
@@ -349,10 +349,26 @@ test('Employee Master authorizes profile operations, rejects org changes in Edit
     400, 'INVALID_ORGANIZATION_INPUT');
   await expectedError(await request('/employees/14', { ...edit, body: { ...edit.body, employmentStatus: 'inactive' } }),
     400, 'INVALID_ORGANIZATION_INPUT');
+  const transfer = { buhId: 1, divisionId: 2, departmentId: 9, expectedDepartmentId: 8,
+    effectiveDate: '2026-12-09', reason: ' Reviewed move ' };
+  assert.equal((await request('/employees/14', { ...edit, body: { ...edit.body, ...transfer } })).status, 200);
+  await expectedError(await request('/employees/14', { ...edit, body: { ...transfer, reason: '' } }),
+    400, 'INVALID_ORGANIZATION_INPUT');
+  await expectedError(await request('/employees/14', { ...edit, body: { ...transfer, buhId: null } }),
+    400, 'INVALID_ORGANIZATION_INPUT');
+  const firstAssignment = { designation: ' Specialist ', buhId: null, divisionId: 2, departmentId: 9, expectedDepartmentId: null };
+  assert.equal((await request('/employees/14', { ...edit, body: firstAssignment })).status, 200);
+  await expectedError(await request('/employees/14', { ...edit, token: readOnly, body: transfer }),
+    403, 'FORBIDDEN');
 
   for (const token of [admin, readOnly]) assert.equal((await request('/employees/14', { token })).status, 200);
   await expectedError(await request('/employees/14', { token: manager }), 403, 'FORBIDDEN');
   assert.equal((await request('/employees/managers?excludeId=14&q=Fixture', { token: readOnly })).status, 200);
+  const longEmail = 'a'.repeat(64) + '@' + ['b'.repeat(63), 'c'.repeat(63), 'd'.repeat(58), 'co'].join('.');
+  assert.equal(longEmail.length, 254);
+  assert.equal((await request('/employees/managers?q=' + encodeURIComponent(longEmail), { token: readOnly })).status, 200);
+  await expectedError(await request('/employees/managers?q=' + encodeURIComponent(longEmail + 'x'), { token: readOnly }),
+    400, 'INVALID_ORGANIZATION_INPUT');
   assert.equal((await request('/employees?status=inactive&page=2&pageSize=10&sort=workEmail&direction=desc', { token: readOnly })).status, 200);
   await expectedError(await request('/employees?pageSize=101', { token: readOnly }), 400, 'INVALID_ORGANIZATION_INPUT');
   await expectedError(await request('/employees?sort=unknown', { token: readOnly }), 400, 'INVALID_ORGANIZATION_INPUT');
@@ -365,13 +381,38 @@ test('Employee Master authorizes profile operations, rejects org changes in Edit
     ['create', { employeeCode: 'EMP-01', fullName: 'Employee Name', workEmail: 'employee@example.invalid',
       departmentId: 8, designation: null, reportingManagerId: 12, employmentStatus: 'active' }, 1],
     ['edit', 14, { fullName: 'Revised Name', designation: null }, 1],
+    ['edit', 14, { fullName: 'Revised Name', designation: null, organization: { ...transfer, reason: 'Reviewed move' } }, 1],
+    ['edit', 14, { designation: 'Specialist', organization: { buhId: null, divisionId: 2, departmentId: 9, expectedDepartmentId: null } }, 1],
     ['detail', 14, { includeAllocations: true }],
     ['detail', 14, { includeAllocations: false }],
     ['managers', { q: 'Fixture', excludeId: 14 }],
+    ['managers', { q: longEmail }],
     ['list', { status: 'inactive', sort: 'workEmail', direction: 'desc', page: 2, pageSize: 10 }],
     ['status', 14, false, 'Access suspended', 1],
     ['status', 14, true, null, 1],
   ]);
+});
+
+
+test('Employee profiles reject self, indirect cycles, archived and exited reporting managers before writing', async () => {
+  const employee = { id: 14, reporting_manager_employee_id: null };
+  const activeManager = { is_active: true, archived_at: null, exit_date: null };
+  const tx = {
+    async findEmployeeProfile(id) {
+      if (id === employee.id) return employee;
+      if (id === 15) return { ...activeManager, reporting_manager_employee_id: 16 };
+      if (id === 16) return { ...activeManager, reporting_manager_employee_id: employee.id };
+      if (id === 17) return { ...activeManager, archived_at: '2026-11-22', reporting_manager_employee_id: null };
+      if (id === 18) return { ...activeManager, exit_date: '2026-11-22', reporting_manager_employee_id: null };
+      return null;
+    },
+    async updateEmployeeProfile() { assert.fail('An invalid manager must not be written.'); },
+  };
+  const service = createOrganizationService({ transaction: work => work(tx) });
+  for (const [id, message] of [[14, /own reporting manager/u], [15, /reporting cycle/u],
+    [17, /active reporting manager/u], [18, /active reporting manager/u], [99, /active reporting manager/u]]) {
+    await assert.rejects(service.editEmployee(employee.id, { reportingManagerId: id }, 1), { status: 400, message });
+  }
 });
 
 test('Division ownership can fill an unassigned division and cannot move or clear an established owner', async (t) => {

@@ -15,6 +15,9 @@ export function changeDashboardFilter(filters, key, value) {
     const next = { ...filters, [key]: value };
     if (key === 'buhId') next.divisionId = '';
     if (key === 'buhId' || key === 'divisionId') next.departmentId = '';
+    // A financial year and a calendar year or month describe different periods, so choosing one clears the other.
+    if (key === 'financialYear' && value) { next.calendarYear = ''; next.month = ''; }
+    if ((key === 'calendarYear' || key === 'month') && value) next.financialYear = '';
     return next;
 }
 

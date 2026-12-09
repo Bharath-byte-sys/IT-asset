@@ -54,6 +54,28 @@ export const assetManagementSections = {
         columnLabels: { name: 'Model Name', status: 'Status' },
         initial: { status: 'Active' },
     },
+    specificationAttributes: {
+        title: 'Specification Attributes', item: 'Specification Attribute',
+        fields: [
+            master('categoryId', 'Category', 'categories', { required: true, displayKey: 'category', immutable: true }),
+            field('key', 'Key', 'text', { required: true, maxLength: 60, pattern: '[a-z][a-z0-9_]{0,59}', immutable: true }),
+            field('label', 'Label', 'text', { required: true, maxLength: 120 }),
+            field('dataType', 'Data type', 'select', { required: true, choices: [
+                { value: 'text', label: 'Text' }, { value: 'number', label: 'Number' },
+                { value: 'boolean', label: 'Boolean' }, { value: 'date', label: 'Date' },
+            ] }),
+            field('appliesTo', 'Applies to', 'select', { required: true, choices: [
+                { value: 'model', label: 'Model' }, { value: 'asset', label: 'Asset' },
+                { value: 'both', label: 'Model and asset' },
+            ] }),
+            field('unit', 'Unit', 'text', { maxLength: 20 }),
+            yes('required', 'Required'),
+            field('sortOrder', 'Display order', 'number', { min: 0, max: 65535, required: true }),
+            active,
+        ],
+        columns: ['label', 'categoryId', 'dataType', 'appliesTo', 'status'],
+        initial: { dataType: 'text', appliesTo: 'both', required: false, sortOrder: 0, status: 'Active' },
+    },
     locations: {
         title: 'Locations', item: 'Location',
         fields: [
@@ -81,50 +103,21 @@ export const assetManagementSections = {
         columns: ['assetId', 'provider', 'reference', 'startDate', 'endDate', 'coverageStatus'],
         initial: { type: 'Manufacturer' },
     },
-    amc: {
-        title: 'AMC contracts', item: 'AMC Contract',
-        fields: [
-            provider, reference, field('assetIds', 'Covered assets', 'multiselect', { source: 'assets' }),
-            startDate, endDate, field('renewalDate', 'Renewal date', 'date'),
-            money('contractValue', 'Contract value'),
-            field('frequency', 'Service frequency', 'select', { choices: ['Monthly', 'Quarterly', 'Semiannual', 'Annual', 'On demand'] }),
-            field('coverage', 'Coverage details', 'textarea'), document,
-        ],
-        columns: ['reference', 'provider', 'startDate', 'endDate', 'renewalDate', 'coverageStatus'],
-        initial: { frequency: 'Annual' },
-    },
+    amc: { title: 'AMC contracts' },
     maintenance: {
         title: 'Maintenance', item: 'Maintenance Request',
         fields: [
-            field('ticketNumber', 'Ticket number', 'text', required), asset,
-            field('issueCategory', 'Issue category', 'select', { choices: ['Repair', 'Preventive maintenance', 'Inspection', 'Other'], required: true }),
+            field('ticketNumber', 'Ticket number'), asset, field('serialNumber', 'Serial number'),
+            field('maintenanceType', 'Maintenance type'), field('issueCategory', 'Issue category'),
             field('issue', 'Issue description', 'textarea', required),
             field('reportedBy', 'Reported by'), field('reportedDate', 'Reported date', 'date', required),
             field('technician', 'Assigned technician'), field('serviceProvider', 'Service provider'),
             field('repairStartDate', 'Repair start date', 'date'), field('repairCompletionDate', 'Repair completion date', 'date'),
             money('cost', 'Repair cost'), field('parts', 'Parts replaced', 'textarea'),
             yes('warrantyClaim', 'Warranty claim'), field('resolution', 'Resolution remarks', 'textarea'),
-            field('status', 'Status', 'select', { choices: [
-                'Reported', 'Assigned', 'In progress', 'Awaiting parts', 'Awaiting vendor', 'Resolved', 'Closed', 'Rejected',
-            ], required: true }),
+            field('status', 'Status'),
         ],
         columns: ['ticketNumber', 'assetId', 'issue', 'reportedDate', 'cost', 'status'],
-        initial: { status: 'Reported', issueCategory: 'Repair' },
-    },
-    depreciation: {
-        title: 'Depreciation', item: 'Depreciation Preview',
-        fields: [
-            asset, field('method', 'Depreciation method', 'select', { choices: ['Straight line', 'Written-down value'] }),
-            money('cost', 'Capitalized cost', required), money('residualValue', 'Residual value', required),
-            field('usefulLife', 'Useful life (years)', 'number', { required: true, min: 1 }),
-            startDate, field('asOfDate', 'Calculate as of', 'date', required),
-            field('frequency', 'Frequency', 'select', { choices: ['Monthly', 'Annual'] }),
-            field('rate', 'Annual rate (%)', 'number', { min: 0.01, max: 100, step: '0.01', when: row => row.method === 'Written-down value' }),
-        ],
-        columns: ['assetId', 'method', 'asOfDate', 'accumulated', 'netBookValue', 'status'],
-        initial: { method: 'Straight line', frequency: 'Monthly', residualValue: 0 },
-        action: 'Save preview',
-        description: 'Compare depreciation estimates. Preview only: estimates are not posted.',
     },
     disposal: {
         title: 'Disposal', item: 'Disposal Request',
@@ -143,12 +136,33 @@ export const assetManagementSections = {
     },
 };
 
-export const masterSections = ['categories', 'manufacturers', 'models', 'locations', 'accessories'];
+const computerSpecificationExamples = [
+    { key: 'processor', label: 'Processor', dataType: 'text' },
+    { key: 'ram', label: 'RAM', dataType: 'number', unit: 'GB' },
+    { key: 'storage', label: 'Storage', dataType: 'text' },
+    { key: 'operating_system', label: 'Operating System', dataType: 'text' },
+];
+const screenSizeExample = { key: 'screen_size', label: 'Screen Size', dataType: 'number', unit: 'in' };
+
+export const specificationExamples = {
+    LAP: [...computerSpecificationExamples, screenSizeExample],
+    DSK: computerSpecificationExamples,
+    MON: [
+        screenSizeExample,
+        { key: 'resolution', label: 'Resolution', dataType: 'text' },
+        { key: 'panel_type', label: 'Panel Type', dataType: 'text' },
+    ],
+    NET: [
+        { key: 'port_count', label: 'Port Count', dataType: 'number' },
+        { key: 'throughput', label: 'Throughput', dataType: 'number', unit: 'Mbps' },
+        { key: 'device_type', label: 'Device Type', dataType: 'text' },
+    ],
+};
+
+export const masterSections = ['categories', 'manufacturers', 'models', 'locations', 'accessories', 'specificationAttributes'];
 
 export const managementExtras = {
     coverageStatus: field('coverageStatus', 'Coverage status'),
-    accumulated: money('accumulated', 'Accumulated depreciation'),
-    netBookValue: money('netBookValue', 'Estimated net book value'),
     netProceeds: money('netProceeds', 'Estimated net proceeds'),
     gainLoss: money('gainLoss', 'Estimated gain / loss'),
     status: active,

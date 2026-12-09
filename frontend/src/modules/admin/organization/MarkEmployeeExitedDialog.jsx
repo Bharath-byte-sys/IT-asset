@@ -1,5 +1,6 @@
 import { X } from 'lucide-react';
 import { useId, useLayoutEffect, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { organizationApi } from '../../../api/organization.api.js';
 
 export function MarkEmployeeExitedDialog({ employee, onClose, onSaved, handleSessionError }) {
@@ -51,6 +52,7 @@ export function MarkEmployeeExitedDialog({ employee, onClose, onSaved, handleSes
                 onClick={close} disabled={saving}><X size={20} aria-hidden="true"/></button>
             <h2 id={heading}>Mark Exited</h2>
             <p>{employee.fullName}</p>
+            <p>Resolve outstanding physical assets in <Link to="/dashboard/admin/physical-assets/clearance">Employee Exit Clearance</Link> before confirming exit.</p>
             <p>Outstanding license allocations are flagged for deallocation in the Exit Queue.</p>
             <form className="license-action-form" onSubmit={save}>
                 <fieldset disabled={saving}>

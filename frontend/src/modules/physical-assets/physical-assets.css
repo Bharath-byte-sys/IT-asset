@@ -152,6 +152,8 @@
 }
 
 .physical-assets .asset-form-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.physical-assets .asset-verification-findings { grid-column: 1 / -1; }
+.physical-assets .asset-verification-comparison { margin: 0; }
 
 .physical-assets .asset-category-advanced {
   margin-block: 16px;
@@ -278,8 +280,14 @@
 .physical-assets .asset-badge[data-state='Assigned'] {
   background: color-mix(in srgb, #3b82f6 15%, var(--ui-surface));
 }
-.physical-assets .asset-badge[data-state='Available'] {
+.physical-assets .asset-badge:is([data-state='Available'], [data-state='Matched']) {
   background: color-mix(in srgb, #22c55e 18%, var(--ui-surface));
+}
+.physical-assets .asset-badge[data-state='Mismatch'] {
+  background: color-mix(in srgb, #eab308 20%, var(--ui-surface));
+}
+.physical-assets .asset-badge[data-state='Missing'] {
+  background: color-mix(in srgb, #ef4444 22%, var(--ui-surface));
 }
 .physical-assets .asset-badge:is([data-state='Under Repair'], [data-state='Under Maintenance']) {
   background: color-mix(in srgb, #eab308 20%, var(--ui-surface));

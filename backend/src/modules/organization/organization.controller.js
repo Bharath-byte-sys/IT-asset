@@ -166,7 +166,7 @@ function createOrganizationController(service) {
     },
     async updateEmployee(request, response) {
       // Retain the original initial-assignment request shape for clients that explicitly send only a department.
-      if (request.body && Object.hasOwn(request.body, 'departmentId')) {
+      if (request.body && Object.keys(request.body).length === 1 && Object.hasOwn(request.body, 'departmentId')) {
         return assignEmployeeDepartment(request, response);
       }
       const item = await service.editEmployee(itemId(request), readEmployeeEdit(request.body),

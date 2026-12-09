@@ -4,7 +4,7 @@ const { AuthError } = require('../auth/auth.service.js');
 const { decimalText, readMoney } = require('../finance/cost-calculation.service.js');
 
 const statuses = ['pending', 'approved', 'rejected', 'returned', 'withdrawn'];
-const requestTypes = ['subscription', 'renewal'];
+const requestTypes = ['subscription', 'renewal', 'status_change'];
 const outcomes = Object.freeze({ approve: 'approved', reject: 'rejected', return: 'returned', withdraw: 'withdrawn' });
 const sorting = [
   'id', 'requestType', 'subscriptionName', 'vendorName', 'productName', 'requesterName', 'buhName', 'divisionName',
@@ -80,14 +80,14 @@ function readPolicyInput(body) {
   };
 }
 
-function readDecision(body, outcome) {
+function readDecision(body, outcome, { requireRemarks = false } = {}) {
   expectFields(body ?? {}, ['remarks']);
   const remarks = body?.remarks;
   if (remarks != null && (typeof remarks !== 'string' || Array.from(remarks.trim()).length > 255)) {
     throw invalid('Remarks are limited to 255 characters.');
   }
   const value = remarks?.trim() || null;
-  if (['rejected', 'returned'].includes(outcome) && (value == null || Array.from(value).length < 10)) {
+  if ((requireRemarks || ['rejected', 'returned'].includes(outcome)) && (value == null || Array.from(value).length < 10)) {
     throw invalid('Enter a reason of at least 10 characters.');
   }
   return value;

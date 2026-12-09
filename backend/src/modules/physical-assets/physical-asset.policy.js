@@ -6,7 +6,7 @@ const permissions = Object.freeze({
   masters: 'physical-assets.masters',
   register: 'physical-assets.register',
   assign: 'physical-assets.assign',
-  // Request, complete and cancel disposals (PRD Document 2 §5.15). Deciding needs a configured approver, never this grant.
+  // Requests and cancellations need this grant. Completion also requires IT Admin; decisions need a configured approver.
   dispose: 'physical-assets.dispose',
 });
 
@@ -15,7 +15,7 @@ const descriptions = Object.freeze({
   [permissions.masters]: 'Create and edit physical asset masters',
   [permissions.register]: 'Register and edit physical assets',
   [permissions.assign]: 'Assign physical assets to employees and record returns',
-  [permissions.dispose]: 'Request and complete physical asset disposals (approval by a configured approver)',
+  [permissions.dispose]: 'Request physical asset disposals and complete them as IT Admin',
 });
 
 // PRD Document 2 section 4: Admin has full access; IT Managers view, assign and return,

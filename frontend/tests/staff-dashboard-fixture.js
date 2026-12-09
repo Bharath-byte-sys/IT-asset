@@ -18,7 +18,8 @@ export function staffDashboardFixture(options = {}) {
         asOf,
         filters: { from: '2026-01-01', to: asOf, ...options.filters },
         filterOptions: {
-            financialYearStartMonth: null,
+            financialYearStartMonth: 4,
+            financialYears: ['2026-27', '2025-26'],
             calendarYears: [2025, 2026],
             buhs: [{ id: 7, name: 'Fixture BUH' }, { id: 10, name: 'Second BUH' }],
             divisions: [{ id: 8, name: 'Fixture Division', buhId: 7 }, { id: 11, name: 'Second Division', buhId: 10 }],

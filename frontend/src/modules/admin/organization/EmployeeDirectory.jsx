@@ -266,7 +266,9 @@ export function EmployeeDirectory() {
             {dialog?.mode === 'view' && <EmployeeDetailsDialog id={dialog.employee.id} developmentPreview={developmentPreview}
                 employeeCodesHidden={employeeCodesHidden} handleSessionError={handleSessionError} onClose={close}/>}
             {(dialog?.mode === 'add' || dialog?.mode === 'edit') && <EmployeeEditorDialog employee={dialog.employee}
-                departments={eligibleDepartments} defaultDepartmentId={query.departmentId} developmentPreview={developmentPreview}
+                organization={{ buhs, divisions, departments: eligibleDepartments }} organizationReady={organization.ready}
+                organizationError={organization.error} retryOrganization={organization.retry}
+                defaults={query} developmentPreview={developmentPreview}
                 employeeCodesHidden={employeeCodesHidden} handleSessionError={handleSessionError} onClose={close} onSaved={closeAfterSave}/>}
             {dialog?.mode === 'import' && <EmployeeImportDialog departments={eligibleDepartments} onClose={close}
                 onSaved={saved} handleSessionError={handleSessionError}/>}

@@ -7,6 +7,7 @@ const { draftRevision, packDraftNotes } = require('../src/modules/subscriptions/
 const { activateDemoLicensePurchase, activateOriginalDemoLicensePurchase, createSubscriptionPurchaseService } = require('../src/modules/subscriptions/subscription-purchase.service.js');
 
 const { openingPurchaseSource } = require('../src/modules/subscriptions/subscription-opening-source.js');
+const { purchaseReadiness } = require('../src/modules/subscriptions/purchase-readiness.js');
 
 const today = '2026-11-26';
 const demoFields = {
@@ -83,7 +84,7 @@ function fixture(t, options = {}) {
     }
     if (sql.includes('from `subscription_financial_history`')) return options.postedFinance;
     if (sql.includes('from `subscription_cost_allocation_rules`')) return options.costRules;
-    if (/from `subscription_(?:invoices|renewals|cost_allocations)`/u.test(sql)) return undefined;
+    if (/from `(?:approval_requests|subscription_(?:invoices|renewals|cost_allocations))`/u.test(sql)) return undefined;
     if (sql.includes('from `license_types`')) {
       assert.match(sql, /(?:for share|lock in share mode)$/u);
       assert.deepEqual(bindings, [8, 'active', 1]);
@@ -387,4 +388,36 @@ test('original demo activation refuses unrelated records, genuine finance and ch
   await assert.rejects(database.transaction(tx => activateDemoLicensePurchase(tx, 49, demoFields)),
     { code: 'LICENSE_PURCHASE_CONFLICT' });
   assert.deepEqual(state.writes, []);
+});
+
+test('ordinary purchase submission readiness excludes the later decision, supporting documents and invoice', () => {
+  const draft = { status: 'draft', ownerEmployeeId: 5, responsibleManagerUserId: 6, scopeType: 'organization',
+    planName: 'Confirmed plan', billingCycle: 'quarterly', startDate: today, billingStartDate: today, renewalDate: '2027-02-26',
+    purchaseDraft: { currency: 'INR', unitPrice: '100', verified: true, licenseTypeId: 8, purchasedQuantity: 3 } };
+  const policy = { policyState: 'configured', policyMode: 'always_required' };
+  const readiness = purchaseReadiness(draft, policy);
+  assert.deepEqual(readiness.submission, { complete: 13, total: 13, missing: 0 });
+  assert.deepEqual(readiness.items.filter(item => !item.done).map(item => [item.key, item.stage]),
+    [['documents', 'recordkeeping'], ['invoice', 'recordkeeping'], ['approval', 'decision']]);
+
+  const estimate = purchaseReadiness({ ...draft, purchaseDraft: null, sourceMonthlyEstimate: '100' }, policy);
+  assert.equal(estimate.submission.missing, 4);
+  assert.equal(estimate.items.find(item => item.key === 'price').done, false);
+  const pending = purchaseReadiness({ ...draft, status: 'pending_approval', purchaseDraft: null }, {
+    ...policy, approvalStatus: 'pending', submittedPurchase: { currency: 'INR', snapshot: { licenseTypeId: 8, purchasedQuantity: 3 } },
+  });
+  assert.equal(pending.submission.missing, 0);
+  assert.equal(pending.items.find(item => item.key === 'approval').done, false);
+});
+
+test('domain submission still requires an actual recorded invoice and matching evidence', () => {
+  const draft = { status: 'draft', ownerEmployeeId: 5, responsibleManagerUserId: 6, scopeType: 'organization',
+    billingCycle: 'one_time', startDate: today, endDate: '2027-02-26', seatlessPurchase: true,
+    purchaseDraft: { currency: 'INR', fixedPrice: '100', verified: true } };
+  const policy = { domain: true, policyState: 'configured', policyMode: 'always_required' };
+  const missing = purchaseReadiness(draft, policy);
+  assert.equal(missing.submission.missing, 2);
+  assert.deepEqual(missing.items.filter(item => item.stage === 'submission' && !item.done).map(item => item.key),
+    ['documents', 'invoice']);
+  assert.equal(purchaseReadiness(draft, { ...policy, invoiceCount: 1, invoiceEvidence: { number: 'fixture' } }).submission.missing, 0);
 });

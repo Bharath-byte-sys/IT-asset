@@ -348,9 +348,19 @@ function createDashboardFixtureApprovedPolicy(database) {
   };
 }
 
+// Monthly posting stays disabled until the organization records its accounting-policy approval reference
+// (COST_ALLOCATION_POSTING_APPROVAL_REFERENCE). Fixture references are never accepted from configuration.
+function createConfiguredApprovedPolicy(environment = process.env) {
+  return async () => {
+    const reference = environment.COST_ALLOCATION_POSTING_APPROVAL_REFERENCE?.trim();
+    if (!reference || reference.length > 120 || reference.startsWith(fixtureApprovalPrefix)) return null;
+    return { ...postingPolicy, approvalReference: reference };
+  };
+}
+
 function createCostAllocationService({
   database = getDatabase, repository = createCostAllocationRepository, calculator = loadCostAllocationPreview,
-  approvedPolicy = async () => null,
+  approvedPolicy = createConfiguredApprovedPolicy(),
 } = {}) {
   async function safe(operation) {
     try {
@@ -517,4 +527,4 @@ function createCostAllocationService({
   };
 }
 
-module.exports = { attributionRollups, createCostAllocationService, createDashboardFixtureApprovedPolicy };
+module.exports = { attributionRollups, createConfiguredApprovedPolicy, createCostAllocationService, createDashboardFixtureApprovedPolicy };

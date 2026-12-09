@@ -14,6 +14,7 @@ import {
 } from './subscriptionPresentation.js';
 import { SubscriptionDocuments } from '../../subscription-contract/SubscriptionDocuments.jsx';
 import { ContractLifecycle } from '../../subscription-contract/ContractLifecycle.jsx';
+import { SubscriptionStatusChange } from '../../subscription-contract/SubscriptionStatusChange.jsx';
 import { SubscriptionInvoices } from '../../subscription-contract/SubscriptionInvoices.jsx';
 import { SubscriptionAdjustments } from '../../subscription-contract/SubscriptionAdjustments.jsx';
 
@@ -335,6 +336,10 @@ export function SubscriptionDetailDialog({ record, columns, domain = false, onCl
                                 setFinanceRevision(value => value + 1);
                                 onLifecycleChanged?.();
                             }}/>}
+                        {!domain && workspace === 'manager' && ['draft', 'active', 'suspended', 'cancelled'].includes(item.status) &&
+                            <SubscriptionStatusChange subscriptionId={id} handleSessionError={handleSessionError}
+                                disabled={busy && busySection !== 'status-change'}
+                                onBusy={value => setBusySection(value ? 'status-change' : null)}/>}
                         {domain && <div inert={busy}>{approvalHistory}</div>}
                     </div>}
                     {tab === key && key === 'financial' && <div className="contract-stack">

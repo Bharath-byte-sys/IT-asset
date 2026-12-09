@@ -124,14 +124,14 @@ function readEmployeeTransfer(body) {
   };
 }
 
-function readFilters(query, permitted) {
+function readFilters(query, permitted, maxSearchLength = 200) {
   const filters = {};
   for (const key of permitted) {
     if (key !== 'q' && Object.hasOwn(query, key)) filters[key] = readId(query[key], key);
   }
   if (permitted.includes('q') && Object.hasOwn(query, 'q')) {
-    if (typeof query.q !== 'string' || Array.from(query.q.trim()).length > 200) {
-      throw invalid('Search must be at most 200 characters.');
+    if (typeof query.q !== 'string' || Array.from(query.q.trim()).length > maxSearchLength) {
+      throw invalid('Search must be at most ' + maxSearchLength + ' characters.');
     }
     filters.q = query.q.trim();
   }
@@ -206,7 +206,7 @@ function readEmployeeDirectoryFilters(query) {
 function readEmployeeManagerFilters(query) {
   const names = ['q', 'excludeId', 'page'];
   expectFields(query, names);
-  const filters = readFilters(query, names);
+  const filters = readFilters(query, names, 254);
   if (filters.page > 10000) throw invalid('Choose a reporting manager page of 10,000 or fewer.');
   return filters;
 }
@@ -258,9 +258,27 @@ function readEmployeeCreate(body) {
 }
 
 function readEmployeeEdit(body) {
-  expectFields(body, employeeProfileFields);
-  if (!Object.keys(body).length) throw invalid('Provide at least one employee profile field.');
-  return readEmployeeProfile(body);
+  const organizationFields = ['buhId', 'divisionId', 'departmentId', 'expectedDepartmentId', 'effectiveDate', 'reason'];
+  expectFields(body, [...employeeProfileFields, ...organizationFields]);
+  if (!Object.keys(body).length) throw invalid('Provide at least one employee field.');
+  const profile = readEmployeeProfile(body);
+  if (!organizationFields.some(field => Object.hasOwn(body, field))) return profile;
+
+  const destination = {
+    buhId: readId(body.buhId, 'BUH', true),
+    divisionId: readId(body.divisionId, 'Division'),
+    departmentId: readId(body.departmentId, 'Department'),
+    expectedDepartmentId: readId(body.expectedDepartmentId, 'Current department', true),
+  };
+  if (destination.expectedDepartmentId != null && destination.expectedDepartmentId !== destination.departmentId) {
+    return { ...profile, organization: readEmployeeTransfer({
+      ...destination, effectiveDate: body.effectiveDate, reason: body.reason,
+    }) };
+  }
+  if (Object.hasOwn(body, 'effectiveDate') || Object.hasOwn(body, 'reason')) {
+    throw invalid('Provide a transfer date and reason only when moving an employee from an existing department.');
+  }
+  return { ...profile, organization: destination };
 }
 
 function readEmployeeDeactivation(body) {

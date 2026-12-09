@@ -4,13 +4,13 @@ import './searchable-select.css';
 
 const defaultLabel = option => option.name ?? String(option.id);
 
-// One field to search and choose from a paged server list: type to filter, then pick an option.
-// `load(signal, { q, page })` must resolve to `{ items, pagination: { hasNext } }`.
+// One field to search and choose from a server list: type to filter, then pick an option.
+// `load(signal, { q, page })` returns `{ items }` and may include `pagination: { hasNext }`.
 // Optional `createOption: { label(text), onCreate(text) }` offers a last option to add what was typed when nothing matches it exactly.
 export function SearchableSelect({
     label, placeholder = 'Select an option', load, selected, onChange, optionLabel = defaultLabel,
     isOptionDisabled, handleSessionError, disabled = false, required = false, maxSearchLength = 100,
-    emptyMessage = 'No matching choices.', createOption, error,
+    emptyMessage = 'No matching choices.', clearOptionLabel = placeholder, createOption, error,
 }) {
     const id = useId();
     const listId = id + '-options';
@@ -27,7 +27,7 @@ export function SearchableSelect({
     const current = sameSearch?.page === request.page ? sameSearch : null;
     const loadingMore = Boolean(sameSearch && !current);
     const loadedItems = sameSearch?.items ?? [];
-    // Optional fields offer the placeholder as a way to clear the choice.
+    // Optional fields offer a choice to clear the current selection.
     const typed = open ? search.trim() : '';
     const exactMatch = loadedItems.some(item => optionLabel(item).trim().toLowerCase() === typed.toLowerCase()
         || String(item.name ?? '').trim().toLowerCase() === typed.toLowerCase());
@@ -35,7 +35,7 @@ export function SearchableSelect({
     const createChoice = creating ? { id: '__create', create: true } : null;
     const options = [...(!required && selected ? [null] : []), ...loadedItems, ...(createChoice ? [createChoice] : [])];
     const active = open ? options[activeIndex] : undefined;
-    const text = option => option?.create ? createOption.label(typed) : option ? optionLabel(option) : placeholder;
+    const text = option => option?.create ? createOption.label(typed) : option ? optionLabel(option) : clearOptionLabel;
     const lowerLabel = label.toLowerCase();
 
     useEffect(() => {
@@ -117,14 +117,16 @@ export function SearchableSelect({
 
     return <div className="searchable-select">
         <label htmlFor={id}>{label}</label>
-        <div className="searchable-select-control">
+        <div className="searchable-select-control" onBlur={event => {
+            if (!event.currentTarget.contains(event.relatedTarget)) close();
+        }}>
             <input id={id} ref={input} role="combobox" aria-autocomplete="list" autoComplete="off" required={required}
                 aria-invalid={error ? true : undefined} aria-describedby={error ? errorId : undefined}
                 aria-expanded={open} aria-controls={open ? listId : undefined}
                 aria-activedescendant={active !== undefined ? listId + '-' + activeIndex : undefined}
                 placeholder={placeholder} maxLength={maxSearchLength} disabled={disabled}
                 value={open ? search : selected ? optionLabel(selected) : ''}
-                onFocus={event => event.currentTarget.select()} onBlur={close} onKeyDown={handleKeys}
+                onFocus={event => event.currentTarget.select()} onKeyDown={handleKeys}
                 onClick={() => { if (!open) show(); }}
                 onChange={event => show(event.target.value)}/>
             <button type="button" tabIndex={-1} disabled={disabled} aria-label={(open ? 'Hide ' : 'Show ') + lowerLabel + ' choices'}
@@ -147,7 +149,10 @@ export function SearchableSelect({
                 </ul>
                 {!current && <p role="status">{loadingMore ? 'Loading more choices...' : 'Loading choices...'}</p>}
                 {current?.error && <p role="alert">{current.error}
-                    <button type="button" className="admin-records-button" onClick={() => setRequest({ ...request })}>
+                    <button type="button" className="admin-records-button" onClick={() => {
+                        input.current?.focus();
+                        setRequest({ ...request });
+                    }}>
                         Retry {lowerLabel}
                     </button></p>}
                 {current && !current.error && !loadedItems.length && !creating && <p role="status">{emptyMessage}</p>}

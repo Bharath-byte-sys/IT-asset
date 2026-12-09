@@ -2,9 +2,11 @@ import { Download, Eye, Pencil, Plus, Search, X } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
 import { ActionIconButton } from '../../components/common/ActionIconButton.jsx';
 import { AdminDataTable } from '../admin/records/AdminDataTable.jsx';
-import { AssetField, AssetFormSection } from './AssetRecordDialogs.jsx';
-import { assetManagementSections as sections, managementExtras, masterSections } from './AssetManagementConfig.js';
-import { today as utcToday } from './AssetReportingData.js';
+import { AssetField, AssetFormSection, SpecificationInput, specificationLabel, specificationDisplayValue } from './AssetRecordDialogs.jsx';
+import { assetManagementSections as sections, managementExtras, masterSections, specificationExamples } from './AssetManagementConfig.js';
+import { assetFinancialCurrency, maintenanceCostLabel, today as utcToday } from './AssetReportingData.js';
+import { AmcDirectory } from './AmcDirectory.jsx';
+import { MaintenanceRequestForm } from './MaintenanceRequestForm.jsx';
 
 const status = value => String(value ?? '').trim().toLowerCase();
 const amount = value => Math.round((Number(value) + Number.EPSILON) * 100) / 100;
@@ -12,7 +14,7 @@ const text = value => String(value ?? '').trim();
 const day = 86_400_000;
 const disposalCandidates = new Set(['Available', 'Retired', 'Damaged', 'Lost']);
 const masterIsActive = record => !record.status || status(record.status) === 'active';
-const currencyGroups = new Set(['maintenance', 'depreciation', 'disposal']);
+const currencyGroups = new Set(['disposal']);
 
 function currencyCode(value) {
     const code = text(value).toUpperCase();
@@ -65,16 +67,12 @@ function matchesCoverage(record, filter, group) {
     if (filter === 'All') return true;
     if (filter === 'Active' && group === 'warranties' && record.coverageStatus.startsWith('Expires')) return true;
     if (filter === 'Expires in 60 days') return record.coverageStatus.startsWith('Expires');
-    if (filter === 'Renewals due') {
-        return Boolean(record.renewalDate && (Date.parse(record.renewalDate) - Date.parse(today())) / day <= 60);
-    }
     return record.coverageStatus === filter;
 }
 
 function recordsFor(group, data, filter) {
     if (masterSections.includes(group)) return data.masters[group] ?? [];
     const records = data.records[group] ?? [];
-    if (group === 'amc') return records.map(record => ({ ...record, coverageStatus: coverageStatus(record) }));
     if (group !== 'warranties') return records;
 
     const current = utcToday();
@@ -85,14 +83,14 @@ function recordsFor(group, data, filter) {
     const coveredAssets = filter === 'Without warranty' ? currentCoverage : recorded;
     const uncovered = data.assets.filter(asset => status(asset.status) !== 'disposed' && !coveredAssets.has(asset.id))
         .map(asset => ({
-            id: 'uncovered-' + asset.id, assetId: asset.id, isSample: asset.isSample,
+            id: 'uncovered-' + asset.id, assetId: asset.id,
             withoutWarranty: true, readOnly: true, coverageStatus: 'Without warranty',
         }));
     return filter === 'Without warranty' ? uncovered : [...covered, ...uncovered];
 }
 
 function rowName(record, assets) {
-    return record.name || record.ticketNumber || record.reference
+    return record.name || record.label || record.ticketNumber || record.reference
         || assets.find(asset => asset.id === record.assetId)?.name || record.assetId || String(record.id);
 }
 
@@ -106,8 +104,11 @@ function valueFor(field, record, assets) {
         return asset ? asset.id + ' · ' + asset.name : value || '—';
     }
     if (field.type === 'checkbox') return value ? 'Yes' : 'No';
+    const choiceLabel = field.choices?.find(choice => typeof choice === 'object' && choice.value === value)?.label;
+    if (choiceLabel != null) return choiceLabel;
+    if (field.key === 'cost' && Array.isArray(record.costs)) return maintenanceCostLabel(record.costs) || '—';
     if (field.key === 'modelNumber' && !value) return record.code || '—';
-    if (value == null || value === '') return '—';
+    if (value == null || value === '') return ['bookValue', 'gainLoss'].includes(field.key) ? 'N/A' : '—';
     if (field.money && Number.isFinite(Number(value))) return formatMoney(Number(value), recordCurrency(record, assets));
     return value;
 }
@@ -134,15 +135,15 @@ function excludedParentIds(items, recordId) {
 }
 
 function choicesFor(field, record, data, group) {
-    if (field.choices) return field.choices.map(choice => ({ value: choice, label: choice }));
+    if (field.choices) return field.choices.map(choice => typeof choice === 'string' ? { value: choice, label: choice } : choice);
     if (field.source === 'assets') {
         return data.assets.filter(asset => {
             if (asset.id === record.assetId || record.assetIds?.includes(asset.id)) return true;
             if (group === 'disposal') return disposalCandidates.has(asset.status) && !asset.employee;
-            return group !== 'maintenance' || !['Disposed', 'Retired', 'Lost'].includes(asset.status);
+            return true;
         }).map(asset => ({
             value: asset.id,
-            label: asset.id + ' · ' + asset.name + (group === 'warranties' && asset.isSample ? ' (SAMPLE)' : ''),
+            label: asset.id + ' · ' + asset.name,
         }));
     }
     const masters = data.masters[field.source] ?? [];
@@ -154,7 +155,7 @@ function choicesFor(field, record, data, group) {
 }
 
 function ManagementField({ field, record, group, data, change, disabled, currency, onFile }) {
-    const { key, label, type, required, min, max, step, money, maxLength } = field;
+    const { key, label, type, required, min, max, step, money, maxLength, pattern } = field;
     const value = record[key] ?? '';
     const options = (type === 'select' || type === 'multiselect') ? choicesFor(field, record, data, group) : [];
     const labelId = useId();
@@ -164,7 +165,8 @@ function ManagementField({ field, record, group, data, change, disabled, currenc
     return <label className="asset-field">
         <span id={labelId}>{money ? label + ' (' + currency + ')' : label}</span>
         {type === 'textarea' && <textarea {...input} rows={3} maxLength={maxLength ?? 1000}/>}
-        {type === 'checkbox' && <input type="checkbox" {...accessibility} checked={Boolean(value)} onChange={event => change(key, event.currentTarget.checked)}/>}
+        {type === 'checkbox' && <input type="checkbox" {...accessibility} disabled={disabled} checked={Boolean(value)}
+            onChange={event => change(key, event.currentTarget.checked)}/>}
         {type === 'select' && <select {...input}>
             <option value="">{required ? 'Choose ' + label.toLowerCase() : 'Select if applicable'}</option>
             {value && !options.some(option => option.value === value) && <option value={value}>{record[field.displayKey] || value}</option>}
@@ -187,54 +189,20 @@ function ManagementField({ field, record, group, data, change, disabled, currenc
         {!['textarea', 'checkbox', 'select', 'multiselect', 'file'].includes(type) && <input type={type} {...input}
             min={type === 'number' ? min ?? 0 : undefined} max={max}
             step={type === 'number' ? step ?? (money ? '0.01' : '1') : undefined}
-            maxLength={type === 'text' ? maxLength ?? 150 : undefined}/>}
+            pattern={pattern} maxLength={type === 'text' ? maxLength ?? 150 : undefined}/>}
     </label>;
-}
-
-function completedMonths(start, finish) {
-    if (!start || !finish || start > finish) return null;
-    const [firstYear, firstMonth, firstDay] = start.split('-').map(Number);
-    const [lastYear, lastMonth, lastDay] = finish.split('-').map(Number);
-    return Math.max(0, (lastYear - firstYear) * 12 + lastMonth - firstMonth - Number(lastDay < firstDay));
-}
-
-function depreciationPreview(record) {
-    const months = completedMonths(record.startDate, record.asOfDate);
-    const cost = Number(record.cost);
-    const residual = Number(record.residualValue);
-    const usefulLife = Number(record.usefulLife);
-    const rate = Number(record.rate);
-    if (!Number.isFinite(cost) || record.cost === '' || !Number.isFinite(residual) || residual > cost
-        || !Number.isFinite(usefulLife) || usefulLife < 1 || months == null || !record.method || !record.frequency) return null;
-
-    const elapsedMonths = Math.min(months, usefulLife * 12);
-    const accountedMonths = record.frequency === 'Annual' ? Math.floor(elapsedMonths / 12) * 12 : elapsedMonths;
-    if (record.method === 'Written-down value' && (!rate || rate <= 0 || rate > 100)) return null;
-
-    const remaining = record.method === 'Written-down value'
-        ? cost * (1 - rate / 100) ** (accountedMonths / 12)
-        : cost - (cost - residual) * (accountedMonths / (usefulLife * 12));
-    const netBookValue = amount(Math.max(residual, remaining));
-    return { elapsedMonths: accountedMonths, accumulated: amount(cost - netBookValue), netBookValue };
 }
 
 function disposalPreview(record) {
     if (!record.assetId) return null;
     const netProceeds = amount(Number(record.saleValue || 0) - Number(record.charges || 0));
-    return { netProceeds, gainLoss: amount(netProceeds - Number(record.bookValue || 0)) };
+    const hasBookValue = record.bookValue != null && record.bookValue !== '' && Number.isFinite(Number(record.bookValue));
+    return { netProceeds, gainLoss: hasBookValue ? amount(netProceeds - Number(record.bookValue)) : null };
 }
 
 function validate(group, record, previous, data) {
     if (record.startDate && record.endDate && record.endDate < record.startDate) return 'End date must be on or after the start date.';
-    if (record.repairStartDate && record.repairCompletionDate && record.repairCompletionDate < record.repairStartDate) {
-        return 'Repair completion cannot be earlier than the repair start.';
-    }
-    if (group === 'depreciation' && !depreciationPreview(record)) {
-        return 'Check the dates, useful life, residual value, and any annual depreciation rate.';
-    }
     if (!masterSections.includes(group)) {
-        if (group === 'maintenance' && (data.records.maintenance ?? []).some(item =>
-            item.id !== previous?.id && status(item.ticketNumber) === status(record.ticketNumber))) return 'This ticket number is already in use.';
         if (group === 'disposal' && previous?.assetId !== record.assetId && (data.records.disposal ?? []).some(item => item.assetId === record.assetId)) {
             return 'This asset already has a disposal request in this session.';
         }
@@ -249,7 +217,7 @@ const specificationValues = record => new Map((record?.specifications ?? []).map
 function modelAttributes(data, model) {
     const saved = specificationValues(model);
     return (data.masters.specificationAttributes ?? []).filter(attribute =>
-        String(attribute.categoryId) === String(model.categoryId) &&
+        String(attribute.categoryId) === String(model.categoryId) && attribute.appliesTo !== 'asset' &&
         (masterIsActive(attribute) || saved.has(String(attribute.id))));
 }
 
@@ -264,25 +232,14 @@ function changedSpecifications(attributes, values, saved) {
         .filter(spec => spec.value !== (previous.get(String(spec.attributeId)) ?? null));
 }
 
-const attributeLabel = attribute => attribute.label + (attribute.unit ? ' (' + attribute.unit + ')' : '');
-const booleanChoices = [{ id: 'true', name: 'Yes' }, { id: 'false', name: 'No' }];
-
 function ModelSpecificationFields({ attributes, record, requireValues, update }) {
     if (!record.categoryId) return null;
     const saved = specificationValues(record);
     return <AssetFormSection title="Specifications">
         {attributes.length === 0 && <p>No model specifications are configured for this category.</p>}
-        {attributes.map(attribute => {
-            const id = String(attribute.id);
-            const disabled = !masterIsActive(attribute);
-            const isBoolean = attribute.dataType === 'boolean';
-            const type = isBoolean ? undefined : attribute.dataType;
-            return <AssetField key={id} label={attributeLabel(attribute)} type={type} disabled={disabled}
-                required={!disabled && requireValues && attribute.required} value={saved.get(id) ?? ''}
-                choices={isBoolean ? booleanChoices : undefined} maxLength={type === 'text' ? 500 : undefined}
-                step={type === 'number' ? 'any' : undefined}
-                onChange={event => update(attribute.id, event.currentTarget.value)}/>;
-        })}
+        {attributes.map(attribute => <SpecificationInput key={attribute.id} attribute={attribute}
+            disabled={!masterIsActive(attribute)} required={masterIsActive(attribute) && requireValues && attribute.required}
+            value={saved.get(String(attribute.id)) ?? ''} onChange={value => update(attribute.id, value)}/>)}
     </AssetFormSection>;
 }
 
@@ -294,9 +251,8 @@ function ModelSpecificationDetails({ data, record }) {
         {attributes.length ? <dl className="admin-records-details">
             {attributes.map(attribute => {
                 const value = saved.get(String(attribute.id));
-                const display = attribute.dataType === 'boolean'
-                    ? booleanChoices.find(choice => choice.id === String(value))?.name ?? value : value;
-                return <div key={attribute.id}><dt>{attributeLabel(attribute)}</dt><dd>{display ?? '\u2014'}</dd></div>;
+                return <div key={attribute.id}><dt>{specificationLabel(attribute)}</dt>
+                    <dd>{specificationDisplayValue(attribute, value)}</dd></div>;
             })}
         </dl> : <p>No model specifications are configured for this category.</p>}
     </section>;
@@ -304,8 +260,6 @@ function ModelSpecificationDetails({ data, record }) {
 
 function initialRecord(group, record) {
     const initial = { ...sections[group].initial, ...record };
-    if (group === 'maintenance' && !record) initial.reportedDate = today();
-    if (group === 'depreciation') initial.asOfDate ??= today();
     if (group === 'disposal' && !record) initial.date = today();
     return initial;
 }
@@ -374,10 +328,13 @@ function GroupForm({ group, record, initialAssetId, data, actions, onClose, pend
     const basicFields = config.basicFields ? fields.filter(field => config.basicFields.includes(field.key)) : fields;
     const advancedFields = fields.filter(field => !basicFields.includes(field));
     const attributes = group === 'models' ? modelAttributes(data, values) : [];
+    const examples = group === 'specificationAttributes' && !record
+        ? specificationExamples[data.masters.categories.find(category => String(category.id) === values.categoryId)?.code] ?? []
+        : [];
     const specificationChanges = changedSpecifications(attributes, values, record);
     const selectedAsset = data.assets.find(asset => asset.id === values.assetId);
     const currency = recordCurrency(values, data.assets);
-    const preview = group === 'depreciation' ? depreciationPreview(values) : group === 'disposal' ? disposalPreview(values) : null;
+    const preview = group === 'disposal' ? disposalPreview(values) : null;
 
     function change(key, value) {
         setError('');
@@ -386,25 +343,24 @@ function GroupForm({ group, record, initialAssetId, data, actions, onClose, pend
             if (key === 'assetId' && currencyGroups.has(group)) {
                 const asset = data.assets.find(item => item.id === value);
                 const savedCurrency = record?.assetId === value ? currencyCode(record.currency) : null;
-                next.currency = savedCurrency ?? currencyCode(asset?.currency);
+                const assetCurrency = assetFinancialCurrency(asset);
+                next.currency = savedCurrency ?? assetCurrency;
                 const nextCurrency = recordCurrency(next, data.assets);
                 if (recordCurrency(current, data.assets) !== nextCurrency) {
-                    if (group === 'maintenance') next.cost = '';
-                    if (group === 'depreciation') next.residualValue = asset?.residualValue ?? 0;
                     if (group === 'disposal') Object.assign(next, { saleValue: 0, charges: 0 });
                 }
-                if (group === 'depreciation') {
-                    next.cost = asset?.purchaseValue ?? '';
-                    next.startDate = asset?.purchaseDate ?? '';
-                }
                 if (group === 'disposal') {
-                    const previews = (data.records.depreciation ?? []).filter(item =>
-                        item.assetId === value && recordCurrency(item, data.assets) === nextCurrency);
-                    next.bookValue = previews.at(-1)?.netBookValue ?? asset?.bookValue ?? asset?.purchaseValue ?? '';
+                    next.bookValue = assetCurrency && assetCurrency === nextCurrency ? asset?.bookValue ?? '' : '';
                 }
             }
             return next;
         });
+    }
+
+    function selectExample(key) {
+        const example = examples.find(option => option.key === key);
+        if (example) setValues(current => ({ ...current, ...example, unit: example.unit ?? '' }));
+        setError('');
     }
 
     function updateSpecification(attributeId, value) {
@@ -444,11 +400,6 @@ function GroupForm({ group, record, initialAssetId, data, actions, onClose, pend
             } else {
                 if (currencyGroups.has(group)) next.currency = currency;
                 if (group === 'disposal') Object.assign(next, disposalPreview(next), { status: 'Draft' });
-                if (group === 'depreciation') Object.assign(next, depreciationPreview(next), { status: 'Preview' });
-                if (group === 'maintenance') {
-                    next.statusHistory = record?.statusHistory ?? [];
-                    if (record?.status !== next.status) next.statusHistory = [...next.statusHistory, { status: next.status, date: today() }];
-                }
                 actions.saveRecord(group, next);
             }
             onClose(true, next.assetId);
@@ -460,13 +411,16 @@ function GroupForm({ group, record, initialAssetId, data, actions, onClose, pend
     }
 
     function renderField(field) {
-        const assetLocked = field.key === 'assetId' && (isWarranty && warrantyId != null || group === 'maintenance' && record);
+        const assetLocked = field.key === 'assetId' && isWarranty && warrantyId != null;
         return <ManagementField key={field.key} field={field} record={values} group={group} data={data}
-            change={change} currency={currency} disabled={Boolean(assetLocked || isWarranty && pending)}
+            change={change} currency={currency} disabled={Boolean(assetLocked || isWarranty && pending || field.immutable && record)}
             onFile={isWarranty ? file => { setWarrantyFile(file); setError(''); } : undefined}/>;
     }
 
     return <form onSubmit={submit}>
+        {examples.length > 0 && <AssetField label="Specification example" value=""
+            choices={examples.map(example => ({ id: example.key, name: example.label }))}
+            placeholder="Choose an example or enter your own" onChange={event => selectExample(event.currentTarget.value)}/>}
         <div className="asset-form-grid">{basicFields.map(renderField)}</div>
         {advancedFields.length > 0 && <details className="asset-category-advanced"
             onInvalid={event => { event.currentTarget.open = true; }}>
@@ -476,11 +430,11 @@ function GroupForm({ group, record, initialAssetId, data, actions, onClose, pend
         {group === 'models' && <ModelSpecificationFields
             attributes={attributes} record={values} update={updateSpecification}
             requireValues={!record || String(record.categoryId) !== String(values.categoryId) || specificationChanges.length > 0}/>}
-        {selectedAsset?.serialNumber && ['maintenance', 'disposal'].includes(group) && <p>Serial number: {selectedAsset.serialNumber}</p>}
+        {selectedAsset?.serialNumber && group === 'disposal' && <p>Serial number: {selectedAsset.serialNumber}</p>}
         {preview && <dl className="admin-records-details" aria-live="polite">
             {Object.entries(preview).map(([key, value]) => <div key={key}>
                 <dt>{managementExtras[key]?.label || 'Months included'}</dt>
-                <dd>{managementExtras[key]?.money ? formatMoney(value, currency) : value}</dd>
+                <dd>{value == null ? 'N/A' : managementExtras[key]?.money ? formatMoney(value, currency) : value}</dd>
             </div>)}
         </dl>}
         {error && <p role="alert" className="organization-form-error">{error}</p>}
@@ -499,7 +453,8 @@ function ManagementDialog({ group, data, actions, selection, onClose }) {
     const heading = useId();
     const dialog = useRef(null);
     const [pending, setPending] = useState(false);
-    const dismissDisabled = group === 'warranties' && pending;
+    const isMaintenance = group === 'maintenance';
+    const dismissDisabled = (group === 'warranties' || isMaintenance) && pending;
     useEffect(() => {
         const element = dialog.current;
         if (element.showModal) element.showModal();
@@ -525,9 +480,6 @@ function ManagementDialog({ group, data, actions, selection, onClose }) {
                     {detailFields.map(field => <div key={field.key}>
                         <dt>{field.label}</dt><dd>{valueFor(field, record, data.assets)}</dd>
                     </div>)}
-                    {group === 'warranties' && <div>
-                        <dt>Data classification</dt><dd>{record.isSample ? 'SAMPLE / TEST' : 'Official asset'}</dd>
-                    </div>}
                     {subcategories.length > 0 && <div>
                         <dt>Subcategories</dt><dd>{subcategories.map(category => category.name).join(', ')}</dd>
                     </div>}
@@ -536,10 +488,14 @@ function ManagementDialog({ group, data, actions, selection, onClose }) {
                 {group === 'models' && <ModelSpecificationDetails data={data} record={record}/>}
                 {group === 'maintenance' && record.statusHistory?.length > 0 && <section>
                     <h3>Status history</h3>
-                    <ul>{record.statusHistory.map((event, index) => <li key={index}>{event.date} · {event.status}</li>)}</ul>
+                    <ul>{record.statusHistory.map((event, index) => <li key={index}>
+                        {event.date} · {event.status}{event.remarks ? ' · ' + event.remarks : ''}
+                    </li>)}</ul>
                 </section>}
                 <button type="button" className="asset-button" onClick={() => onClose(false)}>Close</button>
-            </> : <GroupForm group={group} record={record} initialAssetId={initialAssetId}
+            </> : isMaintenance ? <MaintenanceRequestForm record={record} data={data} actions={actions} onClose={onClose}
+                pending={pending} setPending={setPending}/>
+                : <GroupForm group={group} record={record} initialAssetId={initialAssetId}
                 data={data} actions={actions} onClose={onClose} pending={pending} setPending={setPending}/>}
         </div>
     </dialog>;
@@ -555,13 +511,13 @@ function ManagementDirectory({ group, data, actions, canEdit }) {
     const columns = fieldsFor(config, config.columns);
     const searchFields = masterSections.includes(group) ? config.fields : columns;
     const search = status(query);
-    const hasCoverage = ['warranties', 'amc'].includes(group);
+    const hasCoverage = group === 'warranties';
+    const persisted = masterSections.includes(group) || ['warranties', 'maintenance'].includes(group);
     const visible = recordsFor(group, data, filter).filter(record =>
         (!hasCoverage || matchesCoverage(record, filter, group))
         && (searchFields.some(field => status(valueFor(field, record, data.assets)).includes(search))
             || (group === 'categories' && status(record.assetCodePrefix).includes(search))));
-    const coverageFilters = ['All', 'Active', 'Expires in 30 days', 'Expires in 60 days', 'Expired',
-        ...(group === 'warranties' ? ['Upcoming', 'Without warranty'] : ['Renewals due'])];
+    const coverageFilters = ['All', 'Active', 'Expires in 30 days', 'Expires in 60 days', 'Expired', 'Upcoming', 'Without warranty'];
 
     function open(selection) {
         setSaved(false);
@@ -600,8 +556,7 @@ function ManagementDirectory({ group, data, actions, canEdit }) {
                 </select>
             </label>}
         </div>
-        {saved && <p role="status">{masterSections.includes(group) || group === 'warranties'
-            ? config.item + ' saved.' : 'Preview entry saved for this session.'}</p>}
+        {saved && <p role="status">{persisted ? config.item + ' saved.' : 'Preview entry saved for this session.'}</p>}
         {visible.length ? <AdminDataTable headingId={heading} columns={[...columns.map(field => config.columnLabels?.[field.key] ?? field.label), 'Actions']}
             paginationKey={[group, query, filter].join('/')}>
             {visible.map(record => <tr key={record.id}>
@@ -609,8 +564,6 @@ function ManagementDirectory({ group, data, actions, canEdit }) {
                     {['status', 'coverageStatus'].includes(field.key)
                         ? <span className="asset-badge">{valueFor(field, record, data.assets)}</span>
                         : valueFor(field, record, data.assets)}
-                    {group === 'warranties' && field.key === 'assetId' && record.isSample
-                        && <span className="asset-sample-badge">SAMPLE</span>}
                 </td>)}
                 <td><div className="admin-records-actions">
                     {canEdit && record.withoutWarranty
@@ -623,8 +576,7 @@ function ManagementDirectory({ group, data, actions, canEdit }) {
                 </div></td>
             </tr>)}
         </AdminDataTable> : <p className="asset-empty">{query || filter !== 'All' ? 'No records match your filters.'
-            : masterSections.includes(group) || group === 'warranties'
-                ? 'No ' + config.title.toLowerCase() + ' yet.' : 'No preview entries in this session.'}</p>}
+            : persisted ? 'No ' + config.title.toLowerCase() + ' yet.' : 'No preview entries in this session.'}</p>}
         {selection && <ManagementDialog group={group} data={data} actions={actions} selection={selection} onClose={close}/>}
     </section>;
 }
@@ -640,8 +592,8 @@ export function AssetManagement({ page, data, actions, canEdit, canEditWarranty 
             {tabs.map(tab => <button key={tab} type="button" aria-pressed={group === tab}
                 className={'asset-button' + (group === tab ? ' asset-button--primary' : '')} onClick={() => selectTab(tab)}>{sections[tab].title}</button>)}
         </div>}
-        {group === 'amc' && <p className="asset-sample-notice">AMC preview entries are kept for this session.</p>}
-        <ManagementDirectory key={group} group={group} data={data} actions={actions}
-            canEdit={group === 'warranties' ? canEditWarranty : canEdit}/>
+        {group === 'amc' ? <AmcDirectory api={actions.amcApi} data={data}/>
+            : <ManagementDirectory key={group} group={group} data={data} actions={actions}
+                canEdit={group === 'warranties' ? canEditWarranty : canEdit}/>}
     </>;
 }

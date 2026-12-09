@@ -82,6 +82,9 @@ async function fixture(page, { manager = false, unconfigured = false } = {}) {
         if (path === '/licenses/types') return json({
             items: [{ id: 71, code: 'named', name: 'Named user', status: 'active' }],
         });
+        if (path === '/subscriptions/52/status-change-requests' && method === 'GET') {
+            return json({ error: { code: 'STATUS_CHANGE_SCHEMA_UNAVAILABLE', message: 'This fixture uses the purchase approval schema.' } }, 503);
+        }
         if (path === '/subscriptions/52/approval-history') {
             return json({ items: state.requests.map(view) });
         }
@@ -287,6 +290,8 @@ test('Authorized Admin approves only the pending request, and blank remarks rema
     const { home, state } = await fixture(page);
     await page.goto(home + section + '?requestId=101');
     const request = dialog(page);
+    await expect(request.getByRole('button', { name: 'Approve', exact: true })).toBeInViewport();
+    await expect(request.getByRole('button', { name: 'Reject', exact: true })).toBeInViewport();
     await request.getByRole('button', { name: 'Approve', exact: true }).click();
     await request.getByRole('button', { name: 'Confirm Approve', exact: true }).click();
     await expect(request.getByText('Request approved.', { exact: true })).toBeVisible();

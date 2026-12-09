@@ -365,3 +365,54 @@ Paths are relative to `/api/v1`. Changes require CSRF and a full session.
 | GET | `/approvals/notifications` | Recipient's own Approval Requests inbox. |
 | POST | `/approvals/notifications/:id/read` | Recipient of the notification. |
 | POST | `/renewals/terms/:termId/submit` | Authorized renewal reviewer with the applicable submission grant. |
+
+## Status change migration and production recovery
+
+`20261209000001_add_subscription_status_approvals.cjs` extends `approval_requests.request_type` to `status_change`.
+The revised target check accepts this type with a subscription ID and NULL renewal and term foreign keys.
+The revised amount check requires NULL amount and currency for status changes and preserves the existing validated values for purchase and renewal requests.
+The immutable request snapshot holds current and requested status, action, reason, effective date, and the values used to detect changes before approval.
+The existing policy revision identifies the authority configuration when submitted. The decision path rechecks current configured authority.
+
+The migration changes one table and creates zero tables or columns. It retains the pending-target unique key, existing foreign keys, state check, audit links and triggers.
+`approval_history`, `approval_decision_makers`, `app_settings`, `audit_logs`, and `notification_logs` keep their existing schema.
+The migration was verified on MySQL 8.0.46 and depends on the existing `20261127110001_create_approval_workflow.cjs` migration.
+
+### Request and decision
+
+An IT Manager with `subscriptions.view`, `subscriptions.update`, and `requests.submit` can preview or submit via
+`GET /subscriptions/:id/status-change-requests` or `POST /subscriptions/:id/status-change-requests`. Submission requires CSRF.
+A pending request leaves the subscription status in effect. The existing decision routes require a configured Admin
+other than the requester and decision remarks for both approval and rejection. The existing requester withdrawal also applies.
+
+Suspend and resume take effect when approved. Cancellation uses the current UTC date, and approval must occur on that date.
+Approval locks the subscription and its pools, checks the reviewed status, term, seat counts, and applicable financial periods,
+and commits the transition and audit history together. If circumstances have changed, reject the stale request and have
+the Manager submit a fresh one. Neither the subscription transition nor the approval rewrites posted costs or revokes existing allocations.
+
+### Applying on production
+
+Apply only after explicit production authorization.
+
+1. Schedule maintenance and pause API writers and background jobs. Segregate the production connection from any isolated test credentials.
+2. Confirm `SELECT DATABASE()` returns `it_asset_management`, the expected approval migration is recorded, and the legacy approval constraints and triggers are present.
+3. Take a timestamped full backup using the approved MySQL backup procedure. Include all 79 tables, data, triggers, routines, events and migration history. Record its checksum and verify restore to a separate schema or server before proceeding.
+4. With the authorized production environment selected, from `backend` run only the named migration.
+
+```powershell
+npx.cmd knex migrate:up 20261209000001_add_subscription_status_approvals.cjs --knexfile knexfile.cjs --env development
+```
+
+5. Check `SHOW CREATE TABLE approval_requests`, the migration record, constraint and trigger definitions, table count, and existing approval/history counts. Then deploy the matching backend and frontend together. Check the purchase and renewal queues with read-only queries and verify the new request type is available in the UI before restoring writes.
+
+### Rollback and recovery
+
+Pause writers and jobs again. Before the first status-change request is saved, use the guarded down migration from `backend`.
+
+```powershell
+npx.cmd knex migrate:down 20261209000001_add_subscription_status_approvals.cjs --knexfile knexfile.cjs --env development
+```
+
+The down migration refuses once any status-change request exists. Immutable history and linked audit and notification records remain intact.
+After first use, recover with a compatible forward fix. If a restore is required, restore the verified backup into a separate recovery schema or server and reconcile later writes using approved point-in-time recovery before cutover.
+MySQL implicitly commits DDL. If the migration runner reports a failure, compare the actual approval table definition and migration ledger with the verified baseline or upgraded definition before retrying.

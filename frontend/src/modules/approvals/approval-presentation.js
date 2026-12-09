@@ -5,7 +5,7 @@ export const approvalStatuses = {
     pending: 'Pending', approved: 'Approved', rejected: 'Rejected', returned: 'Returned', withdrawn: 'Withdrawn',
 };
 
-export const approvalTypes = { subscription: 'New subscription', renewal: 'Renewal' };
+export const approvalTypes = { subscription: 'New subscription', renewal: 'Renewal', status_change: 'Subscription status change' };
 
 export const approvalActions = {
     submit: 'Submitted', submitted: 'Submitted', resubmit: 'Resubmitted', resubmitted: 'Resubmitted',

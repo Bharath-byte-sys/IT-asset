@@ -7,6 +7,7 @@
 
 const { buhDisplayLabelSql } = require('../organization/buh-display-label.js');
 const { sumMoney } = require('../finance/cost-calculation.service.js');
+const { withCurrentAssetDepreciation } = require('../physical-assets/asset-depreciation-projection.js');
 const { restrictToOrganizationGrants } = require('./business-dashboard-scope.js');
 
 const WARRANTY_WARNING_DAYS = 30;
@@ -53,14 +54,7 @@ function scopedAssets(db, grants, { buhId, divisionId, departmentId } = {}) {
 }
 
 async function loadAssetRows(db, grants, filters, { hideEmployeeCodes }) {
-  const latestValidDepreciation = db('asset_depreciation_entries as de')
-    .select('de.closing_book_value')
-    .whereRaw('de.asset_id = a.id')
-    .where('de.status', 'posted')
-    .whereNull('de.reversal_of_entry_id')
-    .orderBy('de.period_end', 'desc').orderBy('de.id', 'desc')
-    .limit(1);
-  return scopedAssets(db, grants, filters)
+  const query = scopedAssets(db, grants, filters)
     .innerJoin('asset_categories as c', 'c.id', 'a.category_id')
     .innerJoin('manufacturers as m', 'm.id', 'a.manufacturer_id')
     .innerJoin('asset_models as md', 'md.id', 'a.model_id')
@@ -80,17 +74,17 @@ async function loadAssetRows(db, grants, filters, { hideEmployeeCodes }) {
       'ed.department_name as employee_department_name', 'ev.division_name as employee_division_name',
       db.raw(buhDisplayLabelSql(db, { buh: 'eb', hideEmployeeCodes }) + ' AS employee_buh_name'),
       db('asset_warranties as w').max('w.end_date').whereRaw('w.asset_id = a.id').where('w.status', 'active').as('warranty_end'),
-      latestValidDepreciation.as('net_book_value'),
     )
     .orderBy('a.asset_code').orderBy('a.id');
+  return withCurrentAssetDepreciation(db, query);
 }
 
-async function loadMaintenanceExpenditure(db, grants, filters) {
-  const officialAssets = scopedAssets(db, grants, filters).where('a.data_class', '<>', SAMPLE_CLASS)
-    .whereRaw("NOT (COALESCE(a.notes, '') LIKE ? AND COALESCE(a.serial_number, '') LIKE ?)", ['[SAMPLE DATA]%', 'DEMO-%'])
-    .select('a.id');
+async function loadMaintenanceExpenditure(db, grants, filters, { officialOnly = false } = {}) {
+  const assets = scopedAssets(db, grants, filters).select('a.id');
+  if (officialOnly) assets.where('a.data_class', '<>', SAMPLE_CLASS)
+    .whereRaw("NOT (COALESCE(a.notes, '') LIKE ? AND COALESCE(a.serial_number, '') LIKE ?)", ['[SAMPLE DATA]%', 'DEMO-%']);
   return db('maintenance_costs as mc')
-    .whereIn('mc.asset_id', officialAssets)
+    .whereIn('mc.asset_id', assets)
     .where('mc.recovered_from_warranty', false)
     .select('mc.currency', db.raw("DATE_FORMAT(mc.incurred_on, '%Y-%m') AS month"))
     .sum('mc.amount as amount')
@@ -109,6 +103,12 @@ function moneyTotals(rows) {
     .map(([currency, amounts]) => ({ currency, amount: sumMoney(amounts) }));
 }
 
+function purchaseTotals(assets, complete) {
+  const amounts = assets.map(asset => ({ currency: asset.currency, amount: asset.purchaseCost }));
+  if (complete && amounts.some(row => row.amount == null || !/^[A-Z]{3}$/u.test(row.currency))) return [];
+  return moneyTotals(amounts);
+}
+
 function statusCounts(assets) {
   return {
     totalAssets: assets.length,
@@ -120,7 +120,7 @@ function statusCounts(assets) {
 
 // Net book value exists only when every asset in the set has a posted, unreversed depreciation entry.
 function netBookValue(assets) {
-  const valued = assets.filter(asset => asset.netBookValue != null);
+  const valued = assets.filter(asset => asset.netBookValue != null && /^[A-Z]{3}$/u.test(asset.currency));
   if (!assets.length || valued.length !== assets.length) {
     return { status: 'not_available', amounts: [], assetsWithDepreciation: valued.length, assetsInScope: assets.length };
   }
@@ -153,7 +153,7 @@ function monthly(assets, month, value) {
   return [...groups].sort(([a], [b]) => a.localeCompare(b)).flatMap(([key, rows]) => value(key, rows));
 }
 
-function inventory(assets, levels) {
+function inventory(assets, levels, completePurchases) {
   const groups = new Map();
   for (const asset of assets) {
     const key = [...levels.map(level => asset[level.id]), asset.categoryId].join('|');
@@ -164,7 +164,7 @@ function inventory(assets, levels) {
     ...Object.fromEntries(levels.flatMap(level => [[level.id, asset[level.id]], [level.name, asset[level.name]]])),
     categoryName: asset.categoryName,
     ...statusCounts(rows),
-    purchaseValue: moneyTotals(rows.map(row => ({ currency: row.currency, amount: row.purchaseCost }))),
+    purchaseValue: purchaseTotals(rows, completePurchases),
     netBookValue: netBookValue(rows),
   })).sort((a, b) => levels.map(level => String(a[level.name] ?? '').localeCompare(String(b[level.name] ?? '')))
     .find(order => order !== 0) ?? a.categoryName.localeCompare(b.categoryName));
@@ -182,7 +182,7 @@ function toAsset(row, { hideEmployeeCodes }) {
     divisionId: row.division_id == null ? null : Number(row.division_id), divisionName: row.division_name ?? null,
     buhId: row.buh_id == null ? null : Number(row.buh_id), buhName: row.buh_name ?? null,
     warrantyEndDate: isoDate(row.warranty_end),
-    netBookValue: sample ? null : money(row.net_book_value),
+    netBookValue: row.net_book_value ?? null, accumulatedDepreciation: row.accumulated_depreciation ?? null,
     assignment: row.assignment_id == null ? null : {
       employeeId: row.employee_id == null ? null : Number(row.employee_id),
       employeeCode: hideEmployeeCodes ? null : row.employee_code ?? null,
@@ -200,13 +200,14 @@ function toAsset(row, { hideEmployeeCodes }) {
 async function loadBusinessPhysicalAssets(db, grants, filters = {}, { hideEmployeeCodes = false } = {}) {
   const [[{ today }]] = await db.raw("SELECT DATE_FORMAT(UTC_DATE(), '%Y-%m-%d') AS today");
   const warningEnd = addDays(today, WARRANTY_WARNING_DAYS);
-  const [rows, maintenanceRows] = await Promise.all([
+  const [rows, maintenanceRows, officialMaintenanceRows] = await Promise.all([
     loadAssetRows(db, grants, filters, { hideEmployeeCodes }),
     loadMaintenanceExpenditure(db, grants, filters),
+    loadMaintenanceExpenditure(db, grants, filters, { officialOnly: true }),
   ]);
   const assets = rows.map(row => toAsset(row, { hideEmployeeCodes }));
   const official = assets.filter(asset => !asset.isSample);
-  const sample = assets.filter(asset => asset.isSample);
+  const sample = assets.filter(asset => asset.isSample).map(asset => ({ ...asset, netBookValue: null, accumulatedDepreciation: null }));
   const warrantyState = asset => {
     if (!asset.warrantyEndDate) return 'not_recorded';
     if (asset.warrantyEndDate < today) return 'expired';
@@ -221,13 +222,13 @@ async function loadBusinessPhysicalAssets(db, grants, filters = {}, { hideEmploy
     buh: [{ id: 'buhId', name: 'buhName' }],
   };
   const withWarranty = asset => ({ ...asset, warrantyStatus: warrantyState(asset) });
-  // One summary builder, so OFFICIAL and illustrative SAMPLE figures are computed identically but never combined.
-  const summarize = (group, maintenance) => ({
+  // The operational summary covers the authorized inventory. Accounting-facing figures remain scoped by data class.
+  const summarize = (group, maintenance, completePurchases = false) => ({
     kpis: {
       ...statusCounts(group),
       warrantyExpiringSoon: group.filter(asset => warrantyState(asset) === 'expiring').length,
       warrantyNotRecorded: group.filter(asset => warrantyState(asset) === 'not_recorded').length,
-      procurementCost: moneyTotals(group.map(asset => ({ currency: asset.currency, amount: asset.purchaseCost }))),
+      procurementCost: purchaseTotals(group, completePurchases),
       netBookValue: netBookValue(group),
     },
     charts: {
@@ -235,8 +236,7 @@ async function loadBusinessPhysicalAssets(db, grants, filters = {}, { hideEmploy
       departments: countBy(group, 'departmentId', 'departmentName'),
       divisions: countBy(group, 'divisionId', 'divisionName'),
       monthlyProcurement: monthly(group, asset => asset.purchaseDate?.slice(0, 7), (month, group) =>
-        moneyTotals(group.map(asset => ({ currency: asset.currency, amount: asset.purchaseCost })))
-          .map(total => ({ month, ...total }))),
+        purchaseTotals(group, completePurchases).map(total => ({ month, ...total }))),
       acquisitionTrend: monthly(group, asset => asset.purchaseDate?.slice(0, 7), (month, group) => [{ month, count: group.length }]),
       warrantyExpiryTrend: monthly(group, asset => {
         const month = asset.warrantyEndDate?.slice(0, 7);
@@ -250,9 +250,9 @@ async function loadBusinessPhysicalAssets(db, grants, filters = {}, { hideEmploy
           ...assignment, assetCode, modelName, manufacturerName, serialNumber, categoryName,
         }))
         .sort((a, b) => String(a.employeeName ?? '').localeCompare(String(b.employeeName ?? '')) || a.assetCode.localeCompare(b.assetCode)),
-      departmentInventory: inventory(group, levels.department),
-      divisionInventory: inventory(group, levels.division),
-      buhInventory: inventory(group, levels.buh),
+      departmentInventory: inventory(group, levels.department, completePurchases),
+      divisionInventory: inventory(group, levels.division, completePurchases),
+      buhInventory: inventory(group, levels.buh, completePurchases),
       procurement: group.filter(asset => asset.purchaseDate)
         .map(({ assetCode, assetName, categoryName, manufacturerName, modelName, purchaseDate, currency, purchaseCost,
           departmentName, divisionName }) => ({
@@ -268,7 +268,8 @@ async function loadBusinessPhysicalAssets(db, grants, filters = {}, { hideEmploy
     status: official.length ? 'ready' : 'empty',
     asOf: today,
     warrantyWarningDays: WARRANTY_WARNING_DAYS,
-    official: summarize(official, maintenanceRows),
+    operational: summarize(assets, maintenanceRows, true),
+    official: summarize(official, officialMaintenanceRows),
     // Fictional hardware is listed apart and never summed into official figures.
     sample: {
       label: 'SAMPLE / TEST',

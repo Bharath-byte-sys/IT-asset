@@ -4,6 +4,7 @@ const { officialOnly } = require('../finance/financial-data-class.js');
 const { isDeepStrictEqual } = require('node:util');
 const { getDatabase } = require('../../config/database.js');
 const { AuthError } = require('../auth/auth.service.js');
+const { assertNoPendingStatusChange } = require('../approvals/approvals.repository.js');
 const { readPortfolioMode } = require('../dashboard/portfolio-filters.js');
 const { writeAuditEvent } = require('../audit/audit.service.js');
 const { calculatePurchaseAmounts, decimalText, periodInputs, readMoney, readPurchaseDate, validateRenewalDate,
@@ -461,6 +462,7 @@ function createRenewalService({ database = getDatabase } = {}) {
       const input = readCompletion(body);
       return safe(async trx => {
         const { row, pools } = await lockRenewal(trx, termId, input.revision, true);
+        await assertNoPendingStatusChange(trx, row.subscriptionId);
         const linked = await findRenewalApproval(trx, row);
         const { canDecideApproval } = require('../approvals/approvals.service.js');
         if (!await canDecideApproval(trx, actor, { lock: true })) {

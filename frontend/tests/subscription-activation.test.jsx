@@ -48,6 +48,7 @@ function openRegister({ role = 'admin', types = licenseTypes, canActivate = true
             preparePurchase: preparePurchase || Boolean(row.importedPurchase), submit: approvalAvailable, approvalPolicy, canReviewPurchase,
         } } };
         if (path === '/licenses/types') return { data: { items: types } };
+        if (path === '/subscriptions/lookups/buhs') return { data: { items: [{ id: 1, status: 'active', name: 'Fixture BUH' }] } };
         if (path === '/auth/csrf') return { data: { csrfToken: 'purchase-csrf' } };
         throw new Error('Unexpected fixture GET ' + path);
     });
@@ -224,6 +225,44 @@ it('follows the saved Draft actions and loads no type choices when purchase is n
     expect(get.mock.calls.some(([path]) => path === '/licenses/types')).toBe(false);
 });
 
+it('explains missing purchase requirements individually without saving or submitting the Draft', async () => {
+    const browser = userEvent.setup();
+    const { patch, post } = openRegister({ role: 'it_manager', approvalAvailable: true, item: {
+        ...draft, ownerEmployeeId: null, ownerName: null, responsibleManagerUserId: null, responsibleManagerName: null,
+        scopeType: 'unassigned', startDate: null, billingStartDate: null, billingCycle: null,
+        sourceCost: { currency: 'INR', monthlyAmount: '100' },
+    } });
+    const dialog = await openEditor(browser);
+    await dialog.findByRole('option', { name: 'Named user' });
+    await browser.click(dialog.getByRole('button', { name: 'Submit for Approval' }));
+    expect(dialog.getByRole('combobox', { name: 'Subscription owner' })).toHaveAccessibleDescription('Select the subscription owner.');
+    expect(dialog.getByRole('combobox', { name: 'Responsible IT manager' })).toHaveAccessibleDescription('Select the responsible IT manager.');
+    expect(dialog.getByLabelText('Organizational scope')).toHaveAccessibleDescription('Select the organizational scope.');
+    expect(dialog.getByLabelText('Subscription start date')).toHaveAccessibleDescription('Enter the subscription start date.');
+    expect(dialog.getByLabelText('Billing start date')).toHaveAccessibleDescription('Enter the billing start date.');
+    expect(dialog.getByLabelText('Billing cycle')).toHaveAccessibleDescription('Select the contractual billing cycle.');
+    expect(dialog.getByLabelText('Plan name')).toHaveAccessibleDescription('Enter the plan name.');
+    expect(dialog.getByLabelText('License type')).toHaveAccessibleDescription('Select an active license type.');
+    expect(dialog.getByLabelText('Purchased quantity')).toHaveAccessibleDescription(/Enter a whole purchased quantity/u);
+    expect(dialog.getByLabelText('Unit price')).toHaveAccessibleDescription('Enter the verified unit price.');
+    expect(dialog.getByLabelText('Effective date (UTC)')).toHaveAccessibleDescription(/Enter a purchase effective date/u);
+    expect(dialog.getByRole('checkbox', { name: /verified the purchase details/u })).toHaveAccessibleDescription(/Confirm the price/u);
+    await browser.selectOptions(dialog.getByLabelText('Organizational scope'), 'department');
+    const submit = dialog.getByRole('button', { name: 'Submit for Approval' });
+    expect(submit).toBeEnabled();
+    await browser.click(submit);
+    expect(dialog.getByLabelText('BUH', { exact: true })).toHaveAccessibleDescription('Select a BUH for this scope.');
+    expect(dialog.getByLabelText('Division', { exact: true })).toHaveAccessibleDescription('Select a Division for this scope.');
+    expect(dialog.getByLabelText('Department', { exact: true })).toHaveAccessibleDescription('Select a Department for this scope.');
+    await browser.selectOptions(dialog.getByLabelText('Organizational scope'), 'unassigned');
+    expect(patch).not.toHaveBeenCalled();
+    expect(post).not.toHaveBeenCalled();
+    await browser.click(dialog.getByRole('button', { name: 'Save as Draft' }));
+    expect(await screen.findByText('Subscription draft saved.')).toBeVisible();
+    expect(patch).toHaveBeenCalledOnce();
+    expect(post).not.toHaveBeenCalled();
+});
+
 it('submits for approval from the IT Manager form without offering activation', async () => {
     const browser = userEvent.setup();
     const { post } = openRegister({ role: 'it_manager', approvalAvailable: true });
@@ -233,6 +272,8 @@ it('submits for approval from the IT Manager form without offering activation', 
     fireEvent.change(dialog.getByLabelText('Renewal date'), { target: { value: '2099-01-01' } });
     await browser.click(dialog.getByRole('button', { name: 'Submit for Approval' }));
     expect(await screen.findByText('Subscription submitted for approval.')).toBeVisible();
+    expect(screen.getByRole('link', { name: /Request #10.*Pending/u })).toHaveAttribute('href',
+        '/dashboard/it-manager/subscriptions/approval-requests?requestId=10');
     expect(post).toHaveBeenCalledExactlyOnceWith('/subscriptions/42/submit', expect.objectContaining({
         revision: savedRevision, licenseTypeId: 5, purchasedQuantity: 2, unitPrice: '12.50', currency: 'USD',
     }), { headers: { 'X-CSRF-Token': 'purchase-csrf' } });

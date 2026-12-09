@@ -21,17 +21,73 @@ const supportingDocument = {
     documentType: 'financial_adjustment', relatedRecordId: period.id, originalFilename: 'Correction Evidence.pdf',
 };
 
-async function useContractFixture(page, role) {
+function replyStatusChange(route, { path, method, url, admin, state, requests }) {
+    const json = (value, status = 200) => route.fulfill({ status, json: value });
+    const pending = requests.find(item => item.status === 'pending');
+    const impact = { licensePools: 1, assignedSeats: 1, pendingReservations: 1,
+        renewalDate: '2025-01-31', financialPeriods: [{ ...period, monthlyEquivalent: period.totalAmount }],
+        financialThroughDate: cancellationDate };
+    const view = item => ({ ...item, actions: item.status === 'pending'
+        ? admin ? { approve: true, reject: true } : { withdraw: true } : {} });
+    if (path === '/subscriptions/42/status-change-requests' && method === 'GET') {
+        return json({ status: state.status, impact, effectiveDate: cancellationDate,
+            actions: { suspend: !pending && state.status === 'active', reactivate: !pending && state.status === 'suspended',
+                cancel: !pending && ['active', 'suspended'].includes(state.status) },
+            pendingRequestId: pending?.id, blockedReason: pending ? 'A status change is already pending.' : null });
+    }
+    if (path === '/subscriptions/42/status-change-requests') {
+        expect(admin).toBe(false);
+        expect(route.request().headers()['x-csrf-token']).toBe('contract-test-csrf');
+        const { action, reason, effectiveDate } = route.request().postDataJSON();
+        const id = String(requests.length + 13);
+        const requestedStatus = { suspend: 'suspended', reactivate: 'active', cancel: 'cancelled' }[action];
+        const submittedAt = cancellationDate + 'T09:00:00Z';
+        const item = { ...contract, id, subscriptionId: contract.id, requestType: 'status_change', status: 'pending',
+            requestedAmount: null, currency: null, requesterName: 'Contract Manager', submittedAt,
+            snapshot: { currentStatus: state.status, requestedStatus, action, reason, effectiveDate, impact },
+            history: [{ id: id + '1', actorName: 'Contract Manager', action: 'submitted', newStatus: 'pending', occurredAt: submittedAt }] };
+        requests.push(item);
+        return json({ item: view(item), subscriptionStatus: state.status }, 201);
+    }
+    if (path === '/approvals/notifications') return json({ items: [], unreadCount: 0 });
+    if (path === '/approvals') {
+        const items = requests.filter(item => !url.searchParams.get('requestType') ||
+            item.requestType === url.searchParams.get('requestType'));
+        return json({ items: items.map(view), actions: { statusChange: true },
+            summary: { total: requests.length, pending: pending ? 1 : 0 },
+            pagination: { page: 1, pageSize: 10, total: items.length, totalPages: 1 } });
+    }
+    const match = /^\/approvals\/(\d+)(?:\/(approve|reject))?$/u.exec(path);
+    if (!match) return null;
+    const item = requests.find(request => request.id === match[1]);
+    if (!item) return json({ error: { message: 'Request not found.' } }, 404);
+    if (method === 'GET') return json({ item: view(item) });
+    expect(admin).toBe(true);
+    const { remarks } = route.request().postDataJSON();
+    expect(remarks.length).toBeGreaterThanOrEqual(10);
+    const approved = match[2] === 'approve';
+    item.status = approved ? 'approved' : 'rejected';
+    item.decisionAt = cancellationDate + 'T10:00:00Z';
+    item.decisionActorName = 'Contract Admin';
+    item.remarks = remarks;
+    item.history.push({ id: item.id + '2', actorName: 'Contract Admin', action: item.status,
+        previousStatus: 'pending', newStatus: item.status, occurredAt: item.decisionAt, remarks });
+    if (approved) state.status = item.snapshot.requestedStatus;
+    return json({ item: view(item) });
+}
+
+async function useContractFixture(page, role, workflow = null) {
     const slug = role === 'admin' ? 'admin' : 'it-manager';
     const admin = role === 'admin';
     const user = { id: 'fixture-user', role, email: 'contract@example.test', displayName: 'Contract User' };
-    const state = {
+    const state = workflow?.state ?? {
         status: 'active', documents: [supportingDocument], invoices: [], adjustments: [], writes: [],
         allocations: [
             { id: 81, licensePoolId: 12, employeeName: 'Fixture Employee', employeeId: 783, status: 'allocated' },
             { id: 82, licensePoolId: 12, employeeName: 'Fixture Reservation', employeeId: 784, status: 'pending' },
         ],
     };
+    if (workflow) workflow.state = state;
     const current = () => ({ ...contract, status: state.status });
     const lifecycle = () => ({
         status: state.status,
@@ -63,6 +119,13 @@ async function useContractFixture(page, role) {
             (url.searchParams.get('status') === 'archived') === (state.status === 'archived') ? [current()] : [],
         } });
         if (path === '/subscriptions/42') return route.fulfill({ json: { item: current(), actions: {} } });
+        if (workflow && (path.startsWith('/approvals') || path.endsWith('/status-change-requests'))) {
+            const response = replyStatusChange(route, { path, method, url, admin, state, requests: workflow.requests });
+            if (response) return response;
+        }
+        if (workflow && path === '/subscriptions/42/approval-history') {
+            return route.fulfill({ json: { items: workflow.requests } });
+        }
         if (path === '/subscriptions/42/approval-history') return route.fulfill({ json: { items: admin ? [{
             id: 4, requestType: 'subscription', status: 'approved', requesterName: 'Finance requester',
             requestedAmount: '40.00', currency: 'USD', submittedAt: '2024-01-01T10:00:00Z',
@@ -146,6 +209,77 @@ async function useContractFixture(page, role) {
     await page.getByRole('button', { name: 'View Fixture Contract' }).click();
     return state;
 }
+
+test('Manager submits status changes and Admin decisions persist through refresh', async ({ page, context }) => {
+    const workflow = { requests: [] };
+    const state = await useContractFixture(page, 'it_manager', workflow);
+    const adminPage = await context.newPage();
+    await useContractFixture(adminPage, 'admin', workflow);
+    await adminPage.goto('/dashboard/admin/subscriptions/approval-requests');
+
+    const details = () => page.getByRole('dialog', { name: 'Fixture Contract' });
+    async function submit(action, reason) {
+        await details().getByRole('tab', { name: 'Renewals & Lifecycle' }).click();
+        await details().getByRole('button', { name: 'Request Status Change', exact: true }).click();
+        await details().getByLabel('Requested status').selectOption(action);
+        if (action === 'cancel') {
+            await expect(details().getByLabel('Effective date (UTC)')).toHaveValue(cancellationDate);
+        }
+        await details().getByLabel('Reason', { exact: true }).fill(reason);
+        const impact = details().getByRole('region', { name: 'Status change impact' });
+        await expect(impact.getByText('License pools')).toBeVisible();
+        await expect(impact.getByText('2025-01-31')).toBeVisible();
+        await details().getByRole('button', { name: 'Submit status change request', exact: true }).click();
+        await expect(details().getByText('Status change submitted for approval. The current status remains in effect.')).toBeVisible();
+    }
+
+    await submit('suspend', 'Review technical access before proceeding');
+    expect(state.status).toBe('active');
+    await expect(details().getByRole('link', { name: 'View request #13' })).toBeVisible();
+    await details().getByRole('tab', { name: 'Approval History' }).click();
+    await expect(details().getByRole('link', { name: 'Request #13' })).toBeVisible();
+    await expect(details().getByText('Suspended', { exact: true })).toBeVisible();
+    await details().getByRole('link', { name: 'Request #13' }).click();
+    const managerHistory = page.getByRole('dialog', { name: 'Approval request #13' });
+    await expect(managerHistory.getByText('Pending', { exact: true })).toBeVisible();
+    await expect(managerHistory.getByRole('button', { name: 'Approve', exact: true })).toHaveCount(0);
+
+    await adminPage.reload();
+    const requestType = adminPage.getByRole('combobox', { name: 'Request type', exact: true });
+    await requestType.selectOption('status_change');
+    await adminPage.getByRole('button', { name: 'View request #13' }).click();
+    const approval = adminPage.getByRole('dialog', { name: 'Approval request #13' });
+    await expect(approval.getByText('Subscription status change', { exact: true })).toBeVisible();
+    await expect(approval.getByText('Review technical access before proceeding')).toBeVisible();
+    await expect(approval.getByText('Contract Manager', { exact: true })).toBeVisible();
+    await expect(approval.getByRole('button', { name: 'Send Back', exact: true })).toHaveCount(0);
+    await approval.getByRole('button', { name: 'Approve', exact: true }).click();
+    await expect(approval.getByLabel('Approval remarks')).toHaveAttribute('required', '');
+    await approval.getByLabel('Approval remarks').fill('Approved for access review');
+    await approval.getByRole('button', { name: 'Confirm Approve' }).click();
+    await expect(approval.getByText('Request approved.')).toBeVisible();
+    expect(state.status).toBe('suspended');
+    expect(state.allocations).toHaveLength(2);
+
+    await page.reload();
+    await expect(managerHistory.getByText('Approved for access review').first()).toBeVisible();
+    await page.goto('/dashboard/it-manager/subscriptions');
+    await page.getByRole('button', { name: 'View Fixture Contract' }).click();
+    await submit('cancel', 'The contract has reached the offboarding review');
+    expect(state.status).toBe('suspended');
+
+    await approval.getByRole('button', { name: 'Close request details' }).click();
+    await adminPage.reload();
+    await adminPage.getByRole('button', { name: 'View request #14' }).click();
+    const rejection = adminPage.getByRole('dialog', { name: 'Approval request #14' });
+    await rejection.getByRole('button', { name: 'Reject', exact: true }).click();
+    await rejection.getByLabel('Rejection reason').fill('Keep suspended until the compliance review');
+    await rejection.getByRole('button', { name: 'Confirm Reject' }).click();
+    await expect(rejection.getByText('Request rejected.')).toBeVisible();
+    expect(state.status).toBe('suspended');
+    await details().getByRole('tab', { name: 'Approval History' }).click();
+    await expect(details().getByText('Rejected', { exact: true }).first()).toBeVisible();
+});
 
 test('Admin reviews cancellation impact, preserves seats until revocation, and archives when eligible', async ({ page }) => {
     const state = await useContractFixture(page, 'admin');

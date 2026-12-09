@@ -38,32 +38,49 @@ const officialAsset = {
 };
 
 function assetReport({ official = [], sample = [sampleAsset] } = {}) {
-    const officialCounts = counts(official.length, 0, official.length, 0);
-    return {
-        status: official.length ? 'ready' : 'empty', asOf: '2026-12-04', warrantyWarningDays: 30,
-        official: {
+    function totals(assets, field) {
+        const currencies = [...new Set(assets.map(asset => asset.currency))];
+        return currencies.map(currency => ({
+            currency, amount: assets.filter(asset => asset.currency === currency)
+                .reduce((amount, asset) => amount + Number(asset[field]), 0).toFixed(2),
+        }));
+    }
+
+    function summarize(assets) {
+        const amountAssets = assets.filter(asset => asset.netBookValue != null);
+        const hasValues = assets.length > 0 && amountAssets.length === assets.length;
+        const expiring = assets.filter(asset => asset.warrantyStatus === 'expiring');
+        return {
             kpis: {
-                ...officialCounts,
-                warrantyExpiringSoon: official.filter(asset => asset.warrantyStatus === 'expiring').length,
-                warrantyNotRecorded: official.filter(asset => !asset.warrantyEndDate).length,
-                procurementCost: official.length ? [{ currency: 'INR', amount: '15000.00' }] : [],
-                netBookValue: { status: 'not_available', amounts: [], assetsWithDepreciation: 0, assetsInScope: official.length },
+                ...counts(assets.length, assets.filter(asset => asset.status === 'assigned').length,
+                    assets.filter(asset => asset.status === 'available').length, 0),
+                warrantyExpiringSoon: expiring.length,
+                warrantyNotRecorded: assets.filter(asset => !asset.warrantyEndDate).length,
+                procurementCost: totals(assets, 'purchaseCost'),
+                netBookValue: { status: hasValues ? 'available' : 'not_available', amounts: hasValues ? totals(assets, 'netBookValue') : [],
+                    assetsWithDepreciation: amountAssets.length, assetsInScope: assets.length },
             },
             charts: {
-                categories: official.length ? [{ id: 5, name: 'Monitor', count: 1 }] : [],
-                departments: official.length ? [{ id: 42, name: 'Planning', count: 1 }] : [],
-                divisions: official.length ? [{ id: 32, name: 'Projects', count: 1 }] : [],
-                monthlyProcurement: official.length ? [{ month: '2026-10', currency: 'INR', amount: '15000.00' }] : [],
-                acquisitionTrend: official.length ? [{ month: '2026-10', count: 1 }] : [],
-                warrantyExpiryTrend: official.length ? [{ month: '2026-12', count: 1 }] : [],
+                categories: assets.length ? [{ id: 5, name: assets[0].categoryName, count: assets.length }] : [],
+                departments: assets.length ? [{ id: 42, name: assets[0].departmentName, count: assets.length }] : [],
+                divisions: assets.length ? [{ id: 32, name: 'Projects', count: assets.length }] : [],
+                monthlyProcurement: totals(assets, 'purchaseCost').map(value => ({ ...value, month: '2026-10' })),
+                acquisitionTrend: assets.length ? [{ month: '2026-10', count: assets.length }] : [],
+                warrantyExpiryTrend: expiring.length ? [{ month: '2026-12', count: expiring.length }] : [],
                 maintenanceExpenditure: [],
             },
             reports: {
-                employeeAllocation: [], departmentInventory: [], divisionInventory: [], buhInventory: [],
-                procurement: official.map(asset => ({ ...asset, purchaseDate: '2026-10-01' })), assets: official,
+                employeeAllocation: assets.filter(asset => asset.assignment).map(asset => ({ ...asset, ...asset.assignment })),
+                departmentInventory: [], divisionInventory: [], buhInventory: [],
+                procurement: assets.map(asset => ({ ...asset, purchaseDate: '2026-10-01' })), assets,
             },
-        },
-        sample: { label: 'SAMPLE / TEST', counts: counts(sample.length, sample.length, 0, 0), assets: sample },
+        };
+    }
+
+    return {
+        status: official.length ? 'ready' : 'empty', asOf: '2026-12-04', warrantyWarningDays: 30,
+        operational: summarize([...official, ...sample]), official: summarize(official),
+        sample: { label: 'SAMPLE / TEST', counts: counts(sample.length, sample.length, 0, 0), assets: sample, summary: summarize(sample) },
     };
 }
 
@@ -91,18 +108,16 @@ function openDashboard(getAssets = () => assetReport(), path = '/dashboard/busin
     return { assetRequests };
 }
 
-const section = (panel, name) => within(panel).getByRole('heading', { name }).closest('section');
-
 async function openAssetsTab(browser) {
     const tab = await screen.findByRole('tab', { name: 'Physical Assets' });
     expect(screen.getByRole('tab', { name: 'Subscriptions' })).toHaveAttribute('aria-selected', 'true');
     await browser.click(tab);
     expect(tab).toHaveAttribute('aria-selected', 'true');
-    await screen.findByRole('heading', { name: 'Official asset summary' });
+    await screen.findByRole('heading', { name: 'Asset summary' });
     return screen.getByRole('tabpanel', { name: 'Physical Assets' });
 }
 
-it('loads physical assets only when the tab opens and keeps SAMPLE hardware out of official figures', async () => {
+it('loads physical assets only when the tab opens and shows one inventory summary', async () => {
     const browser = userEvent.setup();
     const { assetRequests } = openDashboard();
     await screen.findByText('No verified expenditure data available.');
@@ -111,60 +126,51 @@ it('loads physical assets only when the tab opens and keeps SAMPLE hardware out 
     expect(assetRequests).toEqual([{}]);
 
     const metric = title => within(panel).getByRole('heading', { name: title, level: 3 }).closest('.buh-metric');
-    expect(within(metric('Total Assets')).getByText('0')).toBeVisible();
-    expect(within(metric('Assigned Assets')).getByText('0')).toBeVisible();
-    expect(within(metric('Total Procurement Cost')).getByText('No official procurement cost recorded.')).toBeVisible();
-    expect(within(metric('Current Net Book Value')).getByText('Not available')).toBeVisible();
-    expect(within(metric('Assets Nearing Warranty Expiry')).getByText(/Within 30 days/u)).toBeVisible();
-
-    // No official rows: one notice instead of seven empty charts and five empty reports.
-    expect(within(panel).getAllByText(/No official assets, procurement, warranty or maintenance records/u)).toHaveLength(1);
-    expect(within(panel).queryByRole('heading', { name: 'Asset Category Distribution' })).not.toBeInTheDocument();
-    expect(within(panel).queryByRole('heading', { name: 'Employee-wise Asset Allocation' })).not.toBeInTheDocument();
-    expect(within(panel).queryByText('No official assets are recorded for this selection.')).not.toBeInTheDocument();
-
-    // Without an illustrative summary from the API, SAMPLE / TEST hardware is never shown.
-    expect(within(panel).queryByText(/sample/iu)).not.toBeInTheDocument();
-    expect(within(panel).queryByText(/LAP-0001/u)).not.toBeInTheDocument();
-    expect(within(panel).queryByText(/68,000/u)).not.toBeInTheDocument();
-});
-
-const illustrativeSummary = {
-    kpis: { ...counts(1, 1, 0, 0), warrantyExpiringSoon: 0, warrantyNotRecorded: 1, procurementCost: [{ currency: 'INR', amount: '68000.00' }],
-        netBookValue: { status: 'not_available', amounts: [], assetsWithDepreciation: 0, assetsInScope: 1 } },
-    charts: { categories: [{ id: 1, name: 'Laptop', count: 1 }], departments: [{ id: 42, name: 'Architecture', count: 1 }],
-        divisions: [{ id: 32, name: 'Projects', count: 1 }], monthlyProcurement: [], acquisitionTrend: [], warrantyExpiryTrend: [],
-        maintenanceExpenditure: [] },
-    reports: { employeeAllocation: [{ employeeName: 'Fixture Holder', assetCode: 'LAP-0001', modelName: 'Model S' }],
-        departmentInventory: [], divisionInventory: [], buhInventory: [], procurement: [], assets: [sampleAsset] },
-};
-
-it('shows illustrative hardware in the same cards and charts with one notice when no official assets exist', async () => {
-    const browser = userEvent.setup();
-    openDashboard(() => { const report = assetReport(); report.sample.summary = illustrativeSummary; return report; });
-    await browser.click(await screen.findByRole('tab', { name: 'Physical Assets' }));
-    const panel = screen.getByRole('tabpanel', { name: 'Physical Assets' });
-    await within(panel).findByRole('heading', { name: 'Asset summary' });
-    expect(within(panel).getByRole('note')).toHaveTextContent('Illustrative data — not officially posted.');
-    expect(within(panel).queryByRole('heading', { name: 'Official asset summary' })).not.toBeInTheDocument();
-    expect(within(panel).queryByText(/sample|demo/iu)).not.toBeInTheDocument();
-    const metric = title => within(panel).getByRole('heading', { name: title, level: 3 }).closest('.buh-metric');
     expect(within(metric('Total Assets')).getByText('1')).toBeVisible();
     expect(within(metric('Assigned Assets')).getByText('1')).toBeVisible();
     expect(metric('Total Procurement Cost')).toHaveTextContent('68,000.00');
+    expect(within(metric('Current Net Book Value')).getByText(/^(?:N\/A|Not available)$/u)).toBeVisible();
+    expect(within(metric('Assets Nearing Warranty Expiry')).getByText(/Within 30 days/u)).toBeVisible();
     expect(within(panel).getByRole('heading', { name: 'Asset Category Distribution' })).toBeVisible();
     expect(within(panel).getByRole('heading', { name: 'Employee-wise Asset Allocation' })).toBeVisible();
+    const inventory = within(panel).getByRole('table', { name: 'Asset Inventory', exact: true });
+    const asset = within(inventory).getByRole('row', { name: /LAP-0001/u });
+    expect(within(asset).getByRole('cell', { name: 'N/A', exact: true })).toBeVisible();
+    expect(within(panel).queryByText(/Illustrative data|Sample \/ test assets in scope|Official asset summary/iu)).toBeNull();
 });
 
-it('shows official assets instead of illustrative hardware when official assets exist', async () => {
+it('uses the operational scope for both asset classifications and keeps book values by currency', async () => {
     const browser = userEvent.setup();
-    openDashboard(() => { const report = assetReport({ official: [officialAsset] }); report.sample.summary = illustrativeSummary; return report; });
+    openDashboard(() => assetReport({
+        official: [{ ...officialAsset, currency: 'USD', netBookValue: '750.25' }],
+        sample: [{ ...sampleAsset, netBookValue: '0.00' }],
+    }));
     const panel = await openAssetsTab(browser);
-    expect(within(panel).queryByText(/Illustrative data/u)).not.toBeInTheDocument();
-    expect(within(panel).queryByText(/68,000/u)).not.toBeInTheDocument();
+    const metric = title => within(panel).getByRole('heading', { name: title, level: 3 }).closest('.buh-metric');
+    expect(within(metric('Total Assets')).getByText('2')).toBeVisible();
+    expect(within(metric('Assigned Assets')).getByText('1')).toBeVisible();
+    expect(within(metric('Available Assets')).getByText('1')).toBeVisible();
+    expect(metric('Total Procurement Cost')).toHaveTextContent('15,000.00');
+    expect(metric('Total Procurement Cost')).toHaveTextContent('68,000.00');
+    expect(metric('Current Net Book Value')).toHaveTextContent('750.25');
+    expect(metric('Current Net Book Value')).toHaveTextContent(/(?:INR|\u20b9)\s*0\.00/u);
+    const procurement = within(panel).getByRole('table', { name: 'Hardware Procurement Expenditure' });
+    expect(within(procurement).getByText('LAP-0001', { exact: true })).toBeVisible();
+    expect(within(procurement).getByText('IT-000001', { exact: true })).toBeVisible();
+    expect(within(panel).queryByRole('combobox', { name: 'Data scope' })).toBeNull();
+    expect(within(panel).queryByText(/Illustrative data|SAMPLE \/ TEST/u)).toBeNull();
 });
 
-it('shows official warranty warnings, Not recorded and Not available values from the API', async () => {
+it('preserves the empty state when the authorized scope contains no assets', async () => {
+    const browser = userEvent.setup();
+    openDashboard(() => assetReport({ official: [], sample: [] }));
+    const panel = await openAssetsTab(browser);
+    const total = within(panel).getByRole('heading', { name: 'Total Assets', level: 3 }).closest('.buh-metric');
+    expect(within(total).getByText('0')).toBeVisible();
+    expect(within(panel).queryByRole('heading', { name: 'Asset Category Distribution' })).toBeNull();
+});
+
+it('shows warranty warnings and missing book values from the API', async () => {
     const browser = userEvent.setup();
     const noWarranty = { ...officialAsset, id: 3, assetCode: 'IT-000002', warrantyEndDate: null, warrantyStatus: 'not_recorded' };
     openDashboard(() => assetReport({ official: [officialAsset, noWarranty], sample: [] }));
@@ -190,8 +196,8 @@ it('is read-only and sends only server-provided scope filters', async () => {
     const browser = userEvent.setup();
     const { assetRequests } = openDashboard();
     const panel = await openAssetsTab(browser);
-    const actions = within(panel).getAllByRole('button').map(button => button.textContent);
-    expect(actions.every(label => ['Reset', 'Apply'].includes(label))).toBe(true);
+    expect(within(panel).getByRole('button', { name: 'Reset', exact: true })).toBeVisible();
+    expect(within(panel).getByRole('button', { name: 'Apply', exact: true })).toBeVisible();
     expect(within(panel).queryByRole('button', { name: /add|edit|assign|transfer|register|return|delete/iu })).not.toBeInTheDocument();
     expect(within(panel).getByText(/View only/u)).toBeVisible();
 
@@ -220,11 +226,11 @@ it('supports keyboard navigation between the two tabs only', async () => {
     expect(subscriptions).toHaveFocus();
 });
 
-it('refuses a response that mixes SAMPLE hardware into official rows', async () => {
+it('refuses a response without the operational scope', async () => {
     const browser = userEvent.setup();
     openDashboard(() => {
         const report = assetReport();
-        report.official.reports.assets = [sampleAsset];
+        delete report.operational;
         return report;
     });
     await browser.click(await screen.findByRole('tab', { name: 'Physical Assets' }));
@@ -236,7 +242,7 @@ it('opens the MySQL-backed Physical Assets tab from its own URL, not the old pre
     const { assetRequests } = openDashboard(() => assetReport(), '/dashboard/business-user/physical-assets/dashboard');
     const tab = await screen.findByRole('tab', { name: 'Physical Assets' });
     expect(tab).toHaveAttribute('aria-selected', 'true');
-    await screen.findByRole('heading', { name: 'Official asset summary' });
+    await screen.findByRole('heading', { name: 'Asset summary' });
     expect(assetRequests).toEqual([{}]);
     expect(screen.queryByText(/later milestone/iu)).not.toBeInTheDocument();
     // The header no longer carries a second Physical Assets link to the retired preview page.

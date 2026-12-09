@@ -809,7 +809,7 @@ function createSubscriptionRepository(database = getDatabase) {
         officialOnly(db('subscription_documents'), 'subscription_documents').where('subscription_id', item.id)
           .whereIn('document_type', ['contract', 'invoice']).count('* as n').first(),
         db('approval_requests').where({ subscription_id: item.id, request_type: 'subscription' }).orderBy('id', 'desc')
-          .first('status', ...(domain ? ['requested_amount as amount', 'currency', 'snapshot'] : [])),
+          .first('status', 'requested_amount as amount', 'currency', 'snapshot'),
         purchasePolicyReadiness(db, item.importedPurchase === true),
         db('subscriptions').where('id', item.id).first('internal_notes as internalNotes'),
       ]);
@@ -817,6 +817,8 @@ function createSubscriptionRepository(database = getDatabase) {
       const proposedType = item.purchaseDraft?.licenseTypeId != null
         ? await db('license_types').where('id', item.purchaseDraft.licenseTypeId).first('name') : null;
       const snapshot = typeof approval?.snapshot === 'string' ? JSON.parse(approval.snapshot) : approval?.snapshot;
+      const purchaseSubmitted = item.status === 'pending_approval' && approval?.status === 'pending' &&
+        snapshot?.purchase?.amounts && snapshot.purchase.inputs;
       const pendingDomain = domain && item.status === 'pending_approval';
       const savedInvoice = pendingDomain && snapshot?.domainPurchase === true ? snapshot.invoiceEvidence : null;
       const evidence = domain && (!pendingDomain || savedInvoice) ? await domainInvoiceEvidence(db, item.id,
@@ -828,7 +830,7 @@ function createSubscriptionRepository(database = getDatabase) {
           invoiceCount: Number(invoices?.n ?? 0), documentCount: Number(documents?.n ?? 0),
           ...policy, approvalStatus: approval?.status ?? null, domain,
           invoiceEvidence: savedInvoice && evidence?.sha256 !== savedInvoice.sha256 ? null : evidence,
-          submittedPurchase: savedInvoice ? approval : null,
+          submittedPurchase: savedInvoice || purchaseSubmitted ? { currency: approval.currency, snapshot } : null,
         }) };
     },
     createDraft(draft, options) {

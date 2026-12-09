@@ -1,9 +1,12 @@
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useSyncExternalStore } from 'react';
+import { MemoryRouter } from 'react-router-dom';
 import { expect, it } from 'vitest';
 import { AssetAssignmentDialog, AssetForm, AssetOperations } from '../src/modules/physical-assets/AssetOperations.jsx';
 import { createPhysicalAssetStore } from '../src/modules/physical-assets/physicalAssetService.js';
+import { PhysicalAssetProvider } from '../src/modules/physical-assets/PhysicalAssetStore.jsx';
+import { PhysicalAssetWorkspace } from '../src/modules/physical-assets/PhysicalAssetWorkspace.jsx';
 import { createFakePhysicalAssetApi, fixtureMasters } from './physical-asset-api.fixture.js';
 import { fixtureAssetData } from './physical-asset.fixture.js';
 import { assetReports } from '../src/modules/physical-assets/AssetReportingData.js';
@@ -183,44 +186,57 @@ it('keeps ownership editable on an assigned asset but locks its location', async
 });
 
 // Transfers are persisted and approved through the API: see physical-asset-approvals.test.jsx.
-it('keeps stocktake findings as previews that never change asset custody', async () => {
+it('shows persisted physical verifications without edit actions when the grant is absent', async () => {
     const user = userEvent.setup();
-    const store = createPhysicalAssetStore({ initialData: fixtureAssetData() });
-    const asset = store.getSnapshot().assets[0];
-    openPage(store, 'verification');
-    await user.click(screen.getByRole('button', { name: 'Verify Asset' }));
-    const finding = within(screen.getByRole('dialog', { name: 'Verify Physical Asset' }));
-    await user.selectOptions(finding.getByLabelText('Asset', { exact: true }), asset.id);
-    const observed = finding.getByLabelText('Observed serial number');
-    await user.clear(observed);
-    await user.type(observed, 'OTHER-SERIAL');
-    await user.click(finding.getByRole('button', { name: 'Record Finding' }));
-    await waitFor(() => expect(store.getSnapshot().records.stocktake.at(-1)).toMatchObject({
-        assetId: asset.id, observedSerialNumber: 'OTHER-SERIAL', status: 'Discrepancy',
-    }));
-    expect(store.getSnapshot().assets.find(item => item.id === asset.id)).toEqual(asset);
-    expect(() => store.actions.saveRecord('assignments', { assetId: asset.id })).toThrow('Physical Asset API');
+    const api = createFakePhysicalAssetApi({ masters: fixtureMasters });
+    const asset = await api.createAsset(laptop);
+    await api.createVerification({
+        assetId: asset.id, verificationDate: '2026-12-08', result: 'missing',
+        observedSerialNumber: null, observedLocationId: null, physicalCondition: null,
+        findings: 'Fixture verification found no asset.', requestKey: '00000000-0000-4000-8000-000000000001',
+    });
+    const readLookups = api.lookups;
+    api.lookups = async () => {
+        const lookups = await readLookups();
+        return { ...lookups, actions: { ...lookups.actions, verification: false } };
+    };
+    render(<MemoryRouter><PhysicalAssetProvider api={api} enabled>
+        <PhysicalAssetWorkspace page="verification" role="it_manager"/>
+    </PhysicalAssetProvider></MemoryRouter>);
+
+    const saved = await screen.findByRole('row', { name: /Fixture Laptop.*Missing/u });
+    expect(screen.queryByText('PREVIEW', { exact: true })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Verify Asset', exact: true })).toBeNull();
+    await user.click(within(saved).getByRole('button', { name: 'View Fixture Laptop', exact: true }));
+    const view = within(screen.getByRole('dialog'));
+    expect(view.getByText('Fixture verification found no asset.', { exact: true })).toBeVisible();
+    expect(view.getByText('Fixture Account', { exact: true })).toBeVisible();
+    expect(api.state.assets[0]).toMatchObject({ status: 'available', locationId: 4, serialNumber: 'FX-SN-001' });
 });
 
-it('keeps an employee exit checklist pending when assets are still assigned', async () => {
+it('finalizes persisted physical clearance when there is no custody to return', async () => {
     const user = userEvent.setup();
-    const data = fixtureAssetData();
-    const employee = data.employees[0];
-    data.assets[0] = { ...data.assets[0], status: 'Assigned', employee: employee.name, employeeId: employee.id, assignmentId: 9 };
-    const store = createPhysicalAssetStore({ initialData: data });
-    const asset = store.getSnapshot().assets[0];
+    const api = createFakePhysicalAssetApi({ masters: fixtureMasters });
+    const store = createPhysicalAssetStore({ api });
+    await store.actions.load();
     openPage(store, 'clearance');
-    await user.click(screen.getByRole('button', { name: 'Create Exit Checklist' }));
-    const checklist = within(screen.getByRole('dialog', { name: 'Employee Exit Checklist' }));
-    await user.selectOptions(checklist.getByLabelText('Employee', { exact: true }), asset.employeeId);
-    expect(checklist.getByRole('row', { name: /Outstanding/ })).toHaveTextContent(asset.serialNumber);
-    await user.click(checklist.getByRole('button', { name: 'Save Checklist' }));
-    await waitFor(() => expect(store.getSnapshot().records.clearance.at(-1)).toMatchObject({
-        employeeId: asset.employeeId, outstanding: 1, status: 'Pending return',
-    }));
+    await user.click(await screen.findByRole('button', { name: 'Create Exit Checklist', exact: true }));
+    let checklist = within(screen.getByRole('dialog', { name: 'Employee Exit Checklist', exact: true }));
+    await user.selectOptions(await checklist.findByRole('combobox', { name: 'Employee', exact: true }), '101');
+    expect(await checklist.findByText('No physical returns require clearance.')).toBeVisible();
+    await user.click(checklist.getByRole('button', { name: 'Save Checklist', exact: true }));
+    checklist = within(screen.getByRole('dialog', { name: 'Employee Exit Checklist', exact: true }));
+    const finalize = await checklist.findByRole('button', { name: 'Finalize Clearance', exact: true });
+    expect(finalize).toBeEnabled();
+    expect(checklist.queryByRole('button', { name: 'Authorize exception', exact: true })).toBeNull();
+    await user.click(finalize);
+    const saved = await api.getClearance(1);
+    expect(saved).toMatchObject({ employeeId: 101, outstandingCount: 0, status: 'cleared', items: [] });
+    expect(checklist.getByText('Status', { exact: true }).nextElementSibling).toHaveTextContent('Cleared');
+    expect(checklist.queryByRole('button', { name: 'Edit checklist', exact: true })).toBeNull();
 });
 
-it('saves sample hardware as a TEST assignment, labels it, and keeps it out of exit clearance and official reports', async () => {
+it('keeps internal test custody while displaying all authorized assignments and allocation rows', async () => {
     const user = userEvent.setup();
     const { api, store } = await apiStore([
         { ...laptop, serialNumber: 'DEMO-2026-SN-0001', notes: '[SAMPLE DATA] SAMPLE / NOT REAL COMPANY ASSET.' },
@@ -229,7 +245,7 @@ it('saves sample hardware as a TEST assignment, labels it, and keeps it out of e
     const [sample, real] = store.getSnapshot().assets;
     const first = render(<AssetAssignmentDialog asset={sample} data={store.getSnapshot()} actions={store.actions} onClose={() => {}}/>);
     const dialog = within(screen.getByRole('dialog', { name: 'Assign Asset' }));
-    expect(dialog.getByRole('note')).toHaveTextContent('saved as a TEST assignment');
+    expect(dialog.queryByText(/TEST assignment/u)).toBeNull();
     await user.selectOptions(dialog.getByLabelText('Employee', { exact: true }), 'FX002');
     await user.click(dialog.getByRole('button', { name: 'Assign Asset' }));
     await waitFor(() => expect(store.getSnapshot().assets[0].status).toBe('Assigned'));
@@ -239,16 +255,21 @@ it('saves sample hardware as a TEST assignment, labels it, and keeps it out of e
     const snapshot = store.getSnapshot();
     expect(snapshot.assets[0]).toMatchObject({ employee: 'Fixture Engineer', assignmentIsTest: true, department: '' });
     expect(snapshot.assets[1]).toMatchObject({ employee: 'Fixture Analyst', assignmentIsTest: false });
-    expect(snapshot.records.assignments.map(row => [row.assetId, row.custody]))
-        .toEqual(expect.arrayContaining([[sample.id, 'TEST (not genuine custody)'], [real.id, 'Official']]));
+    expect(snapshot.records.assignments.map(row => [row.assetId, row.isTest]))
+        .toEqual(expect.arrayContaining([[sample.id, true], [real.id, false]]));
 
     const page = openPage(store, 'assignments');
-    expect(screen.getByRole('row', { name: new RegExp(sample.id + '.*Fixture Engineer.*TEST .not genuine custody.') })).toBeVisible();
+    const history = screen.getByRole('row', { name: new RegExp(sample.id + '.*Fixture Engineer') });
+    expect(history).toBeVisible();
+    expect(within(history).queryByText(/TEST assignment|not genuine custody/u)).toBeNull();
+    expect(screen.queryByRole('columnheader', { name: 'Custody', exact: true })).toBeNull();
     page.unmount();
 
-    // The employee-wise allocation report lists only official custody, with the employee's own department.
+    // Employee organization still comes from the assigned employee.
     const allocation = assetReports.find(report => report.id === 'allocation');
     const rows = allocation.rows(snapshot.assets, snapshot.records, { now: '2026-12-03' });
-    expect(rows.map(row => [row.id, row.employee, row.department])).toEqual([[real.id, 'Fixture Analyst', 'Fixture Engineering']]);
+    expect(rows.map(row => [row.id, row.employee, row.department])).toEqual([
+        [sample.id, 'Fixture Engineer', 'Fixture Support'], [real.id, 'Fixture Analyst', 'Fixture Engineering'],
+    ]);
     expect(api.state.assignments.find(row => row.assetId === sample.recordId).isTest).toBe(true);
 });

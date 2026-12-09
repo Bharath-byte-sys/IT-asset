@@ -20,13 +20,14 @@ const host = '127.0.0.1';
 const port = 5184;
 const origin = 'http://' + host + ':' + port;
 const disposal = '20261207000001_add_physical_asset_dispose_permission.cjs';
+const statusApproval = '20261209000001_add_subscription_status_approvals.cjs';
 const stagingRemoval = '20261118000012_drop_employee_import_staging.cjs';
 
-function migrationSource({ includeDisposal }) {
+function migrationSource({ includeDisposal, includeStatusApproval = false }) {
   const directory = path.resolve(__dirname, '../database/migrations');
   return {
     getMigrations: () => readdirSync(directory).filter(name =>
-      name.endsWith('.cjs') && (includeDisposal || name !== disposal)).sort(),
+      name.endsWith('.cjs') && (includeDisposal || name !== disposal) && (includeStatusApproval || name !== statusApproval)).sort(),
     getMigrationName: name => name,
     getMigration: name => name === stagingRemoval
       ? { up: async () => {}, down: async () => {} } : require(path.join(directory, name)),
@@ -63,9 +64,9 @@ async function seed(db, password) {
   return { ...users, buh, division, department, vendor, product, license };
 }
 
-test('a minimal browser draft and independent purchase approval survive reload in isolated MySQL', {
+test('purchase and subscription status approvals survive browser reload in isolated MySQL', {
   skip: process.env.APPROVAL_UI_MYSQL_TEST !== '1',
-  timeout: 150000,
+  timeout: 180000,
 }, async t => {
   const environment = loadEnvironment();
   const config = readDatabaseConfig(environment);
@@ -128,7 +129,7 @@ test('a minimal browser draft and independent purchase approval survive reload i
       const response = await context.request.post('/api/v1' + route, {
         headers: { Origin: origin, 'X-CSRF-Token': csrfToken }, data,
       });
-      assert.equal(response.status(), expectedStatus);
+      assert.equal(response.status(), expectedStatus, route + ': ' + await response.text());
       return response.json();
     }
 
@@ -285,6 +286,165 @@ test('a minimal browser draft and independent purchase approval survive reload i
     assert.deepEqual(await db('approval_history').where('approval_request_id', requestId).orderBy('id').pluck('action'), ['submitted', 'approved']);
     assert.equal(Number((await db('subscription_cost_allocation_months').count('* as count').first()).count), 0);
     t.diagnostic('Isolated MySQL saved 2 settings, 1 decision maker, 1 request and 2 history records. Chrome read back the saved state.');
+
+    const purchaseBeforeMigration = await db('approval_requests').where('id', requestId).first('*');
+    const historyBeforeMigration = await db('approval_history').where('approval_request_id', requestId).orderBy('id').select('*');
+    const beforeUpgrade = await manager.request.get('/api/v1/subscriptions/' + draft.id + '/status-change-requests');
+    assert.equal(beforeUpgrade.status(), 503);
+    assert.equal((await beforeUpgrade.json()).error.code, 'STATUS_CHANGE_SCHEMA_UNAVAILABLE');
+    const [, statusApplied] = await db.migrate.up({ name: statusApproval,
+      migrationSource: migrationSource({ includeDisposal: true, includeStatusApproval: true }) });
+    assert.deepEqual(statusApplied, [statusApproval]);
+    assert.deepEqual(await db('approval_requests').where('id', requestId).first('*'), purchaseBeforeMigration);
+    assert.deepEqual(await db('approval_history').where('approval_request_id', requestId).orderBy('id').select('*'), historyBeforeMigration);
+
+    await t.test('status requests use the same queue and preserve the contract until a configured Admin decides', async () => {
+      const subscriptionPath = '/subscriptions/' + draft.id;
+      const statusRequests = subscriptionPath + '/status-change-requests';
+      const plan = async () => (await manager.request.get('/api/v1' + statusRequests)).json();
+      const actualStatus = () => db('subscriptions').where('id', draft.id).first('status').then(item => item.status);
+      const [pool] = await db('subscription_license_pools').where('subscription_id', draft.id).select('*');
+      const financialHistory = () => db('subscription_financial_history').where('subscription_term_id', draftTermId).select('*');
+      const originalFinance = await financialHistory();
+      const allocation = { poolId: pool.id, employeeId: fixture.it_manager.employee,
+        allocationDate: today, effectiveDate: today, reason: 'Fixture seat assignment' };
+      await post(manager, '/licenses/allocations', allocation, 201);
+      const originalAllocations = await db('license_allocations').where('subscription_id', draft.id).select('*');
+      assert.equal(originalAllocations.length, 1);
+      assert.equal((await plan()).impact.assignedSeats, 1);
+
+      const change = { action: 'suspend', reason: 'Review fixture service access' };
+      assert.equal((await business.request.get('/api/v1' + statusRequests)).status(), 403);
+      await post(business, statusRequests, change, 403);
+      await post(admin, statusRequests, change, 403);
+      await post(manager, statusRequests, { ...change, action: 'reactivate' }, 409);
+      await post(manager, statusRequests, { ...change, action: 'inactive' }, 400);
+      await post(manager, statusRequests, { ...change, effectiveDate: today }, 400);
+      assert.equal((await manager.request.post('/api/v1' + statusRequests, { headers: { Origin: origin }, data: change })).status(), 403);
+
+      const openStatusForm = async () => {
+        await managerPage.goto('/dashboard/it-manager/subscriptions');
+        await managerPage.getByRole('button', { name: 'View ' + subscriptionName }).click();
+        const dialog = managerPage.getByRole('dialog', { name: subscriptionName });
+        await dialog.getByRole('tab', { name: 'Renewals & Lifecycle', exact: true }).click();
+        await dialog.getByRole('button', { name: 'Request Status Change' }).click();
+        return dialog.getByRole('region', { name: 'Status change requests' });
+      };
+      let action = await openStatusForm();
+      await action.getByLabel('Requested status').selectOption('suspend');
+      await action.getByLabel('Reason', { exact: true }).fill(change.reason);
+      const submitted = managerPage.waitForResponse(response => response.request().method() === 'POST' &&
+        new URL(response.url()).pathname === '/api/v1' + statusRequests);
+      await action.getByRole('button', { name: 'Submit status change request' }).click();
+      const submitResponse = await submitted;
+      assert.equal(submitResponse.status(), 201, await submitResponse.text());
+      const { item: pending, subscriptionStatus } = await submitResponse.json();
+      assert.equal(subscriptionStatus, 'active');
+      assert.equal(await actualStatus(), 'active');
+      await expect(action.getByRole('link', { name: 'View request #' + pending.id })).toBeVisible();
+      assert.equal(pending.snapshot.requestedStatus, 'suspended');
+      assert.equal(pending.snapshot.impact.assignedSeats, 1);
+      assert.equal(pending.snapshot.reason, change.reason);
+      assert.equal(pending.requestedAmount, null);
+      assert.equal(pending.currency, null);
+      assert.equal((await plan()).pendingRequestId, pending.id);
+      await post(manager, statusRequests, change, 409);
+      await post(manager, '/approvals/' + pending.id + '/approve', { remarks: 'Attempt to approve own request' }, 403);
+      await post(business, '/approvals/' + pending.id + '/approve', { remarks: 'Unauthorized decision attempt' }, 403);
+      await post(admin, subscriptionPath + '/suspend', { reason: 'Attempt to bypass this pending request' }, 409);
+      await post(admin, '/approvals/' + pending.id + '/approve', {}, 400);
+      await post(admin, '/approvals/' + pending.id + '/return', { remarks: 'Status requests do not use return' }, 409);
+
+      await adminPage.goto('/dashboard/admin/notifications');
+      const notification = adminPage.getByRole('row').filter({
+        has: adminPage.getByRole('cell', { name: 'approvals #' + pending.id, exact: true }),
+      });
+      await expect(notification.getByRole('cell', { name: 'Approval requested', exact: true })).toBeVisible();
+      const openNotification = notification.getByRole('link', { name: 'Open', exact: true });
+      await expect(openNotification).toHaveAttribute('href', '/dashboard/admin' + approvals + '?requestId=' + pending.id);
+      await openNotification.click();
+      await expect(approvalDialog.getByText(change.reason, { exact: true }).first()).toBeVisible();
+
+      await adminPage.goto('/dashboard/admin' + approvals);
+      await adminPage.getByRole('combobox', { name: 'Request type', exact: true }).selectOption('status_change');
+      await adminPage.getByRole('button', { name: 'View request #' + pending.id }).click();
+      await expect(approvalDialog.getByText(change.reason, { exact: true }).first()).toBeVisible();
+      await expect(approvalDialog.getByRole('region', { name: 'Status change impact' })).toBeVisible();
+      await approvalDialog.getByRole('button', { name: 'Approve', exact: true }).click();
+      await approvalDialog.getByLabel('Approval remarks').fill('Reviewed the existing seat and future access');
+      await approvalDialog.getByRole('button', { name: 'Confirm Approve' }).click();
+      await expect(approvalDialog.getByText('Request approved.', { exact: true })).toBeVisible();
+      assert.equal(await actualStatus(), 'suspended');
+      assert.deepEqual(await db('subscription_license_pools').where('id', pool.id).first(), pool);
+      assert.deepEqual(await db('license_allocations').where('subscription_id', draft.id).select('*'), originalAllocations);
+      assert.deepEqual(await financialHistory(), originalFinance);
+      assert.equal(Number((await db('subscription_cost_allocation_months').count('* as count').first()).count), 0);
+      await post(manager, '/licenses/allocations', { ...allocation, employeeId: fixture.admin.employee }, 409);
+      await post(admin, '/approvals/' + pending.id + '/approve', { remarks: 'Duplicate decision must fail' }, 409);
+      assert.deepEqual(await db('approval_history').where('approval_request_id', pending.id).orderBy('id').pluck('action'),
+        ['submitted', 'approved']);
+      const [transition] = await db('audit_logs').where({ module: 'subscriptions', action: 'subscription_suspended', record_id: draft.id })
+        .select('new_values');
+      const auditValues = typeof transition.new_values === 'string' ? JSON.parse(transition.new_values) : transition.new_values;
+      assert.equal(auditValues.approvalRequestId, pending.id);
+
+      await managerPage.reload();
+      await expect(row.getByRole('cell', { name: 'Suspended', exact: true })).toBeVisible();
+      action = await openStatusForm();
+      await action.getByLabel('Requested status').selectOption('reactivate');
+      await action.getByLabel('Reason', { exact: true }).fill('Request to resume the fixture');
+      const resubmitted = managerPage.waitForResponse(response => response.request().method() === 'POST' &&
+        new URL(response.url()).pathname === '/api/v1' + statusRequests);
+      await action.getByRole('button', { name: 'Submit status change request' }).click();
+      const resubmitResponse = await resubmitted;
+      assert.equal(resubmitResponse.status(), 201, await resubmitResponse.text());
+      const { item: resume } = await resubmitResponse.json();
+      await adminPage.goto('/dashboard/admin' + approvals + '?requestId=' + resume.id);
+      await approvalDialog.getByRole('button', { name: 'Reject', exact: true }).click();
+      await approvalDialog.getByLabel('Rejection reason').fill('Keep the subscription suspended pending review');
+      await approvalDialog.getByRole('button', { name: 'Confirm Reject' }).click();
+      await expect(approvalDialog.getByText('Request rejected.', { exact: true })).toBeVisible();
+      assert.equal(await actualStatus(), 'suspended');
+      await adminPage.reload();
+      await expect(approvalDialog.getByText('Keep the subscription suspended pending review').first()).toBeVisible();
+      const records = await db('approval_requests').where({ request_type: 'status_change', subscription_id: draft.id })
+        .orderBy('id').select('status', 'requested_amount', 'currency', 'decision_actor_user_id');
+      assert.deepEqual(records, ['approved', 'rejected'].map(status => ({ status, requested_amount: null,
+        currency: null, decision_actor_user_id: fixture.admin.id })));
+      assert.deepEqual(await db('approval_history').where('approval_request_id', resume.id).orderBy('id').pluck('action'),
+        ['resubmitted', 'rejected']);
+      const resumeInput = { action: 'reactivate', reason: 'Confirm the fixture is ready to resume' };
+      const { item: stale } = await post(manager, statusRequests, resumeInput, 201);
+      await post(manager, '/licenses/allocations/' + originalAllocations[0].id + '/revoke',
+        { revocationDate: today, reason: 'Fixture holder no longer requires access' }, 200);
+      const staleDecision = await post(admin, '/approvals/' + stale.id + '/approve', { remarks: 'Review the selected fixture action' }, 409);
+      assert.equal(staleDecision.error.code, 'SUBSCRIPTION_STATUS_CHANGE_STALE');
+      assert.equal(await actualStatus(), 'suspended');
+      await post(manager, '/approvals/' + stale.id + '/withdraw', {}, 200);
+
+      const { item: retry } = await post(manager, statusRequests, resumeInput, 201);
+      const { csrfToken } = await (await admin.request.get('/api/v1/auth/csrf')).json();
+      const decisions = await Promise.all([1, 2].map(() => admin.request.post('/api/v1/approvals/' + retry.id + '/approve', {
+        headers: { Origin: origin, 'X-CSRF-Token': csrfToken }, data: { remarks: 'Approved after reviewing the new seat counts' },
+      })));
+      assert.deepEqual(decisions.map(decision => decision.status()).sort(), [200, 409]);
+      assert.equal(await actualStatus(), 'active');
+
+      const { effectiveDate } = await plan();
+      const cancellation = { action: 'cancel', reason: 'Fixture contract no longer needed', effectiveDate };
+      await post(manager, statusRequests, { ...cancellation, effectiveDate: '2000-01-01' }, 400);
+      const { item: cancel } = await post(manager, statusRequests, cancellation, 201);
+      assert.equal(cancel.snapshot.effectiveDate, effectiveDate);
+      assert.equal(await actualStatus(), 'active');
+      await post(admin, '/approvals/' + cancel.id + '/approve', { remarks: 'Reviewed the end of the fixture financial period' }, 200);
+      assert.equal(await actualStatus(), 'cancelled');
+      const [closedPeriod] = await financialHistory();
+      assert.equal(new Date(closedPeriod.effective_to).toISOString().slice(0, 10), effectiveDate);
+      assert.deepEqual(await db('subscription_license_pools').where('id', pool.id).first(), pool);
+
+      const migration = require('../database/migrations/' + statusApproval);
+      await assert.rejects(migration.down(db), /after requests have been saved/u);
+    });
   } finally {
     try {
       await browser?.close();

@@ -30,7 +30,7 @@ async function fixture(page, role = 'admin') {
         notifications: [
             { id: '1', type: 'approval_requested', title: 'Approval requested', message: 'Subscription review requires a decision.',
                 sourceModule: 'approvals', sourceRecordId: 11, createdAt: '2026-11-27T08:30:00.000Z', readAt: null,
-                navigationPath: home + '/subscriptions/approval-requests?requestId=11' },
+                requestId: '11', navigationPath: home + '/subscriptions/approval-requests' },
             { id: '2', type: 'renewal_due', title: 'Renewal due in 15 days', message: 'Review the saved subscription term.',
                 sourceModule: 'renewals', sourceRecordId: 42, createdAt: '2026-11-26T08:30:00.000Z', readAt: '2026-11-26T09:00:00.000Z',
                 navigationPath: home + '/subscriptions/renewals' },
@@ -109,8 +109,12 @@ test('Admin notification bell and inbox use scoped API data, filters, safe links
     await page.goto(home);
     await page.getByRole('button', { name: 'Notifications, 1 unread notification' }).click();
     await expect(page.getByRole('region', { name: 'Recent notifications' }).getByText('Approval requested', { exact: true }).first()).toBeVisible();
+    await expect(page.getByRole('region', { name: 'Recent notifications' }).getByRole('link', { name: 'Open', exact: true }).first())
+        .toHaveAttribute('href', home + '/subscriptions/approval-requests?requestId=11');
     await page.getByRole('link', { name: 'View all notifications' }).click();
     await expect(page.getByRole('heading', { name: 'Notification inbox' })).toBeVisible();
+    await expect(page.getByRole('row').filter({ hasText: 'Approval requested' }).getByRole('link', { name: 'Open' }))
+        .toHaveAttribute('href', home + '/subscriptions/approval-requests?requestId=11');
     await expect(page.getByText('Notification policy configuration required')).toBeVisible();
     await page.getByLabel('Notification type').selectOption('renewal_due');
     await expect(page.getByRole('cell', { name: /Renewal due in 15 days/u })).toBeVisible();

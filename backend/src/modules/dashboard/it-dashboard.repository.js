@@ -7,6 +7,7 @@ const { calculateLicenseSeatMetrics, readOperationalPoolMetrics } = require('../
 const { createOrganizationRepository } = require('../organization/organization.repository.js');
 const { statuses } = require('../reports/reports.definition.js');
 const { operationalSubscriptions } = require('../subscriptions/subscription-demo.repository.js');
+const { financialYearLabel, financialYearOf, financialYearStartMonth } = require('./it-dashboard-filters.js');
 const { filterDashboardSubscriptions, organizationFields } = require('./it-dashboard-scope.js');
 
 async function readItDashboardFilterOptions(db, { asOf, filters, mayReadSubscriptions, mayReadLicenses, mayReadExpenditure,
@@ -47,8 +48,14 @@ async function readItDashboardFilterOptions(db, { asOf, filters, mayReadSubscrip
       .whereRaw('CHAR_LENGTH(TRIM(approval_reference)) > 0').distinct(db.raw('YEAR(period_month) AS year'));
     for (const { year } of postings) calendarYears.add(Number(year));
   }
-  return { calendarYears: [...calendarYears].sort((a, b) => b - a), financialYearStartMonth: null, buhs, divisions, departments,
-    vendors, statuses };
+  // Each calendar year with data touches two April-March financial years; list those that have started.
+  const currentFinancialYear = financialYearOf(asOf);
+  const financialYears = new Set([currentFinancialYear, ...(filters.financialYear ? [filters.financialYear] : [])]);
+  for (const year of calendarYears) {
+    for (const label of [financialYearLabel(year - 1), financialYearLabel(year)]) if (label <= currentFinancialYear) financialYears.add(label);
+  }
+  return { calendarYears: [...calendarYears].sort((a, b) => b - a), financialYearStartMonth,
+    financialYears: [...financialYears].sort().reverse(), buhs, divisions, departments, vendors, statuses };
 }
 
 function currentPortfolio(db, filters, asOf) {

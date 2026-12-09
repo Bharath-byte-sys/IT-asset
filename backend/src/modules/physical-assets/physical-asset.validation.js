@@ -12,7 +12,37 @@ const locationTypes = ['site', 'building', 'floor', 'room', 'store', 'data_cente
 const modelLifecycles = ['active', 'end_of_sale', 'end_of_life', 'inactive'];
 const masterStatuses = ['active', 'inactive'];
 const warrantyTypes = ['manufacturer', 'extended', 'vendor', 'onsite', 'accidental', 'other'];
-const masterGroups = ['categories', 'manufacturers', 'models', 'locations', 'accessories'];
+const maintenanceTypes = ['repair', 'preventive', 'inspection'];
+const maintenanceCategories = ['hardware', 'software', 'physical_damage', 'performance', 'battery', 'display',
+  'network', 'preventive', 'other'];
+const maintenanceTransitions = Object.freeze({
+  reported: ['assigned', 'rejected'],
+  assigned: ['in_progress', 'awaiting_parts', 'awaiting_vendor', 'rejected'],
+  in_progress: ['awaiting_parts', 'awaiting_vendor', 'resolved'],
+  awaiting_parts: ['in_progress', 'awaiting_vendor', 'resolved'],
+  awaiting_vendor: ['in_progress', 'awaiting_parts', 'resolved'],
+  resolved: ['closed', 'in_progress'],
+  closed: [],
+  rejected: [],
+});
+const maintenanceCostTypes = ['labour', 'parts', 'service_charge', 'logistics', 'other'];
+const masterGroups = ['categories', 'manufacturers', 'models', 'locations', 'accessories', 'specification-attributes'];
+const SAMPLE_NOTE_PREFIX = '[SAMPLE DATA]';
+const TEST_REFERENCE = /^(?:TEST|SAMPLE|DEMO)(?:$|[-_:\s])/iu;
+const TEST_LABEL = /^(?:\[(?:TEST|SAMPLE|DEMO)(?: DATA)?\]|(?:TEST|SAMPLE|DEMO)(?:$|\s*[-_:–—]|\s+(?:DATA|RECORD)\b))/iu;
+const ASSET_TEST_MARKERS = [
+  ['asset_name', TEST_LABEL], ['notes', TEST_LABEL], ['serial_number', TEST_REFERENCE],
+  ['internal_tag_number', TEST_REFERENCE], ['purchase_order_number', TEST_REFERENCE], ['invoice_number', TEST_REFERENCE],
+];
+
+const isTestReference = value => TEST_REFERENCE.test(value ?? '');
+const hasSampleMarkers = values => String(values.notes ?? '').startsWith(SAMPLE_NOTE_PREFIX)
+  && /^DEMO-/iu.test(values.serial_number ?? '');
+
+function changedAssetTestMarkers(previous, next) {
+  return ASSET_TEST_MARKERS.some(([field, pattern]) => (previous[field] ?? null) !== (next[field] ?? null)
+    && (pattern.test(previous[field] ?? '') || pattern.test(next[field] ?? '')));
+}
 
 function invalid(message) {
   return new AuthError(400, 'INVALID_PHYSICAL_ASSET_INPUT', message);
@@ -140,17 +170,17 @@ function readMasterGroup(value) {
   return value;
 }
 
-function readModelSpecifications(input) {
-  if (!Array.isArray(input)) throw invalid('Send model specifications as a list.');
+function readSpecifications(input, scope) {
+  if (!Array.isArray(input)) throw invalid('Send ' + scope + ' specifications as a list.');
   const values = input.map(entry => {
     const { attributeId, value } = body(entry, ['attributeId', 'value']);
-    if (!Object.hasOwn(entry, 'value')) throw invalid('Enter a value for each supplied model specification.');
-    const attribute = id(attributeId, 'model specification', { required: true });
+    if (!Object.hasOwn(entry, 'value')) throw invalid('Enter a value for each supplied ' + scope + ' specification.');
+    const attribute = id(attributeId, scope + ' specification', { required: true });
     const parsed = typeof value === 'boolean' || (typeof value === 'number' && Number.isFinite(value)) ? String(value) : value;
-    return { attributeId: attribute, value: longText(parsed, 'Model specification value', 500) };
+    return { attributeId: attribute, value: longText(parsed, 'Specification value', 500) };
   });
   if (new Set(values.map(value => value.attributeId)).size !== values.length) {
-    throw invalid('Supply each model specification once.');
+    throw invalid('Supply each ' + scope + ' specification once.');
   }
   return values;
 }
@@ -192,6 +222,21 @@ function readCategory(input, creating) {
 }
 
 function readMaster(group, input, { creating = true } = {}) {
+  if (group === 'specification-attributes') {
+    const fields = body(input, ['categoryId', 'key', 'label', 'dataType', 'unit', 'appliesTo', 'required', 'sortOrder', 'status']);
+    return {
+      category_id: id(fields.categoryId, 'a category', { required: true }),
+      attribute_key: text(fields.key, 'an attribute key', { max: 60, required: true, pattern: /^[a-z][a-z0-9_]*$/u,
+        message: 'Start the key with a lowercase letter and use only lowercase letters, numbers, and underscores.' }),
+      attribute_label: text(fields.label, 'an attribute label', { max: 120, required: true }),
+      data_type: choice(fields.dataType, 'a data type', ['text', 'number', 'boolean', 'date']),
+      unit: text(fields.unit, 'a unit', { max: 20 }),
+      applies_to: choice(fields.appliesTo, 'where the attribute applies', ['model', 'asset', 'both']),
+      is_required: flag(fields.required, 'Required', false),
+      sort_order: integer(fields.sortOrder, 'a display order', 0, 65535) ?? 0,
+      status: choice(fields.status, 'a status', masterStatuses, { fallback: 'active' }),
+    };
+  }
   if (group === 'categories') return readCategory(input, creating);
   if (group === 'manufacturers') {
     const fields = body(input, ['code', 'name', 'website', 'contactEmail', 'contactPhone', 'supportInformation', 'status']);
@@ -215,7 +260,7 @@ function readMaster(group, input, { creating = true } = {}) {
       product_description: longText(fields.description, 'Description', 2000),
       default_warranty_months: integer(fields.defaultWarrantyMonths, 'a default warranty in months', 0, 240),
       lifecycle_status: choice(fields.status, 'a lifecycle status', modelLifecycles, { fallback: 'active' }),
-      ...(Object.hasOwn(fields, 'specifications') && { specifications: readModelSpecifications(fields.specifications) }),
+      ...(Object.hasOwn(fields, 'specifications') && { specifications: readSpecifications(fields.specifications, 'model') }),
     };
   }
   if (group === 'locations') {
@@ -241,7 +286,7 @@ function readMaster(group, input, { creating = true } = {}) {
 const assetFields = ['name', 'categoryId', 'manufacturerId', 'modelId', 'serialNumber', 'serviceTag', 'internalTag', 'barcode',
   'description', 'macAddress', 'ipAddress', 'configuration', 'vendorId', 'purchaseOrderNumber', 'invoiceNumber', 'purchaseDate',
   'currency', 'purchaseCost', 'departmentId', 'costCenterId', 'custodianEmployeeId', 'locationId', 'status', 'condition',
-  'capitalizationStatus', 'depreciationMethod', 'usefulLifeMonths', 'residualValue', 'notes'];
+  'capitalizationStatus', 'depreciationMethod', 'usefulLifeMonths', 'residualValue', 'notes', 'specifications'];
 
 function readAsset(input, { creating }) {
   if (creating && Object.hasOwn(input ?? {}, 'assignedEmployeeId')) {
@@ -257,7 +302,7 @@ function readAsset(input, { creating }) {
   const costCenterId = id(fields.costCenterId, 'a cost center');
   if (costCenterId && !departmentId) throw invalid('Select a department before choosing a cost center.');
   const serial = text(fields.serialNumber, 'a serial number', { max: 100, required: true });
-  return {
+  const values = {
     asset_name: text(fields.name, 'an asset name', { max: 200, required: true }),
     category_id: id(fields.categoryId, 'a category', { required: true }),
     manufacturer_id: id(fields.manufacturerId, 'a manufacturer', { required: true }),
@@ -289,7 +334,12 @@ function readAsset(input, { creating }) {
     useful_life_months: integer(fields.usefulLifeMonths, 'a useful life in months', 1, 600),
     residual_value: residualValue,
     notes: longText(fields.notes, 'Notes', 4000),
+    ...(Object.hasOwn(fields, 'specifications') && { specifications: readSpecifications(fields.specifications, 'asset') }),
   };
+  if (creating && changedAssetTestMarkers({}, values) && !hasSampleMarkers(values)) {
+    throw invalid('Test asset identified. Use a DEMO- serial number and begin Notes with [SAMPLE DATA].');
+  }
+  return values;
 }
 
 function readAssignment(input) {
@@ -356,6 +406,8 @@ const centsText = value => { const digits = String(value).padStart(3, '0'); retu
 
 function readProcurement(input, { editing = false } = {}) {
   const fields = body(input, procurementFields);
+  const purchaseOrderNumber = text(fields.purchaseOrderNumber, 'a purchase order number', { max: 60 });
+  if (isTestReference(purchaseOrderNumber)) throw invalid('Procurement drafts do not support test purchase orders.');
   if (!Array.isArray(fields.lines) || !fields.lines.length) throw invalid('Add at least one asset model with a quantity and unit cost.');
   if (fields.lines.length > MAX_PROCUREMENT_LINES) throw invalid('Use ' + MAX_PROCUREMENT_LINES + ' purchase lines or fewer.');
   let subtotal = 0n;
@@ -378,7 +430,7 @@ function readProcurement(input, { editing = false } = {}) {
   return {
     procurement: {
       vendor_id: id(fields.vendorId, 'a vendor', { required: true }),
-      purchase_order_number: text(fields.purchaseOrderNumber, 'a purchase order number', { max: 60 }),
+      purchase_order_number: purchaseOrderNumber,
       purchase_date: date(typeof fields.purchaseDate === 'string' ? fields.purchaseDate.trim() : fields.purchaseDate,
         'the purchase date', { notFuture: true }),
       currency: text(fields.currency, 'a currency', { max: 3, required: true, pattern: /^[A-Za-z]{3}$/u,
@@ -386,6 +438,19 @@ function readProcurement(input, { editing = false } = {}) {
       subtotal_amount: centsText(subtotal), tax_amount: '0.00', total_amount: centsText(subtotal),
     },
     lines,
+  };
+}
+
+function readProcurementDecision(action, input) {
+  if (action === 'cancel') {
+    const fields = body(input, ['reason']);
+    return { reason: text(fields.reason, 'a cancellation reason', { max: 255, required: true }) };
+  }
+  const fields = body(input, ['invoiceNumber', 'invoiceDate', 'notes']);
+  return {
+    invoiceNumber: text(fields.invoiceNumber, 'the supplier invoice number', { max: 60, required: true }),
+    invoiceDate: date(fields.invoiceDate, 'the invoice date', { required: true, notFuture: true }),
+    notes: longText(fields.notes, 'Notes', 2000),
   };
 }
 
@@ -407,9 +472,133 @@ function readWarranty(input) {
   };
 }
 
+function maintenancePathId(value) {
+  if (typeof value !== 'string' || !/^[1-9]\d{0,19}$/u.test(value) || BigInt(value) > 18446744073709551615n) {
+    throw new AuthError(404, 'ASSET_MAINTENANCE_NOT_FOUND', 'The maintenance request could not be found.');
+  }
+  return value;
+}
+
+function maintenanceDate(value, label, required = false) {
+  const result = date(value, label, { required, notFuture: true });
+  if (result && result < '1000-01-01') throw invalid('Use a date in year 1000 or later.');
+  return result;
+}
+
+function maintenanceLines(value, label, parse) {
+  if (value == null) return [];
+  if (!Array.isArray(value) || value.length > 50) throw invalid('Enter up to 50 ' + label + '.');
+  return value.map(parse);
+}
+
+function maintenancePart(input) {
+  const fields = body(input, ['name', 'quantity', 'partNumber', 'oldSerialNumber', 'newSerialNumber', 'coveredByWarranty', 'remarks']);
+  return {
+    part_name: text(fields.name, 'a part name', { max: 150, required: true }),
+    quantity: integer(fields.quantity, 'part quantity', 1, 65535) ?? 1,
+    part_number: text(fields.partNumber, 'the part number', { max: 100 }),
+    old_serial_number: text(fields.oldSerialNumber, 'the old part serial number', { max: 100 }),
+    new_serial_number: text(fields.newSerialNumber, 'the new part serial number', { max: 100 }),
+    covered_by_warranty: flag(fields.coveredByWarranty, 'Covered by warranty', false),
+    remarks: longText(fields.remarks, 'Part remarks', 400),
+  };
+}
+
+function maintenanceCost(input) {
+  const fields = body(input, ['amount', 'currency', 'costType', 'taxAmount', 'vendorId', 'invoiceNumber', 'incurredOn',
+    'recoveredFromWarranty']);
+  const amount = money(fields.amount, 'the repair cost amount');
+  if (amount == null) throw invalid('Enter the repair cost amount.');
+  return {
+    amount, tax_amount: money(fields.taxAmount, 'the repair cost tax') ?? '0.00',
+    currency: text(fields.currency, 'a currency', { max: 3, required: true, pattern: /^[A-Za-z]{3}$/u,
+      message: 'Use a three-letter currency code.' }).toUpperCase(),
+    cost_type: choice(fields.costType, 'a cost type', maintenanceCostTypes, { fallback: 'service_charge' }),
+    vendor_id: id(fields.vendorId, 'a cost vendor'),
+    invoice_number: text(fields.invoiceNumber, 'the repair invoice number', { max: 60 }),
+    incurred_on: maintenanceDate(fields.incurredOn, 'the incurred date'),
+    recovered_from_warranty: flag(fields.recoveredFromWarranty, 'Recovered from warranty', false),
+  };
+}
+
+function readMaintenance(input, { editing = false } = {}) {
+  const allowed = ['assetId', 'maintenanceType', 'issueCategory', 'issueDescription', 'reportedByEmployeeId', 'reportedDate',
+    'technicianUserId', 'serviceProviderVendorId', 'repairStartDate', 'repairCompletionDate', 'warrantyId', 'isWarrantyClaim',
+    'resolutionRemarks', 'status', 'parts', 'costs'];
+  const fields = body(input, editing ? [...allowed, 'expectedStatus', 'expectedUpdatedAt'] : allowed);
+  const reportedDate = maintenanceDate(fields.reportedDate, 'the reported date', true);
+  const start = maintenanceDate(fields.repairStartDate, 'the repair start date');
+  const completion = maintenanceDate(fields.repairCompletionDate, 'the repair completion date');
+  if (start && start < reportedDate) throw invalid('Repair start cannot be earlier than the reported date.');
+  if (completion && (!start || completion < start)) throw invalid('Repair completion requires a repair start on or before completion.');
+  const status = choice(fields.status, 'a maintenance status', Object.keys(maintenanceTransitions), editing ? {} : { fallback: 'reported' });
+  if (!editing && status !== 'reported') throw invalid('New maintenance requests start as Reported.');
+  const warrantyId = id(fields.warrantyId, 'an asset warranty');
+  const claim = flag(fields.isWarrantyClaim, 'Warranty claim', false);
+  if (claim && !warrantyId) throw invalid('Select the asset warranty for this claim.');
+  const issue = longText(fields.issueDescription, 'Issue description', 4000);
+  if (!issue) throw invalid('Enter the issue description.');
+  const parts = maintenanceLines(fields.parts, 'parts', maintenancePart);
+  const costs = maintenanceLines(fields.costs, 'cost entries', maintenanceCost);
+  if (costs.some(cost => cost.incurred_on && cost.incurred_on < reportedDate)) {
+    throw invalid('A repair cost cannot be incurred before the reported date.');
+  }
+  const expectedStatus = editing ? choice(fields.expectedStatus, 'the current maintenance status', Object.keys(maintenanceTransitions)) : null;
+  const expectedUpdatedAt = editing ? text(fields.expectedUpdatedAt, 'the maintenance revision', { max: 24,
+    pattern: /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u,
+    message: 'Refresh to obtain the current maintenance revision.' }) : null;
+  if (editing && (parts.length || costs.length) && !expectedUpdatedAt) {
+    throw invalid('Refresh the maintenance request before adding parts or costs.');
+  }
+  return {
+    values: {
+      asset_id: id(fields.assetId, 'a registered asset', { required: true }),
+      maintenance_type: choice(fields.maintenanceType, 'a maintenance type', maintenanceTypes, { fallback: 'repair' }),
+      issue_category: choice(fields.issueCategory, 'an issue category', maintenanceCategories),
+      issue_description: issue,
+      reported_by_employee_id: id(fields.reportedByEmployeeId, 'the reporting employee', { required: !editing }),
+      reported_at: reportedDate, assigned_technician_user_id: id(fields.technicianUserId, 'an assigned technician'),
+      service_provider_vendor_id: id(fields.serviceProviderVendorId, 'a service provider'),
+      warranty_id: warrantyId, is_warranty_claim: claim,
+      repair_started_at: start, repair_completed_at: completion,
+      resolution_remarks: longText(fields.resolutionRemarks, 'Resolution remarks', 4000), status,
+    },
+    parts, costs, expectedStatus, expectedUpdatedAt,
+  };
+}
+
+function readVerification(input) {
+  const values = body(input, ['assetId', 'verificationDate', 'observedSerialNumber', 'observedLocationId',
+    'physicalCondition', 'result', 'findings', 'requestKey']);
+  const result = choice(values.result, 'a verification result', ['matched', 'mismatch', 'missing']);
+  const missing = result === 'missing';
+  const verificationDate = date(values.verificationDate, 'the verification date', { required: true, notFuture: true });
+  if (verificationDate < '1000-01-01') throw invalid('Use a verification date in year 1000 or later.');
+  if (typeof values.requestKey !== 'string'
+      || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(values.requestKey)) {
+    throw invalid('Open a new verification to generate a valid submission identifier.');
+  }
+  const observedSerialNumber = longText(values.observedSerialNumber, 'Observed serial number', 100);
+  if (observedSerialNumber && /[\u0000-\u001f\u007f]/u.test(observedSerialNumber)) {
+    throw invalid('Remove control characters from the observed serial number.');
+  }
+  const observedLocationId = id(values.observedLocationId, 'an observed location', { required: !missing });
+  const physicalCondition = choice(values.physicalCondition, 'the physical condition', conditions, { required: !missing });
+  if (missing && [observedSerialNumber, observedLocationId, physicalCondition].some(value => value != null)) {
+    throw invalid('Clear the observed serial number, location, and condition when the asset is missing.');
+  }
+  if (!missing && !observedSerialNumber) throw invalid('Enter the observed serial number.');
+  return {
+    assetId: id(values.assetId, 'a registered asset', { required: true }), verificationDate,
+    observedSerialNumber, observedLocationId, physicalCondition, result,
+    findings: longText(values.findings, 'Findings', 500), requestKey: values.requestKey.toLowerCase(),
+  };
+}
+
 module.exports = {
-  invalid, pathId, readMasterGroup, readMaster, validateModelSpecification, readAsset, readAssignment, readReturn, readProcurement,
-  readWarranty, utcToday, masterGroups,
+  invalid, pathId, readMasterGroup, readMaster, validateModelSpecification, readAsset, readAssignment, readReturn, readProcurement, readProcurementDecision,
+  readWarranty, readVerification, readMaintenance, maintenancePathId, maintenanceTransitions, utcToday, masterGroups,
+  changedAssetTestMarkers, hasSampleMarkers, isTestReference, SAMPLE_NOTE_PREFIX,
   // Shared field readers for the transfer and disposal approval workflow.
   fields: { body, text, longText, id, idList, choice, flag, money, date, conditions },
 };
