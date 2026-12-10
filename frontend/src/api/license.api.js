@@ -27,10 +27,11 @@ async function getAllocation(id, signal) {
     return data.item;
 }
 
-async function lookupAllocations(kind, q, signal) {
-    const { data } = await apiClient.get(allocationPath + '/lookups', { signal, params: { kind, q } });
+// One page of license pools or employees for a searchable dropdown: `{ items, pagination: { page, hasNext } }`.
+async function lookupAllocations(kind, signal, { q = '', page = 1 } = {}) {
+    const { data } = await apiClient.get(allocationPath + '/lookups', { signal, params: { kind, q, page } });
     if (!Array.isArray(data?.items)) throw new Error('The API did not return a valid license lookup.');
-    return data.items;
+    return { items: data.items, pagination: { page, hasNext: data.pagination?.hasNext === true } };
 }
 
 async function mutate(path, payload) {

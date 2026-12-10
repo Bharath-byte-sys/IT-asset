@@ -20,6 +20,7 @@ const scopeOptions = [
 ];
 const scopeDepth = { buh: 1, division: 2, department: 3 };
 const scopeFields = ['scopeType', 'buhId', 'divisionId', 'departmentId'];
+const purchaseValidationMessage = 'Complete the highlighted purchase requirements before submitting for approval.';
 
 function addOwnerScope(fields) {
     if (fields.scopeType === 'organization') return { scopeType: 'organization' };
@@ -314,6 +315,9 @@ function DraftFields({ item: loadedItem, domain, saving, setSaving, onClose, onS
     const [error, setError] = useState('');
     const [fieldErrors, setFieldErrors] = useState({});
     const [purchaseErrors, setPurchaseErrors] = useState({});
+    const [focusAttempt, setFocusAttempt] = useState(0);
+    const form = useRef(null);
+    const validationSummary = useRef(null);
     const nameErrorId = useId();
     const purchaseValidationId = useId();
     const scopeErrorId = useId();
@@ -414,6 +418,19 @@ function DraftFields({ item: loadedItem, domain, saving, setSaving, onClose, onS
             return next;
         });
     }
+
+    useLayoutEffect(() => {
+        if (!focusAttempt) return;
+        const firstInvalid = form.current?.querySelector('[aria-invalid="true"]:not(:disabled)');
+        if (firstInvalid) {
+            for (let section = firstInvalid.closest('details'); section; section = section.parentElement?.closest('details')) {
+                section.open = true;
+            }
+            firstInvalid.focus();
+        } else {
+            validationSummary.current?.focus();
+        }
+    }, [focusAttempt]);
 
     const scopeValid = !depth || (buhValid && (depth < 2 || divisionValid)
         && (depth < 3 || hasId(eligibleDepartments, departmentId)));
@@ -517,7 +534,8 @@ function DraftFields({ item: loadedItem, domain, saving, setSaving, onClose, onS
                 if (result.error || Object.keys(errors).length) {
                     setFieldErrors(errors);
                     setPurchaseErrors(purchaseFieldErrors);
-                    setError('Complete the highlighted purchase requirements before submitting for approval.');
+                    setError(purchaseValidationMessage);
+                    setFocusAttempt(attempt => attempt + 1);
                     return;
                 }
             } else if (result.error) {
@@ -562,7 +580,17 @@ function DraftFields({ item: loadedItem, domain, saving, setSaving, onClose, onS
             if (!handleSessionError(failure)) {
                 const field = Object.hasOwn(addDraftErrorFields, failure.code) ? addDraftErrorFields[failure.code]
                     : failure.code === 'INVALID_SUBSCRIPTION_SCOPE' && depth ? scopeType + 'Id' : null;
-                if ((simpleAdd || compactDomain || intent === 'submit') && field && failure.message) {
+                if (intent === 'submit') {
+                    if (field && failure.message) setFieldErrors({ [field]: failure.message });
+                    const reason = failure.message || 'Try again.';
+                    const savedMessage = confirmsWithoutReview
+                        ? 'Draft changes saved. Purchase confirmation failed. '
+                        : 'Draft changes saved. Approval submission could not be confirmed. ';
+                    setError(saved ? savedMessage + reason : reason);
+                    setFocusAttempt(attempt => attempt + 1);
+                    return;
+                }
+                if ((simpleAdd || compactDomain) && field && failure.message) {
                     setFieldErrors({ [field]: failure.message });
                     return;
                 }
@@ -627,7 +655,18 @@ function DraftFields({ item: loadedItem, domain, saving, setSaving, onClose, onS
         placeholder="None" handleSessionError={handleSessionError}/>;
 
     const showDraftValidation = simpleAdd || (workspace === 'manager' && simplified && !metadataOnly);
-    return <form className="subscription-form" noValidate={showDraftValidation} onSubmit={submit} onInvalidCapture={revealInvalid}>
+    const fieldErrorMessages = Object.entries(fieldErrors).filter(([, message]) => message);
+    const purchaseErrorMessages = Object.entries(purchaseErrors).filter(([, message]) => message);
+    const hasFieldErrors = fieldErrorMessages.length > 0 || purchaseErrorMessages.length > 0;
+    return <form ref={form} className="subscription-form" noValidate={showDraftValidation} onSubmit={submit} onInvalidCapture={revealInvalid}>
+        {error && (hasFieldErrors || error !== purchaseValidationMessage) && <div className="subscription-form-error subscription-validation-summary" role="alert"
+            aria-label="Subscription form validation" ref={validationSummary} tabIndex={-1}>
+            <p>{error}</p>
+            {hasFieldErrors && <ul>
+                {fieldErrorMessages.map(([name, message]) => <li key={name}>{message}</li>)}
+                {purchaseErrorMessages.map(([name, message]) => <li key={name} id={purchaseValidationId + '-' + name}>{message}</li>)}
+            </ul>}
+        </div>}
         <fieldset className="subscription-form-fields" disabled={saving}>
             {(simplified || compactDomain || metadataOnly) && <p className="subscription-form-status">Status: {statusLabel(item?.status ?? 'draft')}</p>}
             {metadataOnly && simplified && <SavedSubscriptionFields item={item} includeContract/>}
@@ -647,6 +686,7 @@ function DraftFields({ item: loadedItem, domain, saving, setSaving, onClose, onS
                     optionLabel={option => option.vendorName} handleSessionError={handleSessionError}/>
                 <CatalogSelect key={vendorId} api={api} kind="products" parentField="vendorId" parentId={vendorId}
                     label="Product" placeholder={simpleAdd || vendorId ? 'Search and select product' : 'Select a vendor first'}
+                    emptyMessage={!domain && vendorId ? 'No matching active products for this vendor.' : undefined}
                     disabled={!simpleAdd && !vendorId} required selected={fields.productIdChoice} error={fieldErrors.productId}
                     onChange={option => selectChoice('productId', option)} handleSessionError={handleSessionError}
                     optionLabel={option => simpleAdd && !vendorId && option.vendorName
@@ -786,11 +826,6 @@ function DraftFields({ item: loadedItem, domain, saving, setSaving, onClose, onS
                 {field('vendorPortalUrl')}{field('internalNotes')}
             </FormSection>}
         </fieldset>
-        {error && <div className="subscription-form-error" role="alert">
-            <p>{error}</p>
-            {Object.values(purchaseErrors).some(Boolean) && <ul>{Object.entries(purchaseErrors).map(([name, message]) => message &&
-                <li key={name} id={purchaseValidationId + '-' + name}>{message}</li>)}</ul>}
-        </div>}
         <div className="admin-records-actions subscription-form-actions">
             <button type="submit" name="intent" value="draft" className={'admin-records-button' + (showPurchase ? '' : ' admin-records-primary')}
                 disabled={saving || (!simpleAdd && !compactDomain && !ready)} formNoValidate={!simpleAdd && !metadataOnly}>

@@ -671,6 +671,38 @@ test('scoped domain writes preserve CSRF protection and reject unlinked products
   assert.deepEqual([productChecks, recordChecks], [1, 1]);
 });
 
+test('subscription vendor choices include active vendors without products and preserve the domain filter', async t => {
+  const db = knex({ client: 'mysql2' });
+  t.after(() => db.destroy());
+  const repository = createSubscriptionRepository(() => db);
+  const newVendor = { id: 21, vendorName: 'New Vendor' };
+  db.client.runner = query => ({ async run() {
+    const { sql, bindings } = query.toSQL();
+    assert.match(sql, /from `vendors` as `v` where `v`\.`status` = \?/u);
+    assert.equal(bindings[0], 'active');
+    assert.ok(bindings.includes('%New Vendor%'));
+    assert.ok(bindings.includes(26));
+    if (bindings.includes('Domain Registration')) {
+      assert.match(sql, /exists \(select .*from `products` as `p`/u);
+      assert.match(sql, /`p`\.`vendor_id` = `v`\.`id`/u);
+      return [];
+    }
+    assert.doesNotMatch(sql, /\bexists\b/u);
+    return [newVendor];
+  } });
+  const { request, grant } = await api(t, repository);
+  const token = grant('admin', [permission, 'settings.manage']);
+  const suffix = '/catalog?kind=vendors&q=New%20Vendor';
+  const regular = await request('/subscriptions' + suffix, { token });
+  assert.equal(regular.status, 200);
+  assert.equal(regular.headers.get('cache-control'), 'no-store');
+  assert.deepEqual(await regular.json(), { items: [newVendor], pagination: { page: 1, hasNext: false } });
+
+  const domains = await request('/subscriptions/domains' + suffix, { token });
+  assert.equal(domains.status, 200);
+  assert.deepEqual(await domains.json(), { items: [], pagination: { page: 1, hasNext: false } });
+});
+
 test('Add derives an omitted vendor from the selected eligible product on either route', async t => {
   const db = knex({ client: 'mysql2' });
   t.after(() => db.destroy());

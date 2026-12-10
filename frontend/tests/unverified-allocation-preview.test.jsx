@@ -23,13 +23,13 @@ describe('UnverifiedAllocationPreview', () => {
         expect(row).toHaveTextContent('590');
     });
 
-    it('explains organization-wide estimates without inventing a department', () => {
+    it('keeps an estimate without a rule unattributed', () => {
         render(<UnverifiedAllocationPreview estimate={{ ...base, monthlyAmount: '107428.67', allocation: {
-            basis: 'owning_department', method: null, ruleId: null, unattributedAmount: '107428.67',
-            issue: 'NO_OWNING_DEPARTMENT', lines: [],
+            basis: 'none', method: null, ruleId: null, unattributedAmount: '107428.67',
+            issue: 'ALLOCATION_RULE_UNAVAILABLE', lines: [],
         } }}/>);
         const card = screen.getByTestId('unverified-allocation-preview');
         expect(within(card).queryByRole('table')).not.toBeInTheDocument();
-        expect(card).toHaveTextContent('Organization-wide or unassigned');
+        expect(card).toHaveTextContent('Allocation rule not configured.');
     });
 });

@@ -8,7 +8,7 @@ const { loadCostAllocationPreview, readDepartments } = require('../finance/cost-
 const { sourceMonthlyEstimate } = require('../finance/source-monthly-estimate.js');
 const { SAMPLE, sampleDataEnabled } = require('../finance/financial-data-class.js');
 const { splitUnverifiedEstimate } = require('../finance/unverified-estimate-allocation.js');
-const { currentPeriod, demoCondition, periodRows, subscriptionScope } = require('../finance/financial-read.service.js');
+const { currentPeriod, dateColumn, demoCondition, periodRows, subscriptionScope } = require('../finance/financial-read.service.js');
 const { hasDashboardFixturePrice } = require('../finance/dashboard-fixture-finance.js');
 const { createOrganizationRepository } = require('../organization/organization.repository.js');
 const { operationalSubscriptions } = require('../subscriptions/subscription-demo.repository.js');
@@ -73,7 +73,7 @@ function displayedPlanningEstimate({ importedEstimate, unverifiedEstimate }) {
   return /^\d+(?:\.\d{1,2})?$/u.test(shown?.amount ?? '') ? shown : null;
 }
 
-// Labelled planning preview: the unverified monthly estimate split by the saved rule or the owning department.
+// Labelled planning preview: apply a saved rule to the unverified monthly estimate, when available.
 // Read-only; posting and official reporting never use it.
 async function unverifiedEstimatePreview(db, estimate, context) {
   const allocation = splitUnverifiedEstimate(estimate, context);
@@ -102,9 +102,14 @@ async function readCatalog(db) {
   const rows = await planningRows(db)
     .leftJoin('subscription_financial_history as f', 'f.id', currentFinancialRecord(db))
     .leftJoin('vendors as v', 'v.id', 's.vendor_id')
+    .leftJoin('departments as d', 'd.id', 's.department_id')
+    .leftJoin('divisions as div', 'div.id',
+      db.raw('CASE WHEN s.department_id IS NOT NULL THEN d.division_id ELSE s.division_id END'))
     .select('s.id', 's.subscription_name as subscriptionName', 's.subscription_reference_id as subscriptionReferenceId',
       's.vendor_id as vendorId', 'v.vendor_name as vendorName', 'p.product_name as productName', 'f.currency',
-      's.department_id as departmentId', 's.status', db.raw('COALESCE(f.pricing_model, s.pricing_model) AS pricingModel'),
+      's.department_id as departmentId', 'd.department_name as departmentName',
+      'div.id as divisionId', 'div.division_name as divisionName', 's.status',
+      db.raw('COALESCE(f.pricing_model, s.pricing_model) AS pricingModel'),
       db.raw('?? AS isDemo', [demoCondition(db)]))
     .orderBy(['s.subscription_name', 's.id']);
   const organization = createOrganizationRepository(() => db);
@@ -147,13 +152,14 @@ async function checkRuleTargets(trx, subscription, rule) {
     });
   const models = periods.length ? periods.map(period => period.pricingModel ?? subscription.pricingModel)
     : [subscription.pricingModel];
-  if (subscription.importedPurchase && !subscription.seatlessPurchase && !models.some(Boolean)) {
-    throw new AuthError(409, 'ALLOCATION_PRICING_MODEL_UNCONFIRMED',
-      'Confirm the subscription pricing model before configuring a shared cost allocation.');
-  }
   if (models.some(model => ['fixed', 'per_seat'].includes(model) && model !== wantedModel)) {
     throw new AuthError(409, 'INCOMPATIBLE_COST_ALLOCATION_METHOD',
       'Choose an allocation method that matches the recorded pricing model for these dates.');
+  }
+  const unconfirmedFixedModel = wantedModel === 'fixed' && models.some(model => model !== 'fixed');
+  if (!subscription.seatlessPurchase && (unconfirmedFixedModel || (subscription.importedPurchase && !models.some(Boolean)))) {
+    throw new AuthError(409, 'ALLOCATION_PRICING_MODEL_UNCONFIRMED',
+      'Confirm the subscription pricing model before configuring a shared cost allocation.');
   }
   if (targets.length) {
     const departments = await trx('departments').whereIn('id', targets.map(target => target.departmentId)).select('id');
@@ -267,6 +273,9 @@ async function readOverview(db, repository, month) {
     .select('s.id', 's.status', 's.department_id as departmentId', db.raw('?? AS isDemo', [demoCondition(db)]));
   const ids = subscriptions.map(row => Number(row.id));
   const isDemo = new Map(subscriptions.map(row => [Number(row.id), Boolean(Number(row.isDemo))]));
+  const officialPeriodSubscriptionIds = subscriptions
+    .filter(row => !isDemo.get(Number(row.id)) && !['draft', 'pending_approval'].includes(row.status))
+    .map(row => Number(row.id));
   const [[{ today }]] = await db.raw("SELECT DATE_FORMAT(UTC_DATE(), '%Y-%m-%d') AS today");
   const currentMonth = today.slice(0, 7);
   const asOf = month < currentMonth ? lastDay(month) : month === currentMonth ? today : month + '-01';
@@ -276,13 +285,23 @@ async function readOverview(db, repository, month) {
     || (month < currentMonth && ['suspended', 'expired', 'cancelled', 'archived'].includes(row.status)))
     .map(row => Number(row.id));
   const estimatedIdSet = new Set(pricedIds.filter(id => !isDemo.get(id)));
-  const [rules, months, periods, sampleRows, samplePeriods] = await Promise.all([
+  const monthStart = month + '-01';
+  const monthEnd = lastDay(month);
+  const [rules, months, periods, sampleRows, samplePeriods, monthlyPeriods] = await Promise.all([
     repository.listRuleSets(ids, db), repository.readMonthSummaries(ids, month, db),
     pricedIds.length ? periodRows(db, pricedIds).whereIn(db.raw('TRIM(t.status)'), termStatuses) : [],
     repository.readSampleOverview?.(ids, month, db) ?? [],
     sampleDataEnabled() && ids.length
       ? periodRows(db, ids, SAMPLE).where('t.data_class', SAMPLE).whereRaw("TRIM(t.status) = 'sample'") : [],
+    // Use service and price dates for the selected month, including periods that ended before the estimate cutoff.
+    officialPeriodSubscriptionIds.length ? periodRows(db, officialPeriodSubscriptionIds).clearSelect().clear('order')
+      .select('f.id', 't.subscription_id as subscriptionId', dateColumn(db, 'f.effective_from', 'effectiveFrom'))
+      .orderBy(['f.effective_from', 'f.id'])
+      .whereRaw('GREATEST(f.effective_from, COALESCE(t.start_date, ?), ?) <= '
+        + 'LEAST(COALESCE(f.effective_to, ?), COALESCE(t.end_date, ?), ?)',
+      [monthStart, monthStart, monthEnd, monthEnd, monthEnd]) : [],
   ]);
+  const monthlyPeriodsBySubscription = groupFinancialPeriods(monthlyPeriods);
   const { byId: samplesBySubscription, sample, sampleMonths } = sampleOverview(sampleRows, month);
   const periodsBySubscription = groupFinancialPeriods(periods);
   const samplePeriodsBySubscription = groupFinancialPeriods(samplePeriods);
@@ -298,6 +317,7 @@ async function readOverview(db, repository, month) {
     const monthRecord = monthById.get(id);
     const { status = 'unposted', approvalReference = null, postedAt = null, closedAt = null,
       legacy = false, amounts = [] } = monthRecord ?? {};
+    const monthFinancialPeriods = monthlyPeriodsBySubscription.get(id) ?? [];
     const candidates = periodsBySubscription.get(id) ?? [];
     const applicable = subscriptionStatus === 'active' ? candidates
       : candidates.filter(period => period.serviceEnd != null || period.effectiveTo != null);
@@ -324,6 +344,8 @@ async function readOverview(db, repository, month) {
       subscriptionId: id, isDemo: isSample, isOfficial, legacy, monthStatus: status, approvalReference, postedAt, closedAt,
       ...(projected && { samplePreview: { ...projected, rollups: attributionRollups(projected.items) } }),
       estimate, estimateIssue, posted, unallocated, unverifiedEstimate, sampleEstimate, sampleEstimateIssue,
+      financialPeriods: monthFinancialPeriods.map(({ id, effectiveFrom }) => ({ id, effectiveFrom })),
+      ...(subscriptionStatus === 'archived' && { hasApplicableFinancialPeriod: monthFinancialPeriods.length > 0 }),
       ...(isOfficial && { postedItems: amounts.map(({ postingId, ...line }) => line) }),
       ...(sampleEntry ?? { sampleMonths: [], sample: null }),
     };

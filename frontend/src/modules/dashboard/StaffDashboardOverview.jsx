@@ -17,7 +17,7 @@ function hasOnlyOneTimeContracts(financial) {
 }
 
 function DashboardStatCards({ operational, financial, destinations }) {
-    const { activeVendors, activeSubscriptions, activeDemoSubscriptions, renewalsDue30, expiredSubscriptions, license } = operational;
+    const { activeVendors, activeSubscriptions, renewalsDue30, expiredSubscriptions, license } = operational;
     const canReadSeats = license && license.status !== 'forbidden';
     const seatCount = value => canReadSeats ? formatDashboardCount(value) : 'Restricted';
     const operationalCount = value => operational.status === 'forbidden' ? 'Restricted' : formatDashboardCount(value);
@@ -32,7 +32,7 @@ function DashboardStatCards({ operational, financial, destinations }) {
         { label: 'Total Active Vendors', icon: Store, value: operationalCount(activeVendors),
             to: activeVendors == null ? null : destinations.vendors },
         { label: 'Total Active Subscriptions', icon: BadgeCheck, value: operationalCount(activeSubscriptions),
-            description: activeDemoSubscriptions > 0 ? 'Includes ' + formatDashboardCount(activeDemoSubscriptions) + ' demo' : undefined,
+            description: undefined,
             to: activeSubscriptions == null ? null : destinations.subscriptions },
         { label: 'Total Purchased Seats', icon: KeyRound, value: seatCount(license?.purchased),
             to: license?.purchased == null ? null : destinations.pools },
@@ -114,7 +114,7 @@ function OverviewData({ overview, role, capabilities }) {
     const destinations = getDashboardDestinations(role, filters, capabilities);
     const period = formatDashboardPeriod(filters);
     const sampleExpenditure = charts.expenditure.source === 'sample';
-    const expenditureLabel = sampleExpenditure ? 'Illustrative \u2014 not officially posted'
+    const expenditureLabel = sampleExpenditure ? 'Ledger postings'
         : overview.environmentNotice ? 'Persisted development ledger' : 'Approved ledger postings';
     const onlyOneTimeContracts = hasOnlyOneTimeContracts(financial);
     const showCostNotes = financial.status !== 'forbidden'

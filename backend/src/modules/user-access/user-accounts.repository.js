@@ -74,12 +74,19 @@ async function listAccounts(db, filters) {
   return { items: await withScopes(db, rows), pagination: { total, totalPages, page, pageSize: filters.pageSize } };
 }
 
-function availableEmployees(db, q) {
+const employeePageSize = 50;
+
+// Original employees without an account, one page at a time so every eligible employee can be reached.
+// SAMPLE employees (code SMP..., sample.assetcentral.test email) are never offered.
+async function availableEmployees(db, q, page = 1) {
   const query = db('employees as e').leftJoin('users as u', 'u.employee_id', 'e.id')
-    .whereNull('u.id').where('e.is_active', true).whereNull('e.exit_date');
+    .whereNull('u.id').where('e.is_active', true).whereNull('e.exit_date')
+    .whereRaw("COALESCE(CAST(e.employee_code AS BINARY) NOT LIKE 'SMP%', TRUE)")
+    .whereRaw("COALESCE(LOWER(e.work_email) NOT LIKE '%@sample.assetcentral.test', TRUE)");
   filterSearch(query, q);
-  return query.select('e.id', 'e.full_name as name', 'e.work_email as email')
-    .orderBy('e.full_name').orderBy('e.id').limit(50);
+  const rows = await query.select('e.id', 'e.full_name as name', 'e.work_email as email')
+    .orderBy('e.full_name').orderBy('e.id').limit(employeePageSize + 1).offset((page - 1) * employeePageSize);
+  return { items: rows.slice(0, employeePageSize), hasNext: rows.length > employeePageSize };
 }
 
 module.exports = { readAccount, listAccounts, availableEmployees, roleOptions };

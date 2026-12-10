@@ -428,9 +428,18 @@
 .admin-data-table.allocation-line-table { min-width: 48rem; }
 .admin-data-table.allocation-rollup-table { min-width: 27rem; }
 
+.allocation-rule-controls {
+  min-inline-size: 0;
+  justify-content: flex-end;
+}
+
 .allocation-rules-table :is(th, td) {
-  padding: .4rem .65rem;
+  padding: .4rem clamp(.4rem, .75vw, .65rem);
   font-size: .8125rem;
+}
+
+.allocation-rules-table th {
+  min-inline-size: 0;
 }
 
 .allocation-record-meta span,
@@ -448,20 +457,6 @@
   cursor: pointer;
   font-size: .875rem;
   font-weight: 650;
-}
-
-.allocation-target-list {
-  display: grid;
-  gap: .25rem;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.allocation-target-list small {
-  display: inline-block;
-  margin-inline-start: .5rem;
-  color: var(--ui-muted);
 }
 
 .allocation-rule-dialog {
@@ -509,7 +504,7 @@
 }
 
 .allocation-summary {
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
 }
 
 .allocation-summary-card {
@@ -654,10 +649,6 @@
 }
 
 @media (max-width: 480px) {
-  .allocation-summary {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
   .allocation-rule-target-with-share { grid-template-columns: minmax(0, 1fr) auto; }
   .allocation-rule-target-with-share label:first-child { grid-column: 1 / -1; }
 }

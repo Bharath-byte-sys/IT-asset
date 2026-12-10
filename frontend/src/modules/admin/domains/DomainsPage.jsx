@@ -40,9 +40,9 @@ function SummaryCards({ summary, renewalPreview, onRetryRenewals }) {
             <dt>Upcoming Renewals</dt><dd>{summary?.upcomingRenewals ?? '\u2014'}</dd>
             <dd className="domains-summary-help">Saved dates in the next 30 days</dd>
             <dd className="domains-summary-help" aria-live="polite">
-                {renewalPreview?.error ? <>DEMO count unavailable. <button type="button" className="domains-text-button"
-                    onClick={onRetryRenewals}>Retry DEMO count</button></>
-                    : <>DEMO &middot; {renewalPreview?.count ?? '\u2014'} in the next {DEMO_RENEWAL_DAYS} days</>}
+                {renewalPreview?.error ? <>Count unavailable. <button type="button" className="domains-text-button"
+                    onClick={onRetryRenewals}>Retry count</button></>
+                    : <>{renewalPreview?.count ?? '\u2014'} in the next {DEMO_RENEWAL_DAYS} days</>}
             </dd>
         </div>
     </dl>;
@@ -222,7 +222,6 @@ export function DomainsPage({ workspace }) {
 
     return <div className="domains-page">
         <SummaryCards summary={data?.summary} renewalPreview={renewalPreview} onRetryRenewals={retryRenewals}/>
-        <p className="domains-demo-banner">DEMO labels mark illustrative values for Draft domains.</p>
         <section className="admin-records-card" aria-labelledby={headingId}>
             <div className="admin-records-header">
                 <h2 id={headingId}>Domain directory</h2>

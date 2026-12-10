@@ -3,7 +3,7 @@
 const { AuthError } = require('../auth/auth.service.js');
 const { officialSql } = require('../finance/financial-data-class.js');
 const { demoWorkflowCondition, sampleCondition } = require('../finance/financial-read.service.js');
-const { statuses, filters, readPolicyInput } = require('./approvals.validation.js');
+const { statuses, filters, readApprovalId, readUserId, readPolicyInput } = require('./approvals.validation.js');
 
 const policyKey = 'purchase_approval';
 const publicFields = [
@@ -178,7 +178,15 @@ async function readRequests(db, actor, options, authorized) {
   const query = scopedRequests(db, actor);
   if (options.requestType) query.where('ar.request_type', options.requestType);
   for (const key of filters) if (options[key] != null) query.whereRaw('? = ?', [snapshotValue(db, key, true), options[key]]);
-  if (options.q) {
+  const exactId = /^(subscription|request)\s*#\s*([+-]?[0-9]+)$/iu.exec(options.q ?? '');
+  if (exactId) {
+    const [, type, value] = exactId;
+    if (type.toLowerCase() === 'subscription') {
+      query.where('ar.subscription_id', readUserId(value, 'Subscription ID'));
+    } else {
+      query.whereRaw('ar.id = CAST(? AS UNSIGNED)', [readApprovalId(value)]);
+    }
+  } else if (options.q) {
     const pattern = '%' + options.q.replace(/[!%_]/g, '!$&') + '%';
     const columns = [db.raw('CAST(ar.id AS CHAR)'), 'requester_employee.full_name', ...snapshotNames.map(key => snapshotValue(db, key))];
     query.where(builder => {

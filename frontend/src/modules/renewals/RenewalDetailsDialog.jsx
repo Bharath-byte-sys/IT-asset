@@ -136,7 +136,6 @@ export function RenewalDetailsDialog({ selection, onClose, onSaved, handleSessio
                 <button className="admin-records-button" type="button" onClick={reload}>Retry</button>
             </div>}
             {item && <>
-                {item.isDemo && <p className="admin-records-status-badge">Demo purchase</p>}
                 <dl className="admin-records-details renewal-details-grid">
                     {[
                         ['Vendor', item.vendorName], ['Product', item.productName],

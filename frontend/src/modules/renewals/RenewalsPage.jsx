@@ -70,7 +70,7 @@ function RenewalForecast({ amounts }) {
 
 function RenewalRow({ item, onView }) {
     return <tr>
-        <td>{renewalValue(item.subscriptionName)}{item.isDemo && <small className="renewal-row-note">Demo purchase</small>}</td>
+        <td>{renewalValue(item.subscriptionName)}</td>
         <td>{renewalValue(item.vendorName)}</td>
         {renewalFields.map(([label, value]) => <td key={label}>
             {label === 'Renewal Status' ? <span className="admin-records-status-badge">{renewalValue(value(item))}</span>

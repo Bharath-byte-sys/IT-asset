@@ -286,10 +286,12 @@ async function readCatalogChoices(db, { kind, q, page, parentId, scopeType, scop
   const hideEmployeeCodes = options.hideEmployeeBuhCodes || Boolean(scopeType && options.hideEmployeeCodes);
   const sources = {
     vendors: () => ({
-      query: db('vendors as v').where('v.status', 'active')
-        .whereExists(scopeCategory(db('products as p').select('p.id'), options)
-          .whereColumn('p.vendor_id', 'v.id').where('p.status', 'active'))
-        .select('v.id', 'v.vendor_name as vendorName'),
+      query: db('vendors as v').where('v.status', 'active').modify(query => {
+        if (options.domainOnly) {
+          query.whereExists(scopeCategory(db('products as p').select('p.id'), options)
+            .whereColumn('p.vendor_id', 'v.id').where('p.status', 'active'));
+        }
+      }).select('v.id', 'v.vendor_name as vendorName'),
       id: 'v.id', name: 'v.vendor_name', code: 'v.vendor_code',
     }),
     products: () => ({

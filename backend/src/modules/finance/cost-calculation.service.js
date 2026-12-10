@@ -186,6 +186,21 @@ function calculateRecordedRecurringCosts(period) {
   return { monthlyEquivalentCost, annualizedRecurringCost };
 }
 
+// Give leftover cents to the largest remainders. The caller supplies a stable order for ties.
+function splitCents(amount, weights) {
+  const sum = weights.reduce((total, weight) => total + weight, 0n);
+  if (sum === 0n) return weights.map(() => 0n);
+  const shares = weights.map((weight, index) => {
+    const product = amount * weight;
+    return { index, amount: product / sum, remainder: product % sum };
+  });
+  const remaining = amount - shares.reduce((total, share) => total + share.amount, 0n);
+  const ranked = [...shares].sort((a, b) => a.remainder === b.remainder ? a.index - b.index
+    : a.remainder > b.remainder ? -1 : 1);
+  for (let index = 0; index < Number(remaining); index++) ranked[index].amount++;
+  return shares.map(share => share.amount);
+}
+
 function sumMoney(amounts) {
   return decimalText(amounts.reduce((sum, amount) => sum + readMoney(amount), 0n));
 }
@@ -260,5 +275,5 @@ module.exports = {
   calendarMonth, calendarRecognitionSegments, calculatePeriodMetrics, calculatePurchaseAmounts,
   calculateRecordedRecurringCosts,
   calculateRecognitionPreview, convertMoney, dayIndex, decimalText, periodInputs, readMoney, readPurchaseDate,
-  roundDivide, sumMoney, validateRenewalDate,
+  roundDivide, splitCents, sumMoney, validateRenewalDate,
 };

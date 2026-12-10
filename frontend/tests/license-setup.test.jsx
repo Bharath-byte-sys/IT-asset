@@ -348,7 +348,7 @@ it('shows contract and posted history in the pool view while hiding seat costs f
     const detail = within(await screen.findByRole('dialog', { name: 'License pool details' }));
     expect(get.mock.calls.some(([path]) => path === '/licenses/pools/61/financial')).toBe(false);
     await browser.click(detail.getByRole('button', { name: 'Financial details' }));
-    expect(await detail.findByText('Demo purchase')).toBeVisible();
+    expect(detail.queryByText('Demo purchase')).toBeNull();
     expect(detail.getByText(/^No invoices recorded\./u)).toBeVisible();
     expect(detail.getByText(/^No renewal forecast recorded\./u)).toBeVisible();
     const currentPeriod = within(detail.getByRole('region', { name: 'Current posted financial period' }));

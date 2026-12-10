@@ -1,5 +1,6 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { userAccessApi } from '../../../api/user-access.api.js';
+import { SearchableSelect } from '../../../components/common/SearchableSelect.jsx';
 import { AccessDialog, AccessReason } from './AccessDialog.jsx';
 import { loginTime, reasonValues, roleLabel, scopeLevels, scopeName, statusLabel } from './access-presentation.js';
 import { emptyScope, ScopeFields, scopePayload } from './ScopeFields.jsx';
@@ -28,13 +29,14 @@ function RoleSelect({ roles, value, onChange }) {
     </label>;
 }
 
+const loadEmployeeChoices = (signal, request) => userAccessApi.employeeChoices(signal, request);
+
 function NewAccountForm({ onSave, saving, onClose, handleSessionError }) {
-    const searchId = useId();
-    const [q, setQ] = useState('');
-    const [search, setSearch] = useState({ value: '' });
+    const [attempt, setAttempt] = useState(0);
     const [lookups, setLookups] = useState(null);
-    const [searchError, setSearchError] = useState('');
-    const [employeeId, setEmployeeId] = useState('');
+    const [lookupError, setLookupError] = useState('');
+    const [employee, setEmployee] = useState(null);
+    const employeeId = employee ? String(employee.id) : '';
     const [role, setRole] = useState('');
     const [status, setStatus] = useState('disabled');
     const [scope, setScope] = useState(emptyScope);
@@ -43,23 +45,18 @@ function NewAccountForm({ onSave, saving, onClose, handleSessionError }) {
     const initialScope = businessUser ? scopePayload(scope) : null;
     const canCreate = !!(lookups && employeeId && role && (!businessUser || initialScope));
 
+    // Role choices; employees load in the searchable dropdown itself (fresh from the database on every open).
     useEffect(() => {
         const controller = new AbortController();
-        setLookups(null);
-        setSearchError('');
-        void userAccessApi.getLookups(search.value, controller.signal).then(data => {
+        setLookupError('');
+        void userAccessApi.getLookups('', controller.signal).then(data => {
             if (!controller.signal.aborted) setLookups(data);
         }).catch(error => {
-            if (!controller.signal.aborted && !handleSessionError(error)) setSearchError(error.message);
+            if (!controller.signal.aborted && !handleSessionError(error)) setLookupError(error.message);
         });
         return () => controller.abort();
-    }, [search, handleSessionError]);
+    }, [attempt, handleSessionError]);
 
-    function searchEmployees(event) {
-        event.preventDefault();
-        setEmployeeId('');
-        setSearch({ value: q.trim() });
-    }
     function submit(event) {
         event.preventDefault();
         if (!canCreate) return;
@@ -68,26 +65,17 @@ function NewAccountForm({ onSave, saving, onClose, handleSessionError }) {
     }
     return <>
         <p>Select an existing employee. Their name and official email identify the account.</p>
-        <form role="search" className="user-access-form" onSubmit={searchEmployees}>
-            <label className="admin-tools__field" htmlFor={searchId}>Find an eligible employee</label>
-            <div className="user-access-search">
-                <input id={searchId} type="search" value={q} maxLength={254} placeholder="Name or official email"
-                    disabled={saving} onChange={event => setQ(event.target.value)}/>
-                <button type="submit" className="admin-records-button" disabled={saving}>Search employees</button>
-            </div>
-        </form>
-        {searchError ? <p className="user-access-error" role="alert">{searchError}</p>
-            : !lookups && <p role="status">Loading employee and role choices…</p>}
-        {lookups && !lookups.employees.length && <p role="status">No eligible employees match this search.</p>}
+        {lookupError ? <div className="user-access-error" role="alert"><p>{lookupError}</p>
+            <button type="button" className="admin-records-button" onClick={() => setAttempt(value => value + 1)}>Retry</button></div>
+            : !lookups && <p role="status">Loading role choices…</p>}
         <form className="user-access-form" onSubmit={submit}>
             <fieldset disabled={saving || !lookups}>
-                <label className="admin-tools__field">Linked employee
-                    <select required value={employeeId} onChange={event => setEmployeeId(event.target.value)}>
-                        <option value="">Choose an employee</option>
-                        {(lookups?.employees ?? []).map(employee => <option key={employee.id} value={employee.id}>
-                            {employee.name} · {employee.email}</option>)}
-                    </select>
-                </label>
+                <div className="admin-tools__field">
+                    <SearchableSelect label="Linked employee" required load={loadEmployeeChoices}
+                        placeholder="Search or select an employee" selected={employee} onChange={setEmployee}
+                        optionLabel={item => item.name} emptyMessage="No eligible employees match this search."
+                        handleSessionError={handleSessionError} disabled={saving || !lookups}/>
+                </div>
                 <RoleSelect roles={lookups?.roles ?? []} value={role} onChange={value => { setRole(value); setScope(emptyScope); }}/>
                 <label className="admin-tools__field">Account status
                     <select value={status} onChange={event => setStatus(event.target.value)}>

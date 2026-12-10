@@ -96,7 +96,7 @@ function ExpenseBars({ currency, rows, rowLink }) {
 }
 
 function expenditureEmptyMessage(expenditure) {
-    if (expenditure.source === 'sample') return 'Sample postings have no recorded attribution for this chart.';
+    if (expenditure.source === 'sample') return 'Postings have no recorded attribution for this chart.';
     if (expenditure.status === 'ready') return 'Approved postings have no recorded attribution for this chart.';
     if (expenditure.emptyReason === 'no_financial_history') return 'No genuine financial history for this portfolio and date range.';
     if (expenditure.emptyReason === 'no_approved_postings') return 'No approved ledger postings for this selection.';
@@ -177,7 +177,6 @@ function RenewalSchedule({ renewals, to }) {
                 regionLabel="Renewal schedule" serverPagination={rows}>
                 {rows.items.map((item) => <tr key={item.termId ?? item.subscriptionId}>
                     <th scope="row">{item.subscriptionName}
-                        {item.isDemo && <small className="admin-overview__renewal-demo">Demo</small>}
                     </th>
                     <td>{item.vendorName}</td>
                     <td><time dateTime={item.renewalDate}>{formatDashboardDate(item.renewalDate)}</time></td>

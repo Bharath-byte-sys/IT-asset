@@ -23,7 +23,7 @@ export function MonthlyCost({ vendor, showNote = false }) {
     const state = monthlyCostState(vendor);
     if (!state.costGroups) return <CostState state={state} showNote={showNote}/>;
     return <span className="vendor-cost-groups">
-        {state.costGroups.map(group => <span className="vendor-cost-group" key={group.badge}>
+        {state.costGroups.map(group => <span className="vendor-cost-group" key={group.key ?? group.badge}>
             <CostState state={group} showNote={showNote}/>
         </span>)}
     </span>;

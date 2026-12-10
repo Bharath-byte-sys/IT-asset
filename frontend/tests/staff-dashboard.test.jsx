@@ -139,7 +139,7 @@ it.each([['admin', 'admin'], ['it_manager', 'it-manager']])(
             categories: rows(2, 'Fixture Category'),
         } }) });
         renderOverview(role, '/?month=11');
-        expect(await screen.findByRole('note')).toHaveTextContent('Illustrative \u2014 not officially posted');
+        expect(await screen.findByRole('note')).toHaveTextContent('Ledger postings');
         expect(screen.queryByText(/^Approved ledger postings/u)).not.toBeInTheDocument();
         for (const title of ['Monthly subscription expenditure', 'BUH-wise expenditure', 'Division-wise expenditure',
             'Department-wise expenditure', 'Vendor-wise expenditure', 'Subscription category-wise expenditure']) {

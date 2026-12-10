@@ -181,9 +181,10 @@ test('live Draft estimates and November SAMPLE postings render separately in a G
   const samplePanel = breakdown.getByRole('region', { name: 'Illustrative allocation', exact: true });
   const sampleNotice = samplePanel.getByText('Illustrative \u2014 not officially posted', { exact: true });
   const summary = page.locator('dl[aria-label="Cost allocation summary"]');
-  const postedSummary = summary.getByText('Posted Cost', { exact: true }).locator('..');
-  const postedAmounts = postedSummary.locator('.allocation-money-line');
-  const demoTag = postedSummary.getByText('DEMO', { exact: true });
+  const unallocatedSummary = summary.getByText('Unallocated Cost', { exact: true }).locator('..');
+  const sampleAmounts = samplePanel.getByText('Illustrative total', { exact: true })
+    .locator('xpath=following-sibling::dd[1]').locator('.allocation-money-line');
+  const demoTag = unallocatedSummary.getByText('DEMO', { exact: true });
   const formatAmount = new Intl.NumberFormat('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const displayTotals = rows => rows.map(({ currency, amount }) => currency + ' ' + formatAmount.format(Number(amount)));
   const sampleTotals = displayTotals(totals);
@@ -192,7 +193,7 @@ test('live Draft estimates and November SAMPLE postings render separately in a G
   const projected = breakdown.getByRole('region', { name: 'SAMPLE preview', exact: true });
   await expect(projected).toBeVisible();
   await expect(projected.getByRole('list', { name: /SAMPLE preview department split in INR/u })).toBeVisible();
-  await expect(postedSummary.getByText('Not posted', { exact: true })).toBeVisible();
+  await expect(unallocatedSummary.getByText('Not available', { exact: true })).toBeVisible();
   await page.getByLabel('Allocation month').fill(month);
 
   async function selectSubscription(subscriptionId) {
@@ -201,10 +202,10 @@ test('live Draft estimates and November SAMPLE postings render separately in a G
   }
 
   await expect(sampleNotice).toBeVisible();
-  await expect(postedSummary).toHaveCount(1);
+  await expect(unallocatedSummary).toHaveCount(1);
   await expect(demoTag).toBeVisible();
-  await expect(postedAmounts).toHaveText(sampleTotals);
-  await expect(summary.getByText(/^(Official|SAMPLE) Posted Cost$/u)).toHaveCount(0);
+  await expect(sampleAmounts).toHaveText(sampleTotals);
+  await expect(summary.getByText('Posted Cost', { exact: true })).toHaveCount(0);
   for (const total of sampleTotals) {
     await expect(samplePanel.getByText(total, { exact: true }).first()).toBeVisible();
   }
@@ -218,14 +219,14 @@ test('live Draft estimates and November SAMPLE postings render separately in a G
     const expected = displayTotals(scopedTotals.filter(row => Number(row.buhId) === Number(buhId)));
     if (expected.length) {
       await expect(demoTag).toBeVisible();
-      await expect(postedAmounts, 'Posted amounts for BUH ' + buhId).toHaveText(expected);
+      await expect(sampleAmounts, 'Illustrative amounts for BUH ' + buhId).toHaveText(expected);
     } else {
-      await expect(postedSummary.getByText('Not posted', { exact: true })).toBeVisible();
+      await expect(unallocatedSummary.getByText('Not available', { exact: true })).toBeVisible();
       await expect(demoTag).toHaveCount(0);
     }
   }
   await buhFilter.selectOption('');
-  await expect(postedAmounts).toHaveText(sampleTotals);
+  await expect(sampleAmounts).toHaveText(sampleTotals);
 
   const sampleItem = sampleItems.find(item => item.sample.departments.length);
   assert.ok(sampleItem, 'No attributed SAMPLE line to verify in the browser');
@@ -234,7 +235,7 @@ test('live Draft estimates and November SAMPLE postings render separately in a G
     .select('currency').sum('amount as amount').groupBy('currency').orderBy('currency');
   const selectedPostedAmounts = displayTotals(selectedTotals);
   await expect(demoTag).toBeVisible();
-  await expect(postedAmounts).toHaveText(selectedPostedAmounts);
+  await expect(sampleAmounts).toHaveText(selectedPostedAmounts);
   await expect(sampleNotice).toBeVisible();
   const department = sampleItem.sample.departments[0];
   const departmentList = samplePanel.getByRole('list', { name: 'Illustrative department split in ' + department.currency });
@@ -243,7 +244,7 @@ test('live Draft estimates and November SAMPLE postings render separately in a G
   await expect(sampleNotice).toBeVisible();
   await expect(departmentList.getByText(department.name, { exact: true })).toBeVisible();
   await expect(demoTag).toBeVisible();
-  await expect(postedAmounts).toHaveText(selectedPostedAmounts);
+  await expect(sampleAmounts).toHaveText(selectedPostedAmounts);
   const ledgerSummary = ledger.locator('details > summary').first();
   await expect(ledgerSummary.locator('..')).toHaveJSProperty('open', false);
   await ledgerSummary.click();
@@ -265,13 +266,13 @@ test('live Draft estimates and November SAMPLE postings render separately in a G
   await expect(selectedLedger.getByText('Unposted', { exact: true })).toBeVisible();
   await expect(sampleLedger.getByText('No sample posting this month', { exact: true })).toBeVisible();
   await expect(sampleLedger.getByRole('table')).toHaveCount(0);
-  await expect(postedSummary.getByText('Not posted', { exact: true })).toBeVisible();
+  await expect(unallocatedSummary.getByText('Not available', { exact: true })).toBeVisible();
   await expect(demoTag).toHaveCount(0);
-  await expect(postedAmounts).toHaveCount(0);
+  await expect(sampleAmounts).toHaveCount(0);
   await viewNovember.click();
   await expect(sampleNotice).toBeVisible();
   await expect(demoTag).toBeVisible();
-  await expect(postedAmounts).toHaveText(selectedPostedAmounts);
+  await expect(sampleAmounts).toHaveText(selectedPostedAmounts);
 
   const rulesTable = page.getByRole('table', { name: 'Allocation Rules', exact: true });
   async function ruleCell(heading) {
@@ -314,15 +315,15 @@ test('live Draft estimates and November SAMPLE postings render separately in a G
   assert.equal(rowData(decemberOverview, claude.id).sample, null);
 
   await selectSubscription(brightline.id);
-  const brightlineEstimate = await ruleCell('Estimated monthly');
+  const brightlineEstimate = await ruleCell('Estimated Monthly');
   await expect(brightlineEstimate).toContainText('INR 25,000.00');
   await expect(brightlineEstimate).toContainText('Illustrative estimate');
 
   await selectSubscription(evolveId);
-  await expect(await ruleCell('Estimated monthly')).toHaveText('Outside selected period');
+  await expect(await ruleCell('Estimated Monthly')).toHaveText('Outside selected period');
   await expect(await ruleCell('Posted')).toHaveText('Outside selected period');
   await page.getByLabel('Allocation month').fill(december);
-  const evolveEstimate = await ruleCell('Estimated monthly');
+  const evolveEstimate = await ruleCell('Estimated Monthly');
   await expect(evolveEstimate).toContainText('INR 590.00');
   await expect(evolveEstimate).toContainText('UNVERIFIED');
   await expect(await ruleCell('Posted')).toHaveText('No posting');

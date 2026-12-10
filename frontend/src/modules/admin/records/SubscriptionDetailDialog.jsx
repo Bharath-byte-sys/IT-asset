@@ -85,7 +85,7 @@ function CompactSubscriptionOverview({
     ];
     const monthly = monthlyEquivalentCostText(item);
     const billed = formatSubscriptionMoney(item.cost?.currency, item.cost?.totalAmount, item.billingCycle, item.cost?.billingMonths);
-    const contractCost = billed && (item.costStatus === 'sample' || item.isDemo || item.isDemoLicense) ? billed + ' \u00b7 Sample' : billed;
+    const contractCost = billed;
     const oneTime = item.costStatus === 'one_time' || item.billingCycle === 'one_time';
     const overview = [
         ['Subscription ID', item.id], ['Status', statusLabel(item.status)],

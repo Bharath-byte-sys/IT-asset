@@ -193,6 +193,22 @@ test('isolated MySQL approval rules and decisions preserve requests, audit, noti
     assert.equal(page.items.length, 1);
     assert.equal(page.items[0].id, String(original.id));
     assert.equal(page.pagination.total, 1);
+
+    const exactSearchFilters = { status: 'pending', requestType: 'subscription', page: 99, pageSize: 1 };
+    for (const q of ['Subscription #' + lifecycle.id, 'request # ' + original.id, String(original.id)]) {
+      const exactPage = await approvals.list(approver, { ...exactSearchFilters, q });
+      assert.deepEqual(exactPage.items.map(item => item.id), [String(original.id)]);
+      assert.deepEqual(exactPage.pagination, { total: 1, totalPages: 1, pageSize: 1, page: 1 });
+    }
+    const targetSearch = { q: 'Subscription #' + lifecycle.id };
+    assert.equal((await approvals.list(approver, { ...targetSearch, status: 'approved' })).pagination.total, 0);
+    assert.equal((await approvals.list(approver, { ...targetSearch, requestType: 'renewal' })).pagination.total, 0);
+    assert.equal((await approvals.list(otherManager, targetSearch)).pagination.total, 0);
+    assert.equal((await approvals.list(approver, { q: 'Subscription #' + nobody.id })).pagination.total, 0);
+    for (const q of ['Subscription #4294967296', 'Request #18446744073709551616']) {
+      await assert.rejects(async () => approvals.list(approver, { q }), { status: 400, code: 'INVALID_APPROVAL_INPUT' });
+    }
+
     const visible = await approvals.detail(manager, original.id);
     const own = visible.item ?? visible;
     assert.equal(own.snapshot.planName, 'Reviewed plan');

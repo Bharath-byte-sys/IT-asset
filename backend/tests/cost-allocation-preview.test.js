@@ -117,6 +117,56 @@ test('fixed equal, percentage and license-based methods distribute according to 
   assert.equal(equal.seatSnapshot, null);
 });
 
+test('fixed equal and percentage rounding preserve monthly department totals and each financial period', () => {
+  const fixed = { ...period, pricingModel: 'fixed', monthlyEquivalent: '0.02' };
+  const periods = [{ ...fixed, effectiveTo: '2026-12-15' },
+    { ...fixed, id: 2, effectiveFrom: '2026-12-16' }];
+  for (const method of ['equal', 'percentage']) {
+    const departments = targets.slice(0, 2).map(target => method === 'equal' ? target : { ...target, percentage: '50.0000' });
+    const result = preview(method, { periods, rules: [book(method, { targets: departments })] });
+    assert.deepEqual(result.lines.map(line => [line.financialPeriodId, line.departmentId, line.amount]), [
+      [1, 1, '0.01'], [2, 2, '0.01'],
+    ], method);
+    assert.equal(result.totals[0].recognizedAmount, '0.02');
+    assert.equal(result.totals[0].allocatedAmount, '0.02');
+    assert.equal(result.totals[0].reconciled, true);
+  }
+});
+
+test('fixed shared preview uses saved subscription pricing only when the period has no pricing model', () => {
+  const options = {
+    periods: [{ ...period, pricingModel: null }],
+    rules: [book('equal', { targets: targets.slice(0, 2) })],
+  };
+  const confirmed = { ...subscription, pricingModel: 'fixed' };
+  assert.deepEqual(allocated(preview('equal', { ...options, subscription: confirmed })), [
+    ['Engineering', '5000.00'], ['IT', '5000.00'],
+  ]);
+  const unconfirmed = preview('equal', options);
+  const perSeat = preview('equal', { ...options, subscription: confirmed, periods: [period] });
+  for (const result of [unconfirmed, perSeat]) {
+    assert.equal(result.totals[0].unattributedAmount, '10000.00');
+    assert.ok(result.issues.some(issue => issue.code === 'ALLOCATION_PRICING_MODEL_MISMATCH'));
+  }
+});
+
+test('fixed license-based cost follows dated usage and leaves zero usage unattributed', () => {
+  const periods = [{ ...period, pricingModel: 'fixed' }];
+  const rules = [book('license_based', { targets })];
+  const transfer = preview('license_based', { periods, rules,
+    usageByDay: usageByDay(offset => rows([[offset < 15 ? engineering : it, 1]])) });
+  assert.deepEqual(allocated(transfer), [['Engineering', '4838.71'], ['IT', '5161.29']]);
+  assert.equal(transfer.totals[0].allocatedAmount, '10000.00');
+  assert.equal(transfer.totals[0].unusedAmount, '0.00');
+  assert.equal(transfer.totals[0].reconciled, true);
+  const empty = preview('license_based', { periods, rules, ...datedPool(100, rows([])) });
+  assert.deepEqual(allocated(empty), []);
+  assert.equal(empty.totals[0].unattributedAmount, '10000.00');
+  assert.equal(empty.totals[0].unusedAmount, '0.00');
+  assert.equal(empty.totals[0].reconciled, true);
+  assert.ok(empty.issues.some(issue => issue.code === 'NO_RECORDED_SEAT_USAGE'));
+});
+
 test('manual amounts reconcile exactly across financial periods with mid-month price changes', () => {
   const fixed = { ...period, pricingModel: 'fixed', monthlyEquivalent: '3100.00' };
   const rules = [book('manual', { effectiveTo: ends, targets: [

@@ -242,9 +242,20 @@ function openActionRegister({ actions = allActions, beforeWrite, bulkPreview } =
     return { get, post, setPools: next => { pools = next; } };
 }
 
+// The pool and employee fields are single searchable dropdowns (combobox + listbox).
 async function chooseRecipient(browser, form, label = 'Employee') {
-    await form.findByRole('option', { name: /Fixture Recipient/ });
-    await browser.selectOptions(form.getByLabelText(label, { exact: true }), '75');
+    const field = form.getByRole('combobox', { name: label });
+    if (field.getAttribute('aria-expanded') !== 'true') await browser.click(field);
+    await browser.click(await form.findByRole('option', { name: /Fixture Recipient/ }));
+}
+
+async function openPools(browser, form) {
+    await browser.click(form.getByRole('combobox', { name: 'License pool' }));
+    return form.findByRole('option', { name: 'Fixture open pool (2 available)' });
+}
+
+async function choosePool(browser, form) {
+    await browser.click(await openPools(browser, form));
 }
 
 it('shows actions only for granted permissions and eligible rows', async () => {
@@ -271,12 +282,13 @@ it('validates allocation and prevents duplicate submits while refreshing saved t
     const submit = form.getByRole('button', { name: 'Allocate License' });
     await browser.click(submit);
     expect(form.getByRole('alert')).toHaveTextContent('Select a license pool with an available seat.');
-    await form.findByRole('option', { name: 'Fixture open pool (2 available)' });
-    expect(form.getByRole('option', { name: /Fixture full pool.*No available seats/ })).toBeDisabled();
-    await browser.selectOptions(form.getByLabelText('License pool'), '51');
+    await openPools(browser, form);
+    expect(form.getByRole('option', { name: /Fixture full pool.*No available seats/ })).toHaveAttribute('aria-disabled', 'true');
+    await browser.click(form.getByRole('option', { name: 'Fixture open pool (2 available)' }));
     await browser.click(submit);
     expect(form.getByRole('alert')).toHaveTextContent('Select an eligible employee.');
-    await browser.type(form.getByRole('searchbox', { name: 'Search active employees' }), 'Recipient');
+    await browser.click(form.getByRole('combobox', { name: 'Employee' }));
+    await browser.type(form.getByRole('combobox', { name: 'Employee' }), 'Recipient');
     await waitFor(() => expect(get.mock.calls.some(([request, options]) => request === path + '/lookups'
         && options.params.kind === 'employees' && options.params.q === 'Recipient')).toBe(true));
     await chooseRecipient(browser, form);
@@ -330,7 +342,10 @@ it.each([
     const payload = { reason: 'Fixture lifecycle reason.' };
     if (label === 'Reassign') {
         await chooseRecipient(browser, form, 'New employee');
-        expect(form.queryByRole('option', { name: /Fixture Person 1 -/ })).not.toBeInTheDocument();
+        await browser.click(form.getByRole('combobox', { name: 'New employee' }));
+        const current = await form.findAllByRole('option', { name: /Fixture Person 1 -/ }).catch(() => []);
+        for (const option of current) expect(option).toHaveAttribute('aria-disabled', 'true');
+        await browser.click(form.getByRole('combobox', { name: 'New employee' }));
         payload.employeeId = 75;
         payload.effectiveDate = form.getByLabelText('Effective date').value;
     } else payload.revocationDate = form.getByLabelText('Revocation date').value;
@@ -358,14 +373,13 @@ it('preserves form selections on a concurrent capacity conflict without refreshi
     } });
     await browser.click(await screen.findByRole('button', { name: 'Allocate License' }));
     const form = within(await screen.findByRole('dialog', { name: 'Allocate License' }));
-    await form.findByRole('option', { name: 'Fixture open pool (2 available)' });
-    await browser.selectOptions(form.getByLabelText('License pool'), '51');
+    await choosePool(browser, form);
     await chooseRecipient(browser, form);
     fireEvent.change(form.getByLabelText('Reason'), { target: { value: 'Fixture reason.' } });
     await browser.click(form.getByRole('button', { name: 'Allocate License' }));
     expect(await form.findByRole('alert')).toHaveTextContent('The pool has no available seats.');
-    expect(form.getByLabelText('License pool')).toHaveValue('51');
-    expect(form.getByLabelText('Employee', { exact: true })).toHaveValue('75');
+    expect(form.getByRole('combobox', { name: 'License pool' })).toHaveValue('Fixture open pool (2 available)');
+    expect(form.getByRole('combobox', { name: 'Employee' }).value).toMatch(/Fixture Recipient/);
     expect(get.mock.calls.filter(([request]) => request === path)).toHaveLength(1);
     expect(form.getByLabelText('Reason')).toHaveValue('Fixture reason.');
     expect(screen.queryByText(/License allocated\. Effective/)).not.toBeInTheDocument();

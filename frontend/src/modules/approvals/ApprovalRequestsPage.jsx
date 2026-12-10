@@ -23,18 +23,19 @@ const columns = [
     ['vendorName', 'Vendor'], ['productName', 'Product'], ['requesterName', 'Requested By'],
     ['buhName', 'BUH'], ['divisionName', 'Division'], ['departmentName', 'Department'],
     ['requestedAmount', 'Requested Amount'], ['currency', 'Currency'], ['submittedAt', 'Submitted Date (UTC)'], ['status', 'Status'],
+    ['subscriptionId', 'Subscription ID'],
 ];
 const tableColumns = [...columns.map(([, label]) => label), 'Actions'];
 const initialQuery = { page: 1, pageSize: DEFAULT_PAGE_SIZE, sort: 'submittedAt', direction: 'desc' };
 
 function cellValue(item, field) {
-    if (field === 'id') return '#' + item.id;
+    if (field === 'id' || field === 'subscriptionId') return item[field] == null ? approvalText(null) : '#' + item[field];
     if (field === 'requestType') return approvalTypes[item.requestType] ?? approvalText(item.requestType);
     if (field === 'status') {
         return <span className="admin-records-status-badge" data-status={item.status}>{approvalStatuses[item.status]}</span>;
     }
     if (field === 'submittedAt') return approvalDate(item.submittedAt);
-    if (field === 'subscriptionName' && item.isSample) return approvalText(item.subscriptionName) + ' · SAMPLE';
+    if (field === 'subscriptionName' && item.isSample) return approvalText(item.subscriptionName);
     return approvalText(item[field]);
 }
 
@@ -45,7 +46,7 @@ function Filters({ query, setQuery, statusChanges }) {
         setQuery(previous => ({ ...previous, ...changes, page: 1 }));
     }
     return <div className="admin-records-toolbar approval-filters">
-        <SearchBar subject="approval requests" input={input} inputRef={searchRef} onInput={setInput} placeholder="Name, vendor, requester, or request ID"
+        <SearchBar subject="approval requests" input={input} inputRef={searchRef} onInput={setInput} placeholder="Name, Subscription #42, Request #42"
             onSubmit={event => {
                 event.preventDefault();
                 update({ q: input.trim() || undefined });
@@ -64,7 +65,7 @@ function Filters({ query, setQuery, statusChanges }) {
         </label>
         <label>Sort by
             <select value={query.sort} onChange={event => update({ sort: event.target.value })}>
-                {columns.map(([key, label]) => <option value={key} key={key}>{label}</option>)}
+                {columns.filter(([key]) => key !== 'subscriptionId').map(([key, label]) => <option value={key} key={key}>{label}</option>)}
             </select>
         </label>
         <label>Sort direction

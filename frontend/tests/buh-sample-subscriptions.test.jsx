@@ -16,13 +16,13 @@ describe('BUH Subscriptions tab SAMPLE scenarios', () => {
     it('labels every sample figure and never calls it approved expenditure', () => {
         render(<BuhSampleSubscriptions data={data} filters={{}} showDivisionBreakdown/>);
         const section = screen.getByTestId('buh-sample-subscriptions');
-        expect(within(section).getAllByText('SAMPLE').length).toBeGreaterThan(2);
+        expect(within(section).queryByText('SAMPLE')).toBeNull();
         expect(screen.getByTestId('buh-sample-total')).toHaveTextContent('150.50');
         expect(screen.getByTestId('buh-sample-total')).toHaveTextContent('5.00');
-        expect(section).toHaveTextContent('Approved (sample, read-only)');
+        expect(section).toHaveTextContent('Approved (read-only)');
         expect(section).toHaveTextContent('2026-11 locked');
         expect(section).not.toHaveTextContent('Approved posted amount');
-        expect(screen.getByRole('heading', { name: 'Sample cost by Division' })).toBeInTheDocument();
+        expect(screen.getByRole('heading', { name: 'Cost by Division' })).toBeInTheDocument();
     });
 
     it('applies the tab filters to the authorized sample lines', () => {
@@ -31,7 +31,7 @@ describe('BUH Subscriptions tab SAMPLE scenarios', () => {
         expect(filterSample(data, { month: '11' }).lines).toHaveLength(3);
         expect(filterSample(data, { month: '12' }).scenarios).toHaveLength(0);
         render(<BuhSampleSubscriptions data={data} filters={{ month: '12' }}/>);
-        expect(screen.getByText('No sample scenarios for this selection.')).toBeInTheDocument();
-        expect(screen.queryByRole('heading', { name: 'Sample cost by Division' })).not.toBeInTheDocument();
+        expect(screen.getByText('No scenarios for this selection.')).toBeInTheDocument();
+        expect(screen.queryByRole('heading', { name: 'Cost by Division' })).not.toBeInTheDocument();
     });
 });

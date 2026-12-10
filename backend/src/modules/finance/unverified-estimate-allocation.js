@@ -1,6 +1,6 @@
 'use strict';
 
-const { decimalText, readMoney, roundDivide } = require('./cost-calculation.service.js');
+const { decimalText, readMoney, splitCents } = require('./cost-calculation.service.js');
 
 // Planning-only department split of an unverified monthly estimate (Draft / Pending approval subscriptions).
 // It never writes, never feeds official reporting and never stands in for a posted month.
@@ -32,15 +32,13 @@ function percentText(units) {
   return decimalText(units, 4);
 }
 
-// Splits by weights (percent units). The last share absorbs rounding so the shares add up exactly.
+// Include the unattributed share in rounding so the budget is conserved.
 function weighted(total, targets, totalUnits) {
-  let assigned = 0n;
-  return targets.map(({ departmentId, units }, index) => {
-    const amount = index === targets.length - 1 && totalUnits === 100n * percentScale
-      ? total - assigned : roundDivide(total * units, 100n * percentScale);
-    assigned += amount;
-    return { departmentId, percentage: percentText(units), amount };
-  });
+  const weights = [...targets.map(target => target.units), 100n * percentScale - totalUnits];
+  const amounts = splitCents(total, weights);
+  return targets.map(({ departmentId, units }, index) => ({
+    departmentId, percentage: percentText(units), amount: amounts[index],
+  }));
 }
 
 /**
@@ -63,7 +61,7 @@ function splitUnverifiedEstimate(estimate, { month, rules, owningDepartmentId })
     ? result(basis, [], 'NO_OWNING_DEPARTMENT')
     : result(basis, [{ departmentId: owner, percentage: percentText(100n * percentScale), amount: total }]);
 
-  if (!rule) return toOwner('owning_department');
+  if (!rule) return result('none', [], 'ALLOCATION_RULE_UNAVAILABLE');
   if (rule.method === 'dedicated') return toOwner('rule');
   if (seatMethods.has(rule.method)) return result('rule', [], 'SEAT_BASIS_UNAVAILABLE');
   const targets = (rule.targets ?? []).filter(target => target.departmentId != null);

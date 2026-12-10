@@ -278,8 +278,10 @@ function AllocationPreviewContent({ data, subscription, headingId }) {
         <div className="allocation-preview-period">
             <p><strong>{subscriptionLabel(subscription)}</strong> &middot; <time dateTime={month}>{month}</time></p>
             <span className="admin-records-status-badge">Recorded Data</span>
-            {(data.isDemo || subscription.isDemo) && <span className="admin-records-status-badge">Demo purchase</span>}
         </div>
+        {data.totals.length > 0 && <p className="allocation-muted">
+            This preview covers eligible service days in the selected calendar month. The Official Ledger shows saved postings.
+        </p>}
         <SeatSummary snapshot={snapshot}/>
         {costTotals.map(total => <CostSummary key={total.currency ?? 'unavailable'} total={total}/>)}
         {!data.totals.length && <p className="allocation-status">No recognized cost is available for this month.</p>}
@@ -334,6 +336,7 @@ export function ImportedCostEstimate({ estimate }) {
 }
 
 const estimateIssues = {
+    ALLOCATION_RULE_UNAVAILABLE: 'Allocation rule not configured.',
     NO_OWNING_DEPARTMENT: 'Organization-wide or unassigned: no department split until an owning department or allocation rule is saved.',
     SEAT_BASIS_UNAVAILABLE: 'The saved rule splits by seats, which do not exist before activation.',
     RULE_TARGETS_MISSING: 'The saved rule has no departments.',
@@ -353,7 +356,7 @@ export function UnverifiedAllocationPreview({ estimate }) {
     const money = amount => formatSubscriptionMoney(currency, amount, 'monthly') ?? currency + ' ' + amount;
     const basis = allocation.basis === 'rule'
         ? 'Saved allocation rule' + (allocation.method ? ' (' + (allocationMethods[allocation.method] ?? allocation.method) + ')' : '')
-        : 'Owning department';
+        : 'No saved allocation rule';
     return <section className="admin-records-card allocation-panel allocation-imported-estimate allocation-unverified-preview"
         aria-labelledby={heading} data-testid="unverified-allocation-preview">
         <div className="admin-records-header">
@@ -400,16 +403,16 @@ const monthActions = {
 
 // Labelled SAMPLE posting for the same month: display only, never part of the official ledger or its actions.
 function SampleLedger({ sample, month, headingId }) {
-    const statuses = { posted: 'SAMPLE Posted', closed: 'SAMPLE Posted and locked', unposted: 'No sample posting this month' };
+    const statuses = { posted: 'Posted', closed: 'Posted and locked', unposted: 'No posting this month' };
     return <section className="sample-section" aria-label="Sample ledger" data-testid="sample-ledger">
         <SampleNotice label={sample.label}/>
         <dl className="admin-records-details allocation-card-body allocation-ledger-metadata">
-            <div><dt>Sample months</dt><dd>{sample.months.join(', ')}</dd></div>
+            <div><dt>Months</dt><dd>{sample.months.join(', ')}</dd></div>
             <div><dt>{month}</dt><dd>{statuses[sample.status] ?? sample.status}</dd></div>
             {sample.approvalReference && <div><dt>Reference</dt><dd>{sample.approvalReference}</dd></div>}
         </dl>
         {sample.items.length > 0 && <>
-            <AllocationLines ledger rows={sample.items} headingId={headingId} caption={'SAMPLE ledger entries for ' + month}
+            <AllocationLines ledger rows={sample.items} headingId={headingId} caption={'Ledger entries for ' + month}
                 paginationKey={sample}/>
             <OrganizationRollups rollups={sample.rollups} period={sample}/>
         </>}
@@ -432,7 +435,7 @@ export function SamplePostingAction({ query, handleSessionError, onUpdated }) {
         } catch (failure) {
             if (!handleSessionError(failure)) {
                 setConfirming(false);
-                onUpdated(query, failure.message || 'Could not confirm the SAMPLE posting. Check the ledger before retrying.');
+                onUpdated(query, failure.message || 'Could not confirm the posting. Check the ledger before retrying.');
             }
         } finally {
             mutationLock.current = false;
@@ -442,15 +445,15 @@ export function SamplePostingAction({ query, handleSessionError, onUpdated }) {
 
     return <>
         {confirming ? <>
-            <p>Save the fictional SAMPLE allocation for {query.month}.</p>
+            <p>Save the allocation for {query.month}.</p>
             <div className="allocation-row-actions">
                 <button type="button" className="admin-records-button admin-records-primary" disabled={pending}
-                    onClick={submit}>Confirm SAMPLE posting</button>
+                    onClick={submit}>Confirm posting</button>
                 <button type="button" className="admin-records-button" disabled={pending}
                     onClick={() => setConfirming(false)}>Cancel</button>
             </div>
         </> : <button type="button" className="admin-records-button admin-records-primary"
-            onClick={() => setConfirming(true)}>Post SAMPLE Month</button>}
+            onClick={() => setConfirming(true)}>Post Month</button>}
     </>;
 }
 
@@ -512,7 +515,7 @@ export function LedgerDetails({ query, ledger, canManage, handleSessionError, on
                 {ledger.data.legacy && <p className="allocation-card-body">These legacy entries have no recorded posting approval.
                     Ask Finance to review the original evidence.</p>}
                 {ledger.data.isOfficial === false && !ledger.data.legacy && <p className="allocation-card-body">
-                    {ledger.data.isDemo ? 'Sample ledger entries are excluded from official totals.'
+                    {ledger.data.isDemo ? 'Ledger entries for this month.'
                         : 'This month has no verified official posting. Review its approval reference and saved ledger lines.'}
                 </p>}
                 {ledger.data.items.length > 0 && <AllocationLines ledger rows={ledger.data.items} headingId={ledgerHeading}

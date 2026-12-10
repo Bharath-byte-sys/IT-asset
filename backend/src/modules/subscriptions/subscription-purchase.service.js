@@ -378,14 +378,20 @@ async function activateDomain(db, id, opening, actorUserId, { ipAddress, approva
     status: 'active', internal_notes: serializeDraftNotes(original, { ...metadata, verifiedDomainPurchase }),
   });
   if (activated !== 1) throw conflict('The domain changed before activation. Reload and review it again.');
+  // Post the verified invoice as the opening financial period so vendor, BUH and allocation totals include the domain.
+  const [financialPeriodId] = await appendFinancialPeriod(db, id, {
+    ...purchase.amounts, ...purchase.inputs, subscription_term_id: term.id, currency: purchase.currency,
+    quantity: purchase.purchasedQuantity, effective_from: purchase.effectiveFrom,
+    change_reason: purchase.reason, changed_by: actorUserId,
+  });
   await writeAuditEvent(db, {
     actorUserId, module: 'subscriptions', action: 'domain_purchase_verified_and_activated', recordId: id,
     previousValues: { status: subscription.status },
-    newValues: { status: 'active', termId: term.id, ...verifiedDomainPurchase,
+    newValues: { status: 'active', termId: term.id, financialPeriodId, ...verifiedDomainPurchase,
       expiryDate: term.endDate, renewalDate: term.renewalDate },
     remarks: purchase.reason, ipAddress,
   });
-  return { subscriptionId: id, status: 'active', termId: term.id, financialPeriodId: null, poolId: null, purchasedQuantity: 0 };
+  return { subscriptionId: id, status: 'active', termId: term.id, financialPeriodId, poolId: null, purchasedQuantity: 0 };
 }
 
 async function activatePurchase(db, id, purchase, actorUserId, demo, originalDemo = false, audit = null) {

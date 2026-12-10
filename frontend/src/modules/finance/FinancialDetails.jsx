@@ -191,7 +191,7 @@ function SampleFinancials({ sample, display }) {
     return <section className="sample-section" aria-label="Sample financial records" data-testid="sample-financials">
         <SampleNotice label={sample.label}/>
         {sample.terms?.length > 0 && <section aria-label="Sample contract terms">
-            <h3>Sample contract terms</h3>
+            <h3>Contract terms</h3>
             {sample.terms.map(term => <details className="financial-details-period" key={term.id}>
                 <summary>Term #{term.id}{term.planName && <> &middot; {term.planName}</>}</summary>
                 <DetailList values={[
@@ -203,11 +203,11 @@ function SampleFinancials({ sample, display }) {
                 ]}/>
             </details>)}
         </section>}
-        <PostedHistory history={sample.history} display={display} title="Sample financial history"/>
-        <h3>Sample invoices</h3>
+        <PostedHistory history={sample.history} display={display} title="Financial history"/>
+        <h3>Invoices</h3>
         {sample.invoices.length ? <ul className="financial-details-invoices">{sample.invoices.map(invoice => <li key={invoice.id}>
             <SampleBadge/> {invoice.invoiceNumber ?? 'Invoice'} · {invoice.invoiceDate ?? 'No date'} · {display.money(invoice.currency, invoice.amount) ?? display.missing}
-            {invoice.paymentStatus ? ' · ' + invoice.paymentStatus : ''}</li>)}</ul> : <p>No sample invoices.</p>}
+            {invoice.paymentStatus ? ' · ' + invoice.paymentStatus : ''}</li>)}</ul> : <p>No invoices.</p>}
     </section>;
 }
 
@@ -215,7 +215,6 @@ function LoadedFinancialDetails({ data, subscriptionId, poolId, subscriptionStat
     showHistory, showRecognitionPreview, onOpenPeriodDocuments, display }) {
     const { current, history, invoiceTotals, renewalForecast, seatUsage } = data;
     return <>
-        {data.isDemo && <p className="financial-details-demo">Demo purchase</p>}
         {data.asOf && <p className="financial-details-note">Financial records as of <time dateTime={data.asOf}>{data.asOf}</time></p>}
         {poolId != null && <p className="financial-details-note">Invoice, contract, and renewal figures cover the linked subscription. Seat costs use this pool's seats when confirmed pricing supports them.</p>}
         <DetailList values={[

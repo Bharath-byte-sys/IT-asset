@@ -12,3 +12,20 @@ playwright-report/
 Thumbs.db
 /backend/private-imports/
 .javascript-conversion/
+
+
+
+# Database backups
+restore-archive/
+*.sql
+
+# Company Excel data
+AssetCentral_Subscription_Data.xlsx
+AssetCentral_Vendors.xlsx
+Phase1_Subscription_Financial_Input.xlsx
+
+# Credentials and dependencies
+.env
+.env.*
+!.env.example
+node_modules/

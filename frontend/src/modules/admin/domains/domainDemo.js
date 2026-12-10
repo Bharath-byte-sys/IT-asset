@@ -3,7 +3,7 @@ import { formatSubscriptionMoney } from '../records/subscriptionPresentation.js'
 export const DEMO_RENEWAL_DAYS = 90;
 
 const day = 86400000;
-const demoLabel = ' \u00b7 DEMO';
+const demoLabel = '';
 const cycleMonths = { monthly: 1, quarterly: 3, half_yearly: 6, yearly: 12, two_year: 24, three_year: 36 };
 const tldPrices = [
     ['.com.au', 1899], ['.co.in', 699], ['.com', 1499], ['.net', 1299], ['.org', 1199], ['.ai', 7999],

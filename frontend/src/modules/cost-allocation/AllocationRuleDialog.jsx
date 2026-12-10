@@ -2,10 +2,23 @@ import { Plus, X } from 'lucide-react';
 import { useId, useLayoutEffect, useRef, useState } from 'react';
 import { costAllocationApi } from '../../api/cost-allocation.api.js';
 import {
-    allocationMethods, availableMethods, departmentLabel, setupGap, subscriptionLabel, targetMethods,
+    availableMethods, departmentLabel, setupGap, subscriptionLabel, targetMethods,
 } from './allocation-presentation.js';
 
 const newTarget = key => ({ key, departmentId: '' });
+const blankDates = { effectiveFrom: '', effectiveTo: '', month: '' };
+
+const allocationCategories = [
+    ['dedicated', 'Dedicated Subscription'],
+    ['seat_based', 'Shared Per Seat'],
+    ['fixed_shared', 'Fixed Shared Subscription'],
+];
+const fixedSharedLabels = {
+    equal: 'Equal Distribution',
+    license_based: 'License Based',
+    percentage: 'Percentage Based',
+    manual: 'Manual Allocation',
+};
 
 function monthBounds(month) {
     const [year, number] = month.split('-').map(Number);
@@ -17,17 +30,19 @@ function RuleTargets({ targets, departments, method, replaceTargets, addTarget }
     const share = { percentage: ['Percentage', '[0-9]{1,3}([.][0-9]{1,4})?'],
         manual: ['Manual amount', '[0-9]{1,12}([.][0-9]{1,2})?'] }[method];
     const shareName = method === 'percentage' ? 'percentage' : 'amount';
+    function updateTarget(key, change) {
+        replaceTargets(targets.map(target => target.key === key ? { ...target, ...change } : target));
+    }
     return <fieldset className="allocation-rule-targets">
         <legend>Target departments</legend>
         {method === 'percentage' && <p>Enter positive percentages that total 100%.</p>}
         {method === 'manual' && <p>Use amounts in the subscription currency. The total must reconcile with the recognized cost for the selected month.</p>}
-        {method === 'license_based' && <p>Department weights come from dated seat usage.</p>}
+        {method === 'license_based' && <p>Department weights come from dated licensed-seat usage. With no recorded usage, the cost stays unattributed. Unverified usage and usage outside the selected departments also remain unattributed.</p>}
         {!departments.length && <p>No target departments are available.</p>}
         {targets.map((target, index) => <div className={'allocation-rule-target' + (share ? ' allocation-rule-target-with-share' : '')} key={target.key}>
             <label>Department {index + 1}
                 <select value={target.departmentId} required
-                    onChange={event => replaceTargets(targets.map(item => item.key === target.key
-                        ? { ...item, departmentId: event.target.value } : item))}>
+                    onChange={event => updateTarget(target.key, { departmentId: event.target.value })}>
                     <option value="">Select a department</option>
                     {departments.map(department => <option key={department.id} value={department.id}
                         disabled={targets.some(item => item.key !== target.key && item.departmentId === String(department.id))}>
@@ -37,7 +52,8 @@ function RuleTargets({ targets, departments, method, replaceTargets, addTarget }
             </label>
             {share && <label>{share[0]} for department {index + 1}
                 <input key={method} name={'share-' + target.key} pattern={share[1]} inputMode="decimal"
-                    maxLength={method === 'percentage' ? 8 : 15} defaultValue={target[shareName] ?? ''} required/>
+                    maxLength={method === 'percentage' ? 8 : 15} value={target[shareName] ?? ''} required
+                    onChange={event => updateTarget(target.key, { [shareName]: event.target.value })}/>
             </label>}
             {targets.length > 1 && <button type="button" className="admin-records-button allocation-remove-target"
                 aria-label={'Remove department ' + (index + 1)}
@@ -71,13 +87,18 @@ export function AllocationRuleDialog({ subscription: fixedSubscription, choices 
             percentage: target.percentage ?? undefined, amount: target.amount ?? undefined }))
         : [newTarget(0)]);
     const nextKey = useRef(targets.length);
+    const [dates, setDates] = useState(blankDates);
     const [saving, setSaving] = useState(false);
     const [error, setError] = useState(null);
     const methods = subscription ? availableMethods(subscription) : [];
     const method = methods.includes(chosenMethod) ? chosenMethod : '';
+    const fixedMethods = methods.filter(value => targetMethods.has(value));
+    const category = targetMethods.has(method) || (chosenMethod === 'fixed_shared' && fixedMethods.length > 0)
+        ? 'fixed_shared' : method;
     const canSupersede = Boolean(subscription) && (typeof canSupersedeFor === 'function'
         ? canSupersedeFor(subscription) : Boolean(canSupersedeFor));
     const withTargets = targetMethods.has(method);
+    const manualDates = method === 'manual' && dates.month ? monthBounds(dates.month) : blankDates;
     const departmentId = subscription?.departmentId;
     const owner = departments.find(department => String(department.id) === String(departmentId));
     const reloadRequired = error?.code === 'COST_ALLOCATION_SAVE_UNCONFIRMED';
@@ -97,7 +118,24 @@ export function AllocationRuleDialog({ subscription: fixedSubscription, choices 
     function changeMethod(value) {
         setMethod(value);
         setError(null);
-        if (!targetMethods.has(value)) setTargets([newTarget(0)]);
+    }
+
+    function changeSubscription(value) {
+        setChosenId(value);
+        changeMethod('');
+        setTargets([newTarget(0)]);
+        nextKey.current = 1;
+        setDates(blankDates);
+    }
+
+    function changeDate(name, value) {
+        setDates(current => ({ ...current, [name]: value }));
+        setError(null);
+    }
+
+    function changeTargets(items) {
+        setTargets(items);
+        setError(null);
     }
 
     async function submit(event) {
@@ -139,6 +177,7 @@ export function AllocationRuleDialog({ subscription: fixedSubscription, choices 
     function addTarget() {
         const target = newTarget(nextKey.current++);
         setTargets(current => [...current, target]);
+        setError(null);
     }
 
     return <dialog ref={dialog} className="admin-records-dialog allocation-rule-dialog" aria-labelledby={titleId}
@@ -149,16 +188,15 @@ export function AllocationRuleDialog({ subscription: fixedSubscription, choices 
             <h2 id={titleId}>{editing ? 'Edit allocation rule' : 'Add allocation rule'}</h2>
             {fixedSubscription && <p>{labelOf(fixedSubscription)}</p>}
             {editing && <p className="allocation-muted">
-                Saved rules keep their history. Saving creates a new version from the date you choose and ends the
-                current rule (effective {initialRule.effectiveFrom}) the day before.
+                Saved rule dates are <time dateTime={initialRule.effectiveFrom}>{initialRule.effectiveFrom}</time> to{' '}
+                {initialRule.effectiveTo ? <time dateTime={initialRule.effectiveTo}>{initialRule.effectiveTo}</time> : 'Open-ended'}.
+                Choose a new effective date to save a version and end the current rule the day before.
             </p>}
             <form className="subscription-form" onSubmit={submit}>
                 <fieldset className="subscription-form-fields" disabled={saving || reloadRequired}>
                     {!fixedSubscription && <label>Subscription
-                        <select aria-label="Subscription" value={chosenId} autoFocus required onChange={event => {
-                            setChosenId(event.target.value);
-                            changeMethod('');
-                        }}>
+                        <select aria-label="Subscription" value={chosenId} autoFocus required
+                            onChange={event => changeSubscription(event.target.value)}>
                             <option value="">Select a subscription</option>
                             {choices.map(item => <option key={item.id} value={item.id}>{labelOf(item)}</option>)}
                             {unavailable.length > 0 && <optgroup label="Needs setup first">
@@ -172,15 +210,26 @@ export function AllocationRuleDialog({ subscription: fixedSubscription, choices 
                         {unavailable.length} subscription{unavailable.length === 1 ? ' needs' : 's need'} a pricing model or owning
                         department on the subscription record before a rule can be saved.
                     </p>}
-                    <label>Allocation method
-                        <select value={method} onChange={event => changeMethod(event.target.value)} autoFocus={Boolean(fixedSubscription)}
+                    <label>Allocation category
+                        <select value={category} onChange={event => changeMethod(event.target.value)} autoFocus={Boolean(fixedSubscription)}
                             required disabled={!methods.length}>
-                            <option value="">Select a method</option>
-                            {methods.map(value => <option key={value} value={value}>{allocationMethods[value]}</option>)}
+                            <option value="">Select a category</option>
+                            {allocationCategories.map(([value, label]) => <option key={value} value={value}
+                                disabled={value === 'fixed_shared' ? !fixedMethods.length : !methods.includes(value)}>{label}</option>)}
                         </select>
                     </label>
+                    {category === 'fixed_shared' && <label>Fixed shared method
+                        <select value={method} onChange={event => changeMethod(event.target.value || 'fixed_shared')} required>
+                            <option value="">Select a fixed shared method</option>
+                            {Object.entries(fixedSharedLabels).map(([value, label]) => <option key={value} value={value}
+                                disabled={!fixedMethods.includes(value)}>{label}</option>)}
+                        </select>
+                    </label>}
+                    {category === 'fixed_shared' && subscription.seatlessPurchase && <p className="allocation-muted">
+                        License Based requires a subscription with license seats.
+                    </p>}
                     {!subscription && <p className="allocation-muted">Select a subscription to see its applicable methods.</p>}
-                    {editing && !method && <p className="allocation-muted">
+                    {editing && !category && <p className="allocation-muted">
                         Choose a method compatible with the current subscription setup before saving a new version.
                     </p>}
                     {subscription && !methods.includes('dedicated') && <p className="allocation-muted">
@@ -189,25 +238,46 @@ export function AllocationRuleDialog({ subscription: fixedSubscription, choices 
                     {subscription && methods.length > 0 && methods.every(value => value === 'dedicated') && <p className="allocation-muted">
                         Shared methods appear after the subscription&apos;s pricing model (fixed or per seat) is confirmed.
                     </p>}
+                    {subscription?.pricingModel === 'per_seat' && !fixedMethods.length && <p className="allocation-muted">
+                        Fixed Shared Subscription requires a fixed-price subscription.
+                    </p>}
+                    {(subscription?.pricingModel === 'fixed' || subscription?.seatlessPurchase) &&
+                        !methods.includes('seat_based') && <p className="allocation-muted">
+                            Shared Per Seat requires a subscription priced per seat.
+                        </p>}
                     {method === 'dedicated' && <p>
                         Owning department &middot; {owner ? departmentLabel(owner) : 'Department #' + departmentId}
                     </p>}
-                    {method === 'seat_based' && <p>Department attribution follows effective-dated seat assignments.</p>}
-                    {method === 'manual' ? <label>Rule month
-                        <input type="month" name="month" min="1000-01" max="9999-12" required/>
-                    </label> : <div className="subscription-form-row">
+                    {method === 'seat_based' && <p>Department attribution follows effective-dated seat assignments. Unused seats remain visible in the cost breakdown.</p>}
+                    {method === 'manual' ? <>
+                        <label>Rule month
+                            <input type="month" name="month" min="1000-01" max="9999-12" required value={dates.month}
+                                onChange={event => changeDate('month', event.target.value)}/>
+                        </label>
+                        <p className="allocation-muted">Manual amounts apply to one whole calendar month.</p>
+                        <div className="subscription-form-row">
+                            <label>Effective from
+                                <input type="date" value={manualDates.effectiveFrom} readOnly/>
+                            </label>
+                            <label>Effective through
+                                <input type="date" value={manualDates.effectiveTo} readOnly/>
+                            </label>
+                        </div>
+                    </> : <div className="subscription-form-row">
                         <label>Effective from
-                            <input type="date" name="effectiveFrom" max="9999-12-31" required
+                            <input type="date" name="effectiveFrom" max="9999-12-31" required value={dates.effectiveFrom}
+                                onChange={event => changeDate('effectiveFrom', event.target.value)}
                                 min={editing ? nextDay(initialRule.effectiveFrom) : '1000-01-01'}/>
                         </label>
                         <label>Effective through (optional)
-                            <input type="date" name="effectiveTo" min="1000-01-01" max="9999-12-31"/>
+                            <input type="date" name="effectiveTo" min="1000-01-01" max="9999-12-31" value={dates.effectiveTo}
+                                onChange={event => changeDate('effectiveTo', event.target.value)}/>
                         </label>
                     </div>}
                     {withTargets && <RuleTargets targets={targets} departments={departments} method={method}
-                        replaceTargets={setTargets} addTarget={addTarget}/>}
+                        replaceTargets={changeTargets} addTarget={addTarget}/>}
                     {canSupersede && !editing && <label className="subscription-purchase-verification">
-                        <input name="supersedeCurrent" type="checkbox"/>
+                        <input key={subscription.id} name="supersedeCurrent" type="checkbox" onChange={() => setError(null)}/>
                         End the previous open rule the day before this rule takes effect.
                     </label>}
                 </fieldset>

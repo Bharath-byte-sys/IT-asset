@@ -96,7 +96,7 @@ export function LoginCard() {
         </AuthFeedback>
         <div className="authorized"><ShieldCheck size={15} aria-hidden="true"/><span>Authorized personnel only</span></div>
         {preview && <p className="preview-notice"><Info size={15} aria-hidden="true"/>
-          <span>Frontend preview. Use sample information.</span></p>}
+          <span>Frontend preview.</span></p>}
       </section>
       {changeEmail !== null && <ChangePasswordDialog initialEmail={changeEmail}
           onClose={() => setChangeEmail(null)} onChanged={passwordChanged}/>}

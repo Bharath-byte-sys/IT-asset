@@ -5,8 +5,9 @@ import { costAllocationApi } from '../../api/cost-allocation.api.js';
 import { useRecordSessionError } from '../admin/records/AdminRecordsPage.jsx';
 import { AllocationFilters, emptyAllocationFilters, validAllocationMonth } from './AllocationFilters.jsx';
 import {
-    AllocationPreviewPanel, AllocationRulesTable, AllocationSummary, OfficialLedger, ruleDepartmentIds, ruleStatus, savedMonthPostings,
-    scopePostedAllocations, summarizeOfficialAllocations, summarizeSampleAllocations,
+    AllocationConfigurationStatus, AllocationPreviewPanel, AllocationRulesTable, AllocationSummary, FinancialPeriodEffectiveDates, OfficialLedger,
+    owningOrganizationName, ruleDepartmentIds, ruleStatus, savedMonthPostings, scopePostedAllocations,
+    summarizeOfficialAllocations, summarizeSampleAllocations,
 } from './AllocationOverview.jsx';
 import { AllocationRuleDialog } from './AllocationRuleDialog.jsx';
 import {
@@ -64,10 +65,17 @@ export function CostAllocationPage() {
     const subscriptions = useMemo(() => catalog?.data?.subscriptions ?? [], [catalog]);
     const departments = useMemo(() => catalog?.data?.departments ?? [], [catalog]);
     const requestedId = params.get('subscriptionId');
-    const subscription = idOf(subscriptions, requestedId);
-    const subscriptionId = subscription?.id;
+    const requestedSubscription = idOf(subscriptions, requestedId);
     const validMonth = validAllocationMonth(month);
     const overview = overviewResult?.month === month && overviewResult?.attempt === overviewAttempt ? overviewResult : null;
+    const archivedRequest = requestedSubscription?.historical || requestedSubscription?.status === 'archived';
+    const requestedMonth = archivedRequest ? overview?.data?.items?.find(item => String(item.subscriptionId) === requestedId) : null;
+    const { illustrative, officialRecord } = savedMonthPostings(requestedMonth, month);
+    const historicalUnavailable = archivedRequest && requestedMonth?.hasApplicableFinancialPeriod === false
+        && !officialRecord && !illustrative;
+    const checkingHistory = archivedRequest && validMonth && !overview;
+    const subscription = historicalUnavailable || checkingHistory ? undefined : requestedSubscription;
+    const subscriptionId = subscription?.id;
     const configureAllowed = catalog?.data?.actions.configure === true;
     const configurable = item => configureAllowed && Boolean(item) && !item.isDemo && item.status !== 'archived'
         && !item.historical && availableMethods(item).length > 0;
@@ -266,7 +274,8 @@ export function CostAllocationPage() {
     }
 
     function currentSelection() {
-        return idOf(subscriptions, latestParams.current.get('subscriptionId'));
+        const id = latestParams.current.get('subscriptionId');
+        return id === requestedId ? subscription : idOf(subscriptions, id);
     }
 
     function openEditor() {
@@ -294,12 +303,12 @@ export function CostAllocationPage() {
         if (String(postedQuery.id) === latestParams.current.get('subscriptionId')
             && postedQuery.month === (latestParams.current.get('month') ?? currentMonth)) {
             setSampleError(error ? { query: postedQuery, message: error } : null);
-            setNotice(error ? '' : 'SAMPLE month posted.');
+            setNotice(error ? '' : 'Month posted.');
         }
         setOverviewAttempt(value => value + 1);
     }
 
-    const showConfigure = (!subscription || (!subscription.isDemo && !subscription.historical && subscription.status !== 'archived'))
+    const showConfigure = (!requestedSubscription || (!requestedSubscription.isDemo && !archivedRequest))
         && subscriptions.some(configurable);
     const overviewLoading = validMonth && !overview;
     const selectedRules = subscription ? rulesBySubscription.get(String(subscription.id)) ?? [] : [];
@@ -308,10 +317,11 @@ export function CostAllocationPage() {
     const pricingGuidance = missingPricingModel ? 'Confirm the pricing model before configuring shared allocation rules.'
         + (subscription.departmentId == null ? ' Dedicated also requires an owning department.' : '') : null;
     const hasActiveRule = selectedRules.some(rule => ruleStatus(rule, month) === 'active');
-    const missingRuleAction = pricingGuidance ?? (canConfigure ? 'Choose Configure Allocation to save an effective-dated rule for this subscription.'
+    const missingRuleAction = archivedRequest ? 'Archived subscriptions are read-only.'
+        : pricingGuidance ?? (canConfigure ? 'Choose Configure Allocation to save an effective-dated rule for this subscription.'
         : configureAllowed ? 'Complete the subscription setup before saving a rule.'
             : 'Ask an IT Admin with settings access to configure the allocation rule.');
-    const noRulesMessage = subscription && !selectedRules.length ? 'No saved allocation rules for this subscription.'
+    const noRulesMessage = subscription && !selectedRules.length ? 'Allocation rule not configured'
         : 'No allocation rules match the selected filters.';
 
     return <div className="cost-allocation-page">
@@ -325,24 +335,45 @@ export function CostAllocationPage() {
                     month={month} onMonthChange={changeMonth}
                     filters={filters} onFiltersChange={setFilters} filterOptions={options}
                     canPreview={canPreview} busy={previewPending} onSubmit={submitPreview}/>
-                {!subscription && <p className="allocation-status" role={requestedId ? 'alert' : undefined}>
+                {!requestedSubscription && <p className="allocation-status" role={requestedId ? 'alert' : undefined}>
                     {requestedId ? 'The saved subscription is unavailable for cost allocation. Choose an eligible subscription.'
                         : 'Choose a subscription to enable Preview Calculation.'}
+                </p>}
+                {historicalUnavailable && <p className="allocation-status" role="status">
+                    {nameOf(requestedSubscription)} has no applicable financial period or saved posting for {month}.
+                    Choose an active subscription or another month to view historical records.
                 </p>}
             </> : <p className="allocation-status">No subscriptions are available for cost allocation.</p>}
             {overview?.error && <AllocationRequestError error={overview.error} subject="the cost allocation overview"
                 retry={() => setOverviewAttempt(value => value + 1)}/>}
-            {overview?.data && <AllocationSummary month={month} asOf={overview.data.asOf}
+            {subscription && <section className="admin-records-card allocation-panel" aria-label="Selected subscription details">
+                <div className="admin-records-header"><h2>Selected subscription details</h2></div>
+                <dl className="admin-records-details allocation-card-body allocation-totals">
+                    <div><dt>Owning Department</dt><dd>
+                        {owningOrganizationName(subscription.departmentName, subscription.departmentId)}
+                    </dd></div>
+                    <div><dt>Owning Division</dt><dd>
+                        {owningOrganizationName(subscription.divisionName, subscription.divisionId)}
+                    </dd></div>
+                    <div><dt>Effective Date</dt><dd>
+                        <FinancialPeriodEffectiveDates periods={selectedOverview?.financialPeriods} loading={validMonth && !overview}/>
+                    </dd></div>
+                </dl>
+            </section>}
+            {overview?.data && <AllocationSummary asOf={overview.data.asOf}
                 items={overviewItems} sample={sample} official={official} estimateMissingCount={estimateMissingCount}/>}
             <div className="allocation-workspace">
                 <section className="admin-records-card allocation-panel allocation-rules-panel" aria-labelledby={rulesHeading}
                     aria-busy={overviewLoading || undefined}>
                     <div className="admin-records-header">
                         <h2 id={rulesHeading}>Allocation Rules</h2>
-                        {showConfigure && <button type="button" className="admin-records-button admin-records-primary" ref={trigger}
-                            aria-haspopup="dialog" aria-disabled={!overview?.data || undefined} onClick={openEditor}>
-                            <Plus size={16} aria-hidden="true"/> Configure Allocation
-                        </button>}
+                        <div className="admin-records-actions allocation-rule-controls">
+                            {overview?.data && <AllocationConfigurationStatus rows={ruleRows} month={month}/>}
+                            {showConfigure && <button type="button" className="admin-records-button admin-records-primary" ref={trigger}
+                                aria-haspopup="dialog" aria-disabled={!overview?.data || undefined} onClick={openEditor}>
+                                <Plus size={16} aria-hidden="true"/> Configure Allocation
+                            </button>}
+                        </div>
                     </div>
                     {pricingGuidance && hasActiveRule && <p className="allocation-card-body">{pricingGuidance}</p>}
                     {notice && <p className="allocation-status" role="status">{notice}</p>}
@@ -354,7 +385,7 @@ export function CostAllocationPage() {
                         <p>{noRulesMessage}</p>{subscription && !selectedRules.length && <p>{missingRuleAction}</p>}
                     </div>}
                     {overview?.data && <AllocationRulesTable headingId={rulesHeading} rows={ruleRows} month={month}
-                        departments={departments} onPreview={previewSubscription}
+                        onPreview={previewSubscription}
                         canEdit={(rule, item) => configurable(item) && rule.effectiveTo == null}
                         onEdit={(rule, item, button) => {
                             editTrigger.current = button;

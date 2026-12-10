@@ -66,7 +66,7 @@ async function useSubscriptionResponses(page) {
         { id: 81, fullName: 'Contract Owner', employeeCode: 'OWN-081', buhId: 51, divisionId: 42, departmentId: 62 },
         { id: 82, fullName: 'Alternate Owner', employeeCode: 'OWN-082', buhId: 52, divisionId: 43, departmentId: 63 },
     ];
-    const state = { items: [...subscriptions], buhs, divisions, departments, costCenters, unavailable: false, canEdit: true, reads: 0,
+    const state = { items: [...subscriptions], suppliers, buhs, divisions, departments, costCenters, unavailable: false, canEdit: true, reads: 0,
         detailReads: 0, detailFailure: false, departmentReadFailure: undefined, saveFailure: false, catalogReads: 0,
         writes: [], canCorrectSourceEntries: false, sourceWrites: [] };
     await page.route('**/api/v1/**', async route => {
@@ -885,6 +885,51 @@ test('saves a draft with only subscription name and product', async ({ page }) =
     expect(state.writes).toHaveLength(1);
 });
 
+test('Add refreshes active vendors and explains an empty product list after a vendor change', async ({ page }) => {
+    const state = await useSubscriptionResponses(page);
+    state.suppliers.push({ id: 23, vendorName: 'Retired Vendor', status: 'inactive' });
+    await page.goto(registerUrl);
+    const open = page.getByRole('button', { name: 'Add Subscription' });
+    const add = page.getByRole('dialog', { name: 'Add Subscription' });
+    const vendor = add.getByRole('combobox', { name: 'Vendor', exact: true });
+    const product = add.getByRole('combobox', { name: 'Product', exact: true });
+    const vendorOptions = add.getByRole('listbox', { name: 'Vendor', exact: true });
+
+    await open.click();
+    await vendor.click();
+    await expect(vendorOptions.getByRole('option', { name: 'Test Services Vendor' })).toBeVisible();
+    await expect(vendorOptions.getByRole('option', { name: 'Retired Vendor' })).toHaveCount(0);
+    await vendorOptions.getByRole('option', { name: 'Test Services Vendor' }).click();
+    await chooseOption(add, 'Product', 'Test Workflow Tool');
+    await expect(product).toHaveValue('Test Workflow Tool');
+
+    const newVendor = { id: 24, vendorName: 'New Active Vendor', status: 'active' };
+    state.suppliers.push(newVendor);
+    await vendor.click();
+    await expect(vendorOptions.getByRole('option', { name: newVendor.vendorName })).toBeVisible();
+    await vendor.fill('new act');
+    await expect(vendorOptions.getByRole('option', { name: 'Test Services Vendor' })).toHaveCount(0);
+    await vendorOptions.getByRole('option', { name: newVendor.vendorName }).click();
+    await expect(vendor).toHaveValue(newVendor.vendorName);
+    await expect(product).toHaveValue('');
+    const productResponse = page.waitForResponse(response => {
+        const url = new URL(response.url());
+        return url.pathname.endsWith('/subscriptions/catalog') && url.searchParams.get('kind') === 'products'
+            && url.searchParams.get('vendorId') === String(newVendor.id);
+    });
+    await product.click();
+    expect((await productResponse).ok()).toBe(true);
+    await expect(add.getByText('No matching active products for this vendor.')).toBeVisible();
+    await expect(add.getByRole('listbox', { name: 'Product', exact: true }).getByRole('option')).toHaveCount(0);
+
+    await add.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await page.reload();
+    await open.click();
+    await vendor.click();
+    await expect(vendorOptions.getByRole('option', { name: newVendor.vendorName })).toBeVisible();
+    expect(state.writes).toHaveLength(0);
+});
+
 test('Add searches and saves an owner within the selected organization scope', async ({ page }) => {
     const state = await useSubscriptionResponses(page);
     await page.goto(registerUrl);
@@ -1022,7 +1067,7 @@ test('authorized Add and Edit save drafts, keep failed inputs, and reload update
     state.saveFailure = false;
     await save.click();
     await expect(add).toBeHidden();
-    await expect(page.getByText('Subscription saved.', { exact: true })).toBeVisible();
+    await expect(page.getByText('Subscription draft saved.', { exact: true })).toBeVisible();
     expect(state.writes.at(-1)).toEqual({ method: 'POST', draft: {
         subscriptionName: 'Test Saved Draft', vendorId: 22, productId: 32, billingCycle: 'monthly',
         scopeType: 'department', scopeId: 63, sourceCost: { currency: 'INR' },

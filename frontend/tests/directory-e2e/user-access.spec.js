@@ -134,7 +134,8 @@ test('admin lists, creates, views, edits, activates, resets and deactivates a li
 
     await page.getByRole('button', { name: 'Add User' }).click();
     const dialog = page.getByRole('dialog');
-    await dialog.getByRole('combobox', { name: 'Linked employee', exact: true }).selectOption('91');
+    await dialog.getByRole('combobox', { name: 'Linked employee', exact: true }).click();
+    await dialog.getByRole('option', { name: 'Unlinked fixture employee', exact: true }).click();
     await dialog.getByRole('combobox', { name: 'Application role', exact: true }).selectOption('business_user');
     await expect(dialog.getByRole('button', { name: 'Create User' })).toBeDisabled();
     await dialog.getByLabel('Scope level').selectOption('department');

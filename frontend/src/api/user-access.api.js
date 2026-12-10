@@ -32,12 +32,17 @@ export const userAccessApi = {
         const data = await read(userPath(id), signal);
         return { ...data, item: returnedItem(data, 'user account') };
     },
-    async getLookups(q, signal) {
-        const data = await read(usersPath + '/lookups', signal, { ...(q && { q }) });
+    async getLookups(q, signal, page) {
+        const data = await read(usersPath + '/lookups', signal, { ...(q && { q }), ...(page > 1 && { page }) });
         if (!Array.isArray(data?.employees) || !Array.isArray(data?.roles)) {
             throw new Error('The API did not return account choices.');
         }
         return data;
+    },
+    // One page of eligible employees for the searchable "Linked employee" dropdown.
+    async employeeChoices(signal, { q = '', page = 1 } = {}) {
+        const data = await userAccessApi.getLookups(q, signal, page);
+        return { items: data.employees, pagination: { page, hasNext: data.pagination?.hasNext === true } };
     },
     async addUser(payload) {
         const data = await mutate('post', usersPath, payload);

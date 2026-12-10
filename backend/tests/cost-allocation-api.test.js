@@ -226,6 +226,35 @@ test('rule validation rejects duplicate departments, inexact percentage shares, 
     targets: [{ departmentId: 1, amount: '123.4' }] }).targets[0].amount, '123.40');
 });
 
+test('saving Fixed Shared requires confirmed fixed pricing and preserves per-seat eligibility', async t => {
+  const compiler = knex({ client: 'mysql2' });
+  t.after(() => compiler.destroy());
+  const database = table => compiler(table);
+  database.raw = (...args) => compiler.raw(...args);
+  let pricingModel = null;
+  compiler.client.runner = query => ({ async run() {
+    const { sql } = query.toSQL();
+    if (sql.includes('from `subscriptions` as `s`')) return { id: 21, status: 'active', pricingModel };
+    if (sql.includes('from `subscription_financial_history` as `f`')) return [];
+    if (sql.includes('from `departments`')) return [{ id: 11 }];
+    assert.fail('Unexpected query: ' + sql);
+  } });
+  const service = createCostAllocationService({ database: () => database, repository: () => ({
+    async addRule(id, rule, actor, { validate }) {
+      await validate(database, [rule]);
+      return rule;
+    },
+  }) });
+  const rule = { method: 'equal', targets: [{ departmentId: 11 }], effectiveFrom: '2026-12-01' };
+  await assert.rejects(service.addRule('21', rule, '1'), { code: 'ALLOCATION_PRICING_MODEL_UNCONFIRMED' });
+  pricingModel = 'per_seat';
+  await assert.rejects(service.addRule('21', rule, '1'), { code: 'INCOMPATIBLE_COST_ALLOCATION_METHOD' });
+  const seatRule = await service.addRule('21', { ...rule, method: 'seat_based', targets: [] }, '1');
+  assert.equal(seatRule.method, 'seat_based');
+  pricingModel = 'fixed';
+  assert.equal((await service.addRule('21', rule, '1')).method, 'equal');
+});
+
 test('invalid dates, client policy input, and missing policy stop before any SQL', async () => {
   const service = createCostAllocationService({ database: () => assert.fail('Unexpected database access') });
   await assert.rejects(service.preview('1', { month: '2028-02' }), { code: 'INVALID_COST_ALLOCATION' });
@@ -234,4 +263,46 @@ test('invalid dates, client policy input, and missing policy stop before any SQL
   const incompletePolicy = createCostAllocationService({ database: () => assert.fail('Unexpected database access'),
     approvedPolicy: async () => ({ approvalReference: 'TEST-ONLY', recognitionMethod: 'calendar_days' }) });
   await assert.rejects(incompletePolicy.post('1', { month: '2028-02' }, '1'), { code: 'ACCOUNTING_POLICY_APPROVAL_REQUIRED' });
+});
+
+test('overview exposes saved financial effective dates for the selected calendar month', async t => {
+  const compiler = knex({ client: 'mysql2' });
+  const database = table => compiler(table);
+  database.raw = (...args) => compiler.raw(...args);
+  database.transaction = async (work, options) => {
+    assert.deepEqual(options, { readOnly: true });
+    return work(database);
+  };
+  const wasEnabled = sampleDataEnabled();
+  setFinancialDataClass(true);
+  t.after(() => { setFinancialDataClass(wasEnabled); return compiler.destroy(); });
+  compiler.client.runner = query => ({ async run() {
+    const { sql, bindings } = query.toSQL();
+    if (sql.startsWith('SELECT DATE_FORMAT(UTC_DATE()')) return [[{ today: '2026-12-10' }]];
+    if (sql.includes('from `subscriptions` as `s`')) return [
+      { id: 21, status: 'active' }, { id: 22, status: 'archived' },
+      { id: 23, status: 'draft' }, { id: 24, status: 'active', isDemo: 1 },
+    ];
+    if (sql.includes('GREATEST(f.effective_from')) {
+      const monthStart = bindings[4];
+      const monthEnd = monthStart === '2026-11-01' ? '2026-11-30' : '2026-12-31';
+      assert.deepEqual(bindings, ['official', 'official', 21, 22, monthStart, monthStart, monthEnd, monthEnd, monthEnd]);
+      assert.match(sql, /LEAST\(COALESCE\(f.effective_to, \?\), COALESCE\(t.end_date, \?\), \?\)/u);
+      return monthStart === '2026-11-01'
+        ? [{ id: 81, subscriptionId: 21, effectiveFrom: '2026-10-29' }, { id: 82, subscriptionId: 22, effectiveFrom: '2026-11-04' }]
+        : [{ id: 83, subscriptionId: 21, effectiveFrom: '2026-12-10' }, { id: 84, subscriptionId: 21, effectiveFrom: '2026-12-24' }];
+    }
+    assert.match(sql, /^select /u);
+    return [];
+  } });
+  const service = createCostAllocationService({ database: () => database });
+  const november = await service.overview({ month: '2026-11' });
+  const december = await service.overview({ month: '2026-12' });
+  const byId = (result, id) => result.items.find(item => item.subscriptionId === id);
+  assert.deepEqual(byId(november, 21).financialPeriods, [{ id: 81, effectiveFrom: '2026-10-29' }]);
+  assert.deepEqual(byId(november, 22).financialPeriods, [{ id: 82, effectiveFrom: '2026-11-04' }]);
+  assert.equal(byId(november, 22).hasApplicableFinancialPeriod, true);
+  assert.deepEqual(byId(december, 21).financialPeriods, [{ id: 83, effectiveFrom: '2026-12-10' }, { id: 84, effectiveFrom: '2026-12-24' }]);
+  for (const id of [22, 23, 24]) assert.deepEqual(byId(december, id).financialPeriods, []);
+  assert.equal(byId(december, 22).hasApplicableFinancialPeriod, false);
 });

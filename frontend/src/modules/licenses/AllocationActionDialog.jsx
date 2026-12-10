@@ -1,7 +1,8 @@
 import { X } from 'lucide-react';
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { useId, useLayoutEffect, useRef, useState } from 'react';
 import { ApiError } from '../../api/client.js';
 import { licenseApi } from '../../api/license.api.js';
+import { SearchableSelect } from '../../components/common/SearchableSelect.jsx';
 
 const operations = {
     allocate: { title: 'Allocate License', action: 'Allocate License', target: 'Employee' },
@@ -26,75 +27,33 @@ function employeeIssue(employee) {
         ? employee.eligibility.message || 'This employee is ineligible.' : '';
 }
 
-function AllocationLookup({ kind, label, selected, onSelect, excludeId, handleSessionError }) {
-    const id = useId();
-    const [input, setInput] = useState('');
-    const [result, setResult] = useState(null);
-    const [attempt, setAttempt] = useState(0);
-    const query = input.trim();
-    const isPool = kind === 'pools';
-    const matching = result?.query === query && result?.attempt === attempt ? result : null;
-    const items = matching?.items?.filter(item => excludeId == null || String(item.id) !== String(excludeId)) ?? [];
+// Stable loaders: the dropdown re-reads the database every time it opens, so new employees and pools appear at once.
+const loadPools = (signal, request) => licenseApi.lookupAllocations('pools', signal, request);
+const loadEmployees = (signal, request) => licenseApi.lookupAllocations('employees', signal, request);
 
-    useEffect(() => {
-        const controller = new AbortController();
-        const timer = setTimeout(() => {
-            void licenseApi.lookupAllocations(kind, query, controller.signal).then(items => {
-                if (!controller.signal.aborted) setResult({ query, attempt, items });
-            }).catch(error => {
-                if (!controller.signal.aborted && !handleSessionError(error)) {
-                    setResult({ query, attempt, message: error.message || 'Could not load ' + kind + '.' });
-                }
-            });
-        }, query ? 200 : 0);
-        return () => {
-            clearTimeout(timer);
-            controller.abort();
-        };
-    }, [attempt, handleSessionError, kind, query]);
-
-    function optionLabel(item) {
-        const issue = isPool ? poolIssue(item) : employeeIssue(item);
-        const label = isPool ? item.name + ' (' + item.availableQuantity + ' available)'
-            : [item.name, item.email].filter(Boolean).join(' - ');
+function optionLabel(item) {
+    if (item.availableQuantity !== undefined) {
+        const issue = poolIssue(item);
+        const label = item.name + ' (' + item.availableQuantity + ' available)';
         return issue ? label + ' / ' + issue : label;
     }
+    const issue = employeeIssue(item);
+    // Employee name only in the dropdown.
+    return issue ? item.name + ' / ' + issue : item.name;
+}
 
-    function changeSearch(event) {
-        const value = event.target.value;
-        setInput(value);
-        if (value.trim() !== query) onSelect(null);
-    }
+// One searchable dropdown: type a name, email or employee code (or subscription / license type) to filter the list.
+function AllocationLookup({ kind, label, selected, onSelect, excludeId, handleSessionError }) {
+    const isPool = kind === 'pools';
+    const unavailable = item => (excludeId != null && String(item.id) === String(excludeId))
+        || Boolean(isPool ? poolIssue(item) : employeeIssue(item));
 
     return <div className="license-action-lookup">
-        <label>
-            {isPool ? 'Search license pools' : 'Search active employees'}
-            <input type="search" value={input} onChange={changeSearch} autoComplete="off" maxLength={100}
-                placeholder={isPool ? 'Subscription or license type' : 'Name or email'}
-                onKeyDown={event => { if (event.key === 'Enter') event.preventDefault(); }}/>
-        </label>
-        {matching?.message ? <div className="license-action-errors">
-            <p role="alert">{matching.message}</p>
-            <button type="button" className="admin-records-button"
-                onClick={() => setAttempt(current => current + 1)}>Retry lookup</button>
-        </div> : <div className="license-action-lookup-control">
-            <label htmlFor={id}>{label}</label>
-            <select id={id} value={selected ? String(selected.id) : ''} disabled={!items.length}
-                onChange={event => onSelect(items.find(item => String(item.id) === event.target.value) ?? null)}>
-                <option value="">{'Select ' + (isPool ? 'a license pool' : 'an employee')}</option>
-                {items.map(item => <option key={item.id} value={item.id}
-                    disabled={Boolean(isPool ? poolIssue(item) : employeeIssue(item))}>{optionLabel(item)}</option>)}
-            </select>
-        </div>}
-        {!matching && <p role="status">{'Loading ' + (isPool ? 'license pools' : 'employees') + '\u2026'}</p>}
-        {matching && !matching.message && !items.length && <p role="status">
-            {isPool ? (query ? 'No license pools match this search.' : 'No license pool is configured.')
-                : 'No eligible employees found.'}
-        </p>}
-        {isPool && items.length > 0 && items.every(item => poolIssue(item)) &&
-            <ul className="license-action-issues">
-                {Array.from(new Set(items.map(poolIssue))).map(issue => <li key={issue}>{issue}</li>)}
-            </ul>}
+        <SearchableSelect label={label} required load={isPool ? loadPools : loadEmployees}
+            placeholder={isPool ? 'Search or select a license pool' : 'Search or select an employee'}
+            selected={selected} onChange={onSelect} optionLabel={optionLabel} isOptionDisabled={unavailable}
+            emptyMessage={isPool ? 'No license pools match this search.' : 'No employees match this search.'}
+            handleSessionError={handleSessionError}/>
         {selected && (isPool ? <dl className="admin-records-details license-action-selection">
             <div><dt>Subscription</dt><dd>{selected.subscriptionName || selected.name}</dd></div>
             {selected.licenseTypeName && <div><dt>License type</dt><dd>{selected.licenseTypeName}</dd></div>}

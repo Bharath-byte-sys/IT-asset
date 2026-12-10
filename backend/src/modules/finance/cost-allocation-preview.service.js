@@ -1,7 +1,7 @@
 'use strict';
 
 const {
-  calendarMonth, calendarRecognitionSegments, calculatePeriodMetrics, calculateRecognitionPreview, dayIndex, decimalText, readMoney,
+  calendarMonth, calendarRecognitionSegments, calculatePeriodMetrics, calculateRecognitionPreview, dayIndex, decimalText, readMoney, splitCents,
 } = require('./cost-calculation.service.js');
 const { combineSeatUsage } = require('./cost-allocation-seat-history.js');
 const { calculateLicenseSeatMetrics } = require('../licenses/license-operational-metrics.js');
@@ -18,21 +18,6 @@ function compareText(left, right) {
 
 function organizationKey(org) {
   return [org.departmentId, org.divisionId, org.buhId].join(':');
-}
-
-// Give leftover cents to the largest remainders. The caller supplies a stable order for ties.
-function splitCents(amount, weights) {
-  const sum = weights.reduce((total, weight) => total + weight, 0n);
-  if (sum === 0n) return weights.map(() => 0n);
-  const shares = weights.map((weight, index) => {
-    const product = amount * weight;
-    return { index, amount: product / sum, remainder: product % sum };
-  });
-  const remaining = amount - shares.reduce((total, share) => total + share.amount, 0n);
-  const ranked = [...shares].sort((a, b) => a.remainder === b.remainder ? a.index - b.index
-    : a.remainder > b.remainder ? -1 : 1);
-  for (let index = 0; index < Number(remaining); index++) ranked[index].amount++;
-  return shares.map(share => share.amount);
 }
 
 function ruleSlices(segment, rules, issue) {
@@ -172,10 +157,10 @@ function manualAmounts(rule, slices, organizations, issue) {
   return [...amounts].sort(([left], [right]) => left - right);
 }
 
-function compatible(rule, period) {
+function compatible(rule, period, subscription) {
   if (!rule || rule.method === 'dedicated') return true;
   if (rule.method === 'seat_based') return period.pricingModel === 'per_seat';
-  return fixedMethods.has(rule.method) && period.pricingModel === 'fixed';
+  return fixedMethods.has(rule.method) && (period.pricingModel ?? subscription.pricingModel) === 'fixed';
 }
 
 function metricsForPool(purchased, usage, verified) {
@@ -350,8 +335,19 @@ function calculateCostAllocationPreview({
     validWeights.forEach((weight, index) => append(slice, weight.bucket, amounts[index], weight.organization));
   }
 
+  function distributeSlices(slices, weights, remaining) {
+    for (const slice of slices) {
+      const amounts = splitCents(slice.amount, remaining);
+      weights.forEach((weight, index) => {
+        remaining[index] -= amounts[index];
+        append(slice, weight.bucket, amounts[index], weight.organization);
+      });
+    }
+  }
+
   const manual = new Map();
   for (const recognized of recognition.amounts) {
+    const fixedShares = new Map();
     const matching = segments.filter(segment => segment.period.currency === recognized.currency && segment.period.monthlyEquivalent != null);
     const periodWeights = matching.map(segment => readMoney(segment.period.monthlyEquivalent) * BigInt(segment.to - segment.from + 1));
     const periodAmounts = splitCents(readMoney(recognized.amount), periodWeights);
@@ -365,7 +361,7 @@ function calculateCostAllocationPreview({
           issue('ALLOCATION_RULE_UNAVAILABLE', 'One or more service days have no applicable allocation rule.');
           return distribute(slice);
         }
-        if (!compatible(rule, period)) {
+        if (!compatible(rule, period, subscription)) {
           issue('ALLOCATION_PRICING_MODEL_MISMATCH', 'An allocation rule is incompatible with the recorded pricing model.');
           return distribute(slice);
         }
@@ -379,9 +375,25 @@ function calculateCostAllocationPreview({
           const targetSet = rule.targets.length ? new Set(rule.targets.map(target => target.departmentId)) : null;
           return distribute(slice, usageWeights(slice, readUsage, targetSet, issue, hasLicensePools));
         }
+        if (rule.method === 'equal' || rule.method === 'percentage') {
+          const list = fixedShares.get(rule) ?? [];
+          list.push(slice);
+          fixedShares.set(rule, list);
+          return;
+        }
         return distribute(slice, targetWeights(rule, organizations, subscription, issue));
       });
     });
+    for (const [rule, slices] of fixedShares) {
+      const weights = targetWeights(rule, organizations, subscription, issue);
+      if (!weights) {
+        slices.forEach(slice => distribute(slice));
+        continue;
+      }
+      // Round the department totals once and preserve the amount of each financial slice.
+      const total = slices.reduce((sum, slice) => sum + slice.amount, 0n);
+      distributeSlices(slices, weights, splitCents(total, weights.map(row => row.weight)));
+    }
   }
   for (const [rule, slices] of manual) {
     if (rule.from !== window.first || rule.to !== window.last) {
@@ -394,14 +406,10 @@ function calculateCostAllocationPreview({
       slices.forEach(slice => distribute(slice));
       continue;
     }
-    const remaining = targets.map(([, amount]) => amount);
-    for (const slice of slices) {
-      const amounts = splitCents(slice.amount, remaining);
-      targets.forEach(([departmentId], index) => {
-        remaining[index] -= amounts[index];
-        append(slice, 'allocated', amounts[index], organizations.get(departmentId));
-      });
-    }
+    const weights = targets.map(([departmentId]) => ({
+      bucket: 'allocated', organization: organizations.get(departmentId),
+    }));
+    distributeSlices(slices, weights, targets.map(([, amount]) => amount));
   }
   const lines = [...aggregates.values()].sort((a, b) => a.financialPeriodId - b.financialPeriodId
     || compareText(a.bucket, b.bucket) || a.departmentId - b.departmentId || a.divisionId - b.divisionId || a.buhId - b.buhId);

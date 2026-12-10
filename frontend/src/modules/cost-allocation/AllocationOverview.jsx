@@ -1,4 +1,4 @@
-import { BadgeCheck, Calculator, CircleDollarSign, Pencil, PieChart } from 'lucide-react';
+import { Calculator, CircleDollarSign, Pencil, PieChart } from 'lucide-react';
 import { ActionIconButton } from '../../components/common/ActionIconButton.jsx';
 import { useId } from 'react';
 import { AdminDataTable } from '../admin/records/AdminDataTable.jsx';
@@ -8,7 +8,6 @@ import { ruleStatuses } from './AllocationFilters.jsx';
 import { allocationMethods, departmentLabel, subscriptionLabel } from './allocation-presentation.js';
 
 const dash = '—';
-const idOf = (items, id) => items.find(item => String(item.id) === String(id));
 const estimateIssues = {
     PURCHASE_UNVERIFIED: 'Purchase verification required',
     NO_APPLICABLE_FINANCIAL_PERIOD: 'No applicable financial period',
@@ -110,8 +109,6 @@ export function summarizeOfficialAllocations(items) {
     };
 }
 
-const illustrativeNotice = 'Illustrative \u2014 not officially posted';
-
 function MoneyLines({ totals, empty = dash }) {
     if (!totals.length) return empty;
     return totals.map(({ currency, amount }) => <span key={currency} className="allocation-money-line">
@@ -124,26 +121,6 @@ export function ruleDepartmentIds(rule, subscription) {
     return subscription?.departmentId != null ? [subscription.departmentId] : [];
 }
 
-export function SavedRuleTargets({ rule, subscription, departments }) {
-    const owner = idOf(departments, subscription.departmentId);
-    if (rule.method === 'dedicated') return owner ? departmentLabel(owner)
-        : subscription.departmentId == null ? 'Owning department required' : 'Department #' + subscription.departmentId;
-    if (rule.method === 'seat_based') return 'Effective-dated seat usage';
-    return <ul className="allocation-target-list">
-        {rule.targets.map(target => {
-            const department = idOf(departments, target.departmentId);
-            const currency = rule.currency || subscription.currency;
-            const amount = currency ? formatFinanceMoney(currency, target.amount) : target.amount;
-            return <li key={target.departmentId}>
-                {department ? departmentLabel(department) : 'Department #' + target.departmentId}
-                {target.percentage != null && <small>{target.percentage}%</small>}
-                {target.amount != null && <small>{amount}</small>}
-                {target.financeClassification && <small>Finance classification {target.financeClassification}</small>}
-            </li>;
-        })}
-    </ul>;
-}
-
 function SummaryCard({ label, icon: Icon, children, note }) {
     return <div className="allocation-stat allocation-summary-card">
         <dt><span className="allocation-stat-icon"><Icon size={20} strokeWidth={1.75} aria-hidden="true"/></span>{label}</dt>
@@ -152,7 +129,7 @@ function SummaryCard({ label, icon: Icon, children, note }) {
     </div>;
 }
 
-export function AllocationSummary({ month, asOf, items, sample, official, estimateMissingCount }) {
+export function AllocationSummary({ asOf, items, sample, official, estimateMissingCount }) {
     const genuine = items.filter(item => !item.isDemo);
     const estimated = sumByCurrency(genuine.map(item => item.estimate).filter(Boolean));
     const planning = genuine.flatMap(item => item.unverifiedEstimate ? [item.unverifiedEstimate] : []);
@@ -160,11 +137,7 @@ export function AllocationSummary({ month, asOf, items, sample, official, estima
     const verifiedDraft = sumByCurrency(planning.filter(item => item.verified));
     const hasEstimate = estimated.length > 0 || planning.length > 0;
     const hasOfficial = official.totals.length > 0;
-    const hasSample = sample.totals.length > 0;
     const posted = hasOfficial ? official : sample;
-    const source = hasOfficial ? 'OFFICIAL' : hasSample ? 'DEMO' : null;
-    const postedNote = hasOfficial ? official.subscriptionCount + ' posted subscription month' + (official.subscriptionCount === 1 ? '' : 's')
-        : hasSample ? 'Fictional SAMPLE allocations for ' + month : 'No months posted for ' + month;
     const estimateNote = estimateMissingCount ? estimateMissingCount + ' active subscriptions without a usable estimate'
         : estimated.length ? 'Recorded monthly equivalent as of ' + asOf
             : !hasEstimate && items.length === 1 ? estimateIssues[items[0].estimateIssue] : null;
@@ -176,36 +149,52 @@ export function AllocationSummary({ month, asOf, items, sample, official, estima
             {verifiedDraft.length > 0 && <><small className="allocation-sample-tag">Verified planning estimate &middot; not posted</small>
                 <MoneyLines totals={verifiedDraft}/></>}
         </SummaryCard>
-        <SummaryCard label="Posted Cost" icon={BadgeCheck} note={postedNote}>
-            {source && <small className="allocation-sample-tag">{source}</small>}
-            <MoneyLines totals={posted.totals} empty="Not posted"/>
-        </SummaryCard>
         <SummaryCard label="Unallocated Cost" icon={CircleDollarSign} note="Posted unused, pending and unattributed cost">
-            {source && <small className="allocation-sample-tag">{source}</small>}
             <MoneyLines totals={posted.unallocated} empty="Not available"/>
         </SummaryCard>
     </dl>;
 }
 
-const ruleColumns = ['Subscription', 'Vendor', 'Product', 'Method', 'Effective', 'Departments', 'Currency',
-    'Estimated monthly', 'Posted', 'Status', 'Actions'];
+export function owningOrganizationName(name, id) {
+    return name ?? (id == null ? 'Not assigned' : 'Not available');
+}
+
+export function FinancialPeriodEffectiveDates({ periods, loading = false }) {
+    const dates = [...new Set((periods ?? []).map(period => period.effectiveFrom).filter(Boolean))];
+    if (!dates.length) return loading ? 'Loading…' : 'Not available';
+    return dates.map((date, index) =>
+        <span key={date}>{index > 0 && ', '}<time className="allocation-nowrap" dateTime={date}>{date}</time></span>);
+}
+
+export function AllocationConfigurationStatus({ rows, month }) {
+    const statuses = [...new Set(rows.map(({ rule }) => rule ? ruleStatus(rule, month) : null))];
+    if (!statuses.length) return null;
+    return <div className="admin-records-actions" role="group" aria-label="Allocation configuration status">
+        {statuses.map(status => <span key={status ?? 'unconfigured'} className="admin-records-status-badge"
+            data-rule-status={status ?? undefined}>{status ? ruleStatuses[status] : 'Not configured'}</span>)}
+    </div>;
+}
+
+const ruleColumns = ['Subscription', 'Owning Department', 'Owning Division', 'Financial Period Effective Date',
+    'Estimated Monthly', 'Method', 'Rule effective dates', 'Posted', 'Actions'];
 
 function RuleEstimate({ item }) {
     const planning = item?.unverifiedEstimate;
     const estimate = item?.estimate ?? planning ?? item?.sampleEstimate;
     if (estimate) {
         const qualifier = item.estimate ? null : planning
-            ? planning.verified ? 'Planning estimate' : 'UNVERIFIED' : 'Illustrative estimate';
+            ? planning.verified ? 'Planning estimate' : 'UNVERIFIED' : 'Estimate';
         return <>
             {formatFinanceMoney(estimate.currency, estimate.amount) ?? 'Missing price'}
             {qualifier && <small className="allocation-sample-tag">{qualifier}</small>}
         </>;
     }
-    const issue = estimateIssues[item?.estimateIssue];
+    const issue = item?.hasApplicableFinancialPeriod && item.estimateIssue === 'NO_APPLICABLE_FINANCIAL_PERIOD'
+        ? 'No monthly estimate at the cutoff date' : estimateIssues[item?.estimateIssue];
     if (item?.estimateIssue === 'ONE_TIME_PURCHASE' || item?.sampleEstimateIssue === 'ONE_TIME_PURCHASE') {
         return 'One-time purchase';
     }
-    return <>Missing price{issue && <small className="allocation-sample-tag">{issue}</small>}</>;
+    return issue ?? 'Missing price';
 }
 
 export function savedMonthPostings(item, month) {
@@ -228,13 +217,13 @@ function PostedAmounts({ label, totals }) {
 function RulePosting({ official, sample, illustrative, officialRecord }) {
     if (!illustrative && !officialRecord) return 'No posting';
     return <>
-        {official.length > 0 ? <PostedAmounts label="Official posted" totals={official}/>
+        {official.length > 0 ? <PostedAmounts label="Posted" totals={official}/>
             : officialRecord && <span>Posted amount unavailable</span>}
-        {illustrative && <PostedAmounts label="SAMPLE Posted" totals={sample}/>}
+        {illustrative && <PostedAmounts label="Posted" totals={sample}/>}
     </>;
 }
 
-export function AllocationRulesTable({ headingId, rows, month, departments, onPreview, onEdit, canEdit, emptyMessage, emptyAction }) {
+export function AllocationRulesTable({ headingId, rows, month, onPreview, onEdit, canEdit, emptyMessage, emptyAction }) {
     // Rows arrive in newest-first rule order for each subscription. A month total belongs to the subscription once.
     const monthlyRows = new Map();
     for (const row of rows) {
@@ -253,18 +242,17 @@ export function AllocationRulesTable({ headingId, rows, month, departments, onPr
             const outside = rule && status !== 'active';
             const totalsNote = outside ? 'Outside selected period'
                 : monthly !== row ? 'See monthly total on rule #' + monthly.rule.id : null;
-            const estimate = item?.estimate ?? item?.unverifiedEstimate ?? item?.sampleEstimate;
             const isDemo = subscription.isDemo || item?.isDemo;
             const posted = item?.isOfficial && !isDemo ? item.posted ?? [] : [];
             const { illustrative, officialRecord } = savedMonthPostings(item, month);
             const sample = sumByCurrency(illustrative?.amounts ?? []);
-            const currencies = [...new Set([rule?.currency ?? subscription.currency, estimate?.currency,
-                ...posted.map(total => total.currency), ...sample.map(total => total.currency)].filter(Boolean))];
             const name = subscriptionLabel(subscription);
             return <tr key={rule ? 'rule-' + rule.id : 'subscription-' + subscription.id}>
-                <td>{name}{subscription.isDemo && <small className="allocation-sample-tag">Sample</small>}</td>
-                <td>{subscription.vendorName ?? dash}</td>
-                <td>{subscription.productName ?? dash}</td>
+                <td>{name}</td>
+                <td>{owningOrganizationName(subscription.departmentName, subscription.departmentId)}</td>
+                <td>{owningOrganizationName(subscription.divisionName, subscription.divisionId)}</td>
+                <td><FinancialPeriodEffectiveDates periods={item?.financialPeriods}/></td>
+                <td>{totalsNote ?? <RuleEstimate item={item}/>}</td>
                 <td>
                     {rule ? allocationMethods[rule.method] ?? 'Unavailable' : ruleLabel}
                     {rule && (rule.createdAt || rule.createdBy != null || rule.financeClassification) && <details className="allocation-rule-record">
@@ -281,13 +269,8 @@ export function AllocationRulesTable({ headingId, rows, month, departments, onPr
                 </td>
                 <td>{rule ? <><span className="allocation-nowrap">{rule.effectiveFrom}</span> to{' '}
                     <span className="allocation-nowrap">{rule.effectiveTo ?? 'Open'}</span></> : dash}</td>
-                <td>{rule ? <SavedRuleTargets rule={rule} subscription={subscription} departments={departments}/> : 'No rule targets'}</td>
-                <td>{currencies.join(', ') || 'Not available'}</td>
-                <td>{totalsNote ?? <RuleEstimate item={item}/>}</td>
                 <td>{totalsNote ?? <RulePosting official={posted} sample={sample}
                     illustrative={illustrative} officialRecord={officialRecord}/>}</td>
-                <td><span className="admin-records-status-badge" data-rule-status={status ?? undefined}>
-                    {status ? ruleStatuses[status] : 'Not configured'}</span></td>
                 <td><div className="allocation-row-actions">
                     <ActionIconButton icon={Calculator} label="Preview calculation" aria-label={'Preview calculation for ' + name}
                         onClick={() => onPreview(subscription)}/>
@@ -339,8 +322,9 @@ function PlanningBreakdown({ estimate }) {
             allocated={allocated.length ? allocated : [{ currency, amount: '0.00' }]}
             unallocated={[{ currency, amount: allocation.unattributedAmount }]}/>
         <DepartmentBars departments={departments} label="Estimated department split in "/>
+        {allocation.issue === 'ALLOCATION_RULE_UNAVAILABLE' && <p className="allocation-muted">Allocation rule not configured.</p>}
         {allocation.issue === 'NO_OWNING_DEPARTMENT' &&
-            <p className="allocation-muted">An owning department or an applicable allocation rule is required to split this estimate.</p>}
+            <p className="allocation-muted">The saved dedicated rule requires an owning department.</p>}
     </>;
 }
 
@@ -363,25 +347,25 @@ export function AllocationPreviewPanel({ preview, subscription, month, official,
             <h2 id={heading}><PieChart size={17} aria-hidden="true"/> Department Cost Breakdown</h2>
         </div>
         <div className="allocation-card-body">
-            {official && <section className="allocation-card-body" aria-label="Official posted allocation">
+            {official && <section className="allocation-card-body" aria-label="Posted allocation">
                 <p className="allocation-side-period">Official posted for {month}</p>
-                <BreakdownTotals label="Official posted total" totals={official.totals}
+                <BreakdownTotals label="Posted total" totals={official.totals}
                     allocated={official.allocated} unallocated={official.unallocated}/>
-                <DepartmentBars departments={official.departments} label="Official posted department split in "/>
+                <DepartmentBars departments={official.departments} label="Posted department split in "/>
             </section>}
             {hasSample && <section className="allocation-card-body" aria-label="Illustrative allocation">
-                <p className="allocation-sample-tag" role="note">{illustrativeNotice}</p>
+
                 <p className="allocation-side-period">{month}</p>
-                <BreakdownTotals label="Illustrative total" totals={sample.totals}
+                <BreakdownTotals label="Posted total" totals={sample.totals}
                     allocated={sample.allocated} unallocated={sample.unallocated}/>
-                <DepartmentBars departments={sample.departments} label="Illustrative department split in "/>
+                <DepartmentBars departments={sample.departments} label="Posted department split in "/>
             </section>}
             {hasProjection && <section className="allocation-card-body" aria-label="SAMPLE preview">
-                <p className="allocation-sample-tag" role="note">{samplePreview?.label ?? 'SAMPLE allocation preview'}</p>
+                <p className="allocation-sample-tag" role="note">Allocation preview</p>
                 {projected.totals.length > 0 && <>
-                    <BreakdownTotals label="SAMPLE projected total" totals={projected.totals}
+                    <BreakdownTotals label="Projected total" totals={projected.totals}
                         allocated={projected.allocated} unallocated={projected.unallocated}/>
-                    <DepartmentBars departments={projected.departments} label="SAMPLE preview department split in "/>
+                    <DepartmentBars departments={projected.departments} label="Preview department split in "/>
                 </>}
                 {projectionReason && <p className="allocation-muted">{projectionReason}</p>}
                 {sampleAction}
@@ -404,8 +388,6 @@ export function AllocationPreviewPanel({ preview, subscription, month, official,
                 {planning ? <PlanningBreakdown estimate={planning}/> : <>
                     <div className="allocation-side-badges">
                         <span className="admin-records-status-badge">Preview &middot; not posted</span>
-                        {(data.isDemo || subscription.isDemo) &&
-                            <span className="admin-records-status-badge">{illustrativeNotice}</span>}
                     </div>
                     <BreakdownTotals label="Recognized"
                         totals={recognized.map(total => ({ currency: total.currency, amount: total.recognizedAmount }))}
@@ -444,7 +426,7 @@ export function OfficialLedger({ headingId, month, rows, selected, children }) {
             {history.length > 0 && <AdminDataTable regionLabel={'Posting history for ' + month} columns={monthColumns}
                 caption={'Posting history for ' + month} className="allocation-month-table" paginationKey={rows}>
                 {history.map(({ subscription, item }) => <tr key={subscription.id}>
-                    <td>{subscriptionLabel(subscription)}{subscription.isDemo && <small className="allocation-sample-tag">Sample</small>}</td>
+                    <td>{subscriptionLabel(subscription)}</td>
                     <td><span className="admin-records-status-badge" data-month-status={item.monthStatus ?? 'unposted'}>
                         {monthStatuses[item.monthStatus ?? 'unposted']}</span>
                         {item.legacy && <small className="allocation-money-line">Legacy</small>}</td>

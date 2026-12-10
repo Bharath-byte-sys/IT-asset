@@ -95,7 +95,7 @@ export function verifiedMonthlyCostText(item) {
     const cost = item?.verifiedMonthlyCost;
     const text = cost && formatSubscriptionMoney(cost.currency, cost.amount, 'monthly');
     if (!text) return 'Not available';
-    return item.costStatus === 'sample' ? text + ' \u00b7 ' + sampleCostNote : text;
+    return text;
 }
 
 // Source Monthly Estimate: the saved workbook or entered amount of a subscription that is not yet activated.
@@ -118,8 +118,7 @@ function sharedValues(item) {
     return [
         subscriptionBillingLabel(item.billingCycle) ?? '\u2014', buh,
         item.divisionName ?? 'Not scoped', item.departmentName ?? 'Not scoped',
-        item.expenseClassification ?? 'Not provided', item.isDemoLicense ? cost + ' \u00b7 DEMO / NOT REAL PROCUREMENT'
-            : item.costStatus === 'sample' && item.cost ? cost + ' \u00b7 Sample data' : cost,
+        item.expenseClassification ?? 'Not provided', cost,
         item.renewalDate ?? 'Not set',
     ];
 }
@@ -135,7 +134,7 @@ export function monthlyEquivalentCostText(item) {
     const monthly = verifiedMonthlyCost ?? sourceMonthlyEstimate;
     const amount = formatSubscriptionMoney(monthly?.currency, monthly?.amount, 'monthly');
     if (!amount || cycleKey(item.billingCycle) === 'one_time') return 'Not set';
-    if (item.costStatus === 'sample' || item.isDemoLicense || item.isDemo) return amount + ' \u00b7 Sample';
+    if (item.costStatus === 'sample' || item.isDemoLicense || item.isDemo) return amount;
     if (verifiedMonthlyCost) return amount;
     return amount + (sourceMonthlyEstimate.verified ? ' \u00b7 Planning estimate' : ' \u00b7 Unverified estimate');
 }

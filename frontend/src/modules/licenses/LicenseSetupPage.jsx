@@ -40,7 +40,6 @@ function PoolRow({ pool, canRevise, onView, onRevise }) {
         ].map((value, index) => <td key={poolColumns[index]}>
             <span>{displayedValue(value)}</span>
             {index === 1 && pool.subscriptionId != null && <small className="license-reclamation-label">Subscription #{pool.subscriptionId}</small>}
-            {index === 1 && pool.isDemoLicense && <small className="license-reclamation-label">DEMO / NOT REAL PROCUREMENT</small>}
         </td>)}
         <td>{pool.eligibility?.message || (eligible(pool) ? 'Eligible for allocation' : 'Eligibility unavailable')}</td>
         <td><div className="admin-records-actions">

@@ -59,8 +59,9 @@ function readList(query) {
 }
 
 function readLookup(query) {
-  fields(query, ['q']);
-  return optionalText(query.q, 254, 'employee search');
+  fields(query, ['q', 'page']);
+  const page = query.page === undefined ? 1 : positiveId(query.page, 'page number', 10000);
+  return { q: optionalText(query.q, 254, 'employee search'), page };
 }
 
 function readCreate(body) {

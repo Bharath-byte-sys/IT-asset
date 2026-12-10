@@ -116,7 +116,7 @@ export function readOpeningPurchase(value, {
     if (maximumAllowedUsers != null && maximumAllowedUsers !== '' && purchasedQuantity > Number(maximumAllowedUsers)) {
         invalid('purchasedQuantity', 'Purchased quantity cannot exceed maximum allowed users.');
     }
-    const priceField = pricingModel === 'fixed' ? 'fixedPrice' : 'unitPrice';
+    const priceField = pricingModel === 'per_seat' ? 'unitPrice' : 'fixedPrice';
     const price = value(priceField);
     const billingMonths = billingCycle === 'other_multi_year' ? Number(value('billingMonths')) : null;
     const discountAmount = value('discountAmount');
@@ -141,7 +141,7 @@ export function readOpeningPurchase(value, {
         invalid('billingMonths', 'Enter a billing duration from 13 to 65535 months.');
     }
     if (!subscriptionAmountInputPattern.test(price)) {
-        invalid(priceField, pricingModel === 'fixed' ? 'Enter the verified fixed price for the billing cycle.' : 'Enter the verified unit price.');
+        invalid(priceField, priceField === 'fixedPrice' ? 'Enter the verified fixed price for the billing cycle.' : 'Enter the verified unit price.');
     }
     if (discountAmount && !subscriptionAmountInputPattern.test(discountAmount)) invalid('discountAmount', 'Enter a valid discount amount.');
     if (taxPercentage && (!taxPattern.test(taxPercentage) || Number(taxPercentage) > 100)) {

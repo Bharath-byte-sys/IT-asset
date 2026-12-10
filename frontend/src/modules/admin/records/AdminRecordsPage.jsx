@@ -595,11 +595,10 @@ function RecordsPanel({ definition, loading, records, actions, error, retry, han
                   retry();
                   setSavedStatus(item.subscriptionStatus === 'active' ? 'Subscription activated under the configured policy.'
                       : <>Subscription submitted for approval. <Link to={approvalPath(workspace, item.item.id)}>
-                          Request #{item.item.id} &middot; Pending</Link></>);
+                          Request #{item.item.id} &mdash; Pending Approval</Link></>);
               } else {
                   onDraftSaved(item);
-                  setSavedStatus(!editor.record ? 'Subscription saved.'
-                      : item.status === 'active' ? 'Subscription details saved.' : 'Subscription draft saved.');
+                  setSavedStatus((item.item ?? item).status === 'active' ? 'Subscription details saved.' : 'Subscription draft saved.');
               }
               closeEditor();
           }}/>}

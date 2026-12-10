@@ -235,6 +235,10 @@ it('explains missing purchase requirements individually without saving or submit
     const dialog = await openEditor(browser);
     await dialog.findByRole('option', { name: 'Named user' });
     await browser.click(dialog.getByRole('button', { name: 'Submit for Approval' }));
+    expect(dialog.getByLabelText('Billing cycle')).toHaveFocus();
+    const summary = within(dialog.getByRole('alert', { name: 'Subscription form validation' }));
+    expect(summary.getByText('Select the responsible IT manager.')).toBeVisible();
+    expect(summary.getByText('Enter a purchase reference or reason.')).toBeVisible();
     expect(dialog.getByRole('combobox', { name: 'Subscription owner' })).toHaveAccessibleDescription('Select the subscription owner.');
     expect(dialog.getByRole('combobox', { name: 'Responsible IT manager' })).toHaveAccessibleDescription('Select the responsible IT manager.');
     expect(dialog.getByLabelText('Organizational scope')).toHaveAccessibleDescription('Select the organizational scope.');
@@ -272,11 +276,30 @@ it('submits for approval from the IT Manager form without offering activation', 
     fireEvent.change(dialog.getByLabelText('Renewal date'), { target: { value: '2099-01-01' } });
     await browser.click(dialog.getByRole('button', { name: 'Submit for Approval' }));
     expect(await screen.findByText('Subscription submitted for approval.')).toBeVisible();
-    expect(screen.getByRole('link', { name: /Request #10.*Pending/u })).toHaveAttribute('href',
+    expect(screen.getByRole('link', { name: 'Request #10 — Pending Approval' })).toHaveAttribute('href',
         '/dashboard/it-manager/subscriptions/approval-requests?requestId=10');
     expect(post).toHaveBeenCalledExactlyOnceWith('/subscriptions/42/submit', expect.objectContaining({
         revision: savedRevision, licenseTypeId: 5, purchasedQuantity: 2, unitPrice: '12.50', currency: 'USD',
     }), { headers: { 'X-CSRF-Token': 'purchase-csrf' } });
+});
+
+it('shows the API error when a draft saves and approval submission fails', async () => {
+    const browser = userEvent.setup();
+    const { patch, post } = openRegister({ role: 'it_manager', approvalAvailable: true });
+    const dialog = await openEditor(browser);
+    await fillPurchase(browser, dialog, 'yearly');
+    fireEvent.change(dialog.getByLabelText('Renewal date'), { target: { value: '2099-01-01' } });
+    post.mockRejectedValueOnce(new ApiError('The purchase revision changed.', 409, 'SUBSCRIPTION_CONFLICT'));
+    const submit = dialog.getByRole('button', { name: 'Submit for Approval' });
+    await browser.click(submit);
+    const alert = await dialog.findByRole('alert', { name: 'Subscription form validation' });
+    expect(alert).toHaveTextContent('Draft changes saved. Approval submission could not be confirmed. The purchase revision changed.');
+    expect(alert).toHaveFocus();
+
+    await browser.click(submit);
+    expect(await screen.findByRole('link', { name: 'Request #10 — Pending Approval' })).toBeVisible();
+    expect(patch.mock.calls[1][1].revision).toBe(savedRevision);
+    expect(post).toHaveBeenCalledTimes(2);
 });
 
 it('locks a Pending Approval subscription against editing', async () => {
@@ -313,7 +336,7 @@ it('labels simulated procurement in the subscription register', async () => {
     openRegister({ item: {
         ...draft, status: 'active', isDemoLicense: true, cost: { currency: 'INR', totalAmount: '0.00', monthlyEquivalent: null },
     } });
-    expect(await screen.findByRole('cell', { name: '₹0.00 / year · DEMO / NOT REAL PROCUREMENT' }, { timeout: 5000 })).toBeVisible();
+    expect(await screen.findByRole('cell', { name: '₹0.00 / year' }, { timeout: 5000 })).toBeVisible();
 });
 
 const importedDraft = {

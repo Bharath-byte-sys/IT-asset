@@ -22,7 +22,7 @@ test('shows SAMPLE term and renewal dates without a posted period or forecast', 
     expect(await screen.findByText('No current posted financial period.')).toBeVisible();
     expect(screen.getByText('No renewal forecast recorded. Open Renewals to review the term.')).toBeVisible();
     const sample = within(screen.getByRole('region', { name: 'Sample financial records' }));
-    expect(sample.getByRole('note')).toHaveTextContent('Fictional sample data');
+    expect(sample.queryByRole('note')).toBeNull();
     const summary = sample.getByText(/Term #84.*DEMO Development seats/u);
     fireEvent.click(summary);
     expect(sample.getByText('2027-10-01')).toBeVisible();

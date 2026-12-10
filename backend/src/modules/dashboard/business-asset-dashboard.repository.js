@@ -114,7 +114,8 @@ function statusCounts(assets) {
     totalAssets: assets.length,
     assignedAssets: assets.filter(asset => asset.status === 'assigned').length,
     availableAssets: assets.filter(asset => asset.status === 'available').length,
-    underRepairAssets: assets.filter(asset => asset.status === 'under_repair').length,
+    // PRD 5.16 "Assets Under Repair": both repair and maintenance take the asset out of service.
+    underRepairAssets: assets.filter(asset => ['under_repair', 'under_maintenance'].includes(asset.status)).length,
   };
 }
 

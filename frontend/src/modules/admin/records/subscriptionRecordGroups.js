@@ -56,7 +56,7 @@ export function subscriptionGroupAmounts(records) {
         key,
         sum: formatSubscriptionMoney(currency, fromCents(total), cycle),
         equation: parts.length === 2 ? parts.map(amount => formatSubscriptionMoney(currency, amount)).join(' + ') + ' = ' : '',
-        note: [estimated && 'Includes unverified amounts', sample && 'Sample'].filter(Boolean).join(' \u00b7 '),
+        note: [estimated && 'Includes unverified amounts'].filter(Boolean).join(' \u00b7 '),
     }));
     return { amounts, missing };
 }

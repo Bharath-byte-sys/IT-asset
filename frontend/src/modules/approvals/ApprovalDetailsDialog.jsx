@@ -170,8 +170,7 @@ export function ApprovalDetailsDialog({ requestId, onClose, onDecision, handleSe
                 </>}
                 <ApprovalFacts item={item}/>
                 {statusChange && <StatusChangeImpact impact={item.snapshot?.impact} action={item.snapshot?.action}/>}
-                {item.isDemo && <p role="status">Demo approval history is read-only.</p>}
-                {item.isSample && <p role="status">SAMPLE data: demonstration workflow only. It is excluded from official finance, postings and notifications.</p>}
+                {item.isDemo && <p role="status">This approval history is read-only.</p>}
                 {item.snapshot?.invoiceDocumentId && <SubscriptionDocumentDisclosure label="Review supplier invoice"
                     subscriptionId={item.subscriptionId} documentType="invoice" relatedRecordId={item.snapshot.invoiceId}
                     documentId={item.snapshot.invoiceDocumentId} disabled={submitting} handleSessionError={handleSessionError}/>}

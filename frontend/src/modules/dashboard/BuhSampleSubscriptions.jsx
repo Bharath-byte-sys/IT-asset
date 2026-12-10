@@ -32,7 +32,7 @@ function grouped(lines, name) {
 const moneyList = rows => rows.length ? rows.map(row => formatFinanceMoney(row.currency, row.amount) ?? missing).join(' + ') : 'None';
 
 export function SampleBadge() {
-    return <span className="buh-sample-badge" title="Fictional sample data — not company expenditure">SAMPLE</span>;
+    return null;
 }
 
 // Applies the tab's Division / Department / Month selection to the already-authorized sample lines.
@@ -56,21 +56,19 @@ export function BuhSampleSubscriptions({ data, filters, showDivisionBreakdown })
     const heading = useId();
     const { lines, scenarios } = filterSample(data, filters);
     const months = [...new Set(lines.map(line => line.periodMonth))].sort();
-    const chartProps = { amountLabel: 'Sample posted amount', emptyText: 'No sample allocation lines for this selection.' };
+    const chartProps = { amountLabel: 'Posted amount', emptyText: 'No allocation lines for this selection.' };
     const charts = [
-        ['department', 'Sample cost by Department', 'Department', line => line.departmentName ?? 'Department ' + line.departmentId],
-        ...(showDivisionBreakdown ? [['division', 'Sample cost by Division', 'Division', line => line.divisionName ?? missing]] : []),
-        ['buh', 'Sample cost by BUH', 'BUH', line => line.buhName ?? missing],
-        ['subscription', 'Sample cost by Subscription', 'Subscription',
+        ['department', 'Cost by Department', 'Department', line => line.departmentName ?? 'Department ' + line.departmentId],
+        ...(showDivisionBreakdown ? [['division', 'Cost by Division', 'Division', line => line.divisionName ?? missing]] : []),
+        ['buh', 'Cost by BUH', 'BUH', line => line.buhName ?? missing],
+        ['subscription', 'Cost by Subscription', 'Subscription',
             line => scenarios.find(item => item.scenarioRef === line.scenarioRef)?.subscription.name ?? line.scenarioRef],
     ];
     return <section className="buh-report-section buh-sample-subscriptions" aria-labelledby={heading} data-testid="buh-sample-subscriptions">
-        <h2 id={heading}>Sample subscription scenarios <SampleBadge/></h2>
-        <p className="buh-sample-note">Fictional Phase 1 scenarios on existing subscriptions. They are not company expenditure,
-            approvals or invoices and are excluded from the official figures above.</p>
-        {!scenarios.length ? <p>No sample scenarios for this selection.</p> : <>
+        <h2 id={heading}>Subscription scenarios <SampleBadge/></h2>
+        {!scenarios.length ? <p>No scenarios for this selection.</p> : <>
             <dl className="buh-sample-counts">
-                <div><dt>Sample posted <SampleBadge/></dt><dd data-testid="buh-sample-total">{moneyList(grouped(lines, () => 'total'))}</dd></div>
+                <div><dt>Posted <SampleBadge/></dt><dd data-testid="buh-sample-total">{moneyList(grouped(lines, () => 'total'))}</dd></div>
                 <div><dt>Posting months</dt><dd>{months.join(', ') || 'None'}</dd></div>
                 <div><dt>Allocation lines</dt><dd>{lines.length}</dd></div>
                 <div><dt>Scenarios</dt><dd>{scenarios.length}</dd></div>
@@ -80,25 +78,25 @@ export function BuhSampleSubscriptions({ data, filters, showDivisionBreakdown })
                     rows={grouped(lines, name)} {...chartProps}/>)}
             </div>
             <section className="dashboard-card" aria-labelledby={heading + '-scenarios'}>
-                <h3 id={heading + '-scenarios'}>Sample scenarios, approvals and postings</h3>
+                <h3 id={heading + '-scenarios'}>Scenarios, approvals and postings</h3>
                 <AdminDataTable headingId={heading + '-scenarios'} className="buh-sample-table" paginationKey={scenarios}
-                    columns={['Subscription', 'Scenario', 'Department / Division / BUH', 'Scenario status', 'Approval', 'Posting', 'Sample posted']}>
+                    columns={['Subscription', 'Scenario', 'Department / Division / BUH', 'Scenario status', 'Approval', 'Posting', 'Posted']}>
                     {scenarios.map(item => <tr key={item.scenarioRef}>
                         <td>{item.subscription.name} <small>#{item.subscription.id} · {words(item.subscription.status)}</small></td>
                         <td>{item.scenarioRef} <SampleBadge/></td>
                         <td>{item.organization.departmentName ?? 'Organization-wide'}
                             {item.organization.divisionName && <small> {item.organization.divisionName} · {item.organization.buhName}</small>}</td>
                         <td>{words(item.scenarioStatus)}</td>
-                        <td>{item.approvalStatus ? words(item.approvalStatus.status) + ' (sample, read-only)' : 'None'}</td>
+                        <td>{item.approvalStatus ? words(item.approvalStatus.status) + ' (read-only)' : 'None'}</td>
                         <td>{item.months.map(month => month.periodMonth + ' ' + (month.status === 'closed' ? 'locked' : 'posted')).join(', ') || 'Not posted'}</td>
                         <td>{moneyList(grouped(item.lines, () => 'total'))}</td>
                     </tr>)}
                 </AdminDataTable>
             </section>
             {lines.length > 0 && <details className="dashboard-card buh-sample-lines">
-                <summary>Sample allocation lines ({lines.length})</summary>
+                <summary>Allocation lines ({lines.length})</summary>
                 <AdminDataTable className="buh-sample-table" paginationKey={lines}
-                    columns={['Month', 'Subscription', 'Department', 'Division', 'BUH', 'Basis', 'Sample amount', 'Status']}>
+                    columns={['Month', 'Subscription', 'Department', 'Division', 'BUH', 'Basis', 'Amount', 'Status']}>
                     {lines.map(line => <tr key={line.key}>
                         <td>{line.periodMonth}</td>
                         <td>{scenarios.find(item => item.scenarioRef === line.scenarioRef)?.subscription.name ?? line.scenarioRef}</td>

@@ -1,0 +1,151 @@
+/*
+ * UI polish layer, shared by IT Admin, IT Manager and Business (BUH) users.
+ * Adds motion, depth, hover/press feedback and readability. It introduces no new colours:
+ * every colour comes from the theme tokens in theme.css, so light and dark themes keep their palette.
+ * Selectors are prefixed with :root so they outrank the module stylesheets that load later.
+ */
+:root {
+  --ui-ease: cubic-bezier(.2, .7, .3, 1);
+  --ui-speed: .16s;
+  --ui-shadow-lift: 0 10px 26px #1c29411a, 0 2px 6px #1c29410d;
+  --ui-shadow-dialog: 0 24px 64px #1c294133, 0 4px 14px #1c29411a;
+  --ui-action-glow: color-mix(in srgb, var(--ui-action, var(--ui-accent)) 26%, transparent);
+}
+
+:root[data-theme='dark'],
+.internal-theme[data-theme='dark'] {
+  --ui-shadow-lift: 0 10px 26px #0008;
+  --ui-shadow-dialog: 0 24px 64px #000b;
+  --ui-action-glow: transparent;
+}
+
+/* ---------- Typography and global details ---------- */
+:root body { line-height: 1.5; }
+:root :is(h1, h2, h3) { text-wrap: balance; }
+:root :is(input[type='checkbox'], input[type='radio'], input[type='range'], progress) { accent-color: var(--ui-accent); }
+:root :is(table, .admin-overview__metric dd, .buh-metric p, .buh-monetary-values) { font-variant-numeric: tabular-nums; }
+
+/* Thin, theme-coloured scrollbars on scroll areas. */
+:root :is(.admin-data-table-scroll, .admin-nav, dialog, .admin-records-dialog-content, [class*='table-scroll']) {
+  scrollbar-width: thin;
+  scrollbar-color: var(--ui-control-border) transparent;
+}
+
+/* ---------- Buttons ---------- */
+:root :is(.admin-records-button, .asset-button, .primary-button, .text-button, .password-toggle,
+  .admin-records-clear, .admin-sign-out, .admin-profile-trigger, .dialog-close, .buh-tabs [role='tab'],
+  .admin-nav-item, .admin-nav-children a, .feature-badge) {
+  transition: background-color var(--ui-speed) var(--ui-ease), border-color var(--ui-speed) var(--ui-ease),
+    color var(--ui-speed) var(--ui-ease), box-shadow var(--ui-speed) var(--ui-ease), transform .08s var(--ui-ease);
+}
+
+:root :is(.admin-records-button, .asset-button, .primary-button):active:not(:disabled) { transform: translateY(1px); }
+
+:root :is(.admin-records-button, .asset-button):not(:disabled):hover { border-color: var(--ui-text); }
+
+/* Primary actions get a soft accent glow so the main action on each page stands out. */
+:root :is(.admin-records-primary, .asset-button--primary, .primary-button) {
+  box-shadow: 0 1px 2px #0000001f, 0 4px 12px var(--ui-action-glow);
+}
+:root :is(.admin-records-primary, .asset-button--primary, .primary-button):hover:not(:disabled) {
+  border-color: var(--ui-action-hover, var(--ui-accent-hover));
+  box-shadow: 0 2px 4px #00000024, 0 8px 20px var(--ui-action-glow);
+}
+:root :is(.admin-records-button, .asset-button, .primary-button):disabled { box-shadow: none; }
+
+:root :is(.admin-records-button, .asset-button) svg { transition: transform var(--ui-speed) var(--ui-ease); }
+:root .primary-button:hover:not(:disabled) svg:last-child { transform: translateX(3px); }
+
+/* ---------- Form fields ---------- */
+:root :is(input:not([type='checkbox'], [type='radio'], [type='range'], [type='file'], [type='color']), select, textarea) {
+  transition: border-color var(--ui-speed) var(--ui-ease), box-shadow var(--ui-speed) var(--ui-ease),
+    background-color var(--ui-speed) var(--ui-ease);
+}
+:root :is(input:not([type='checkbox'], [type='radio'], [type='range'], [type='file'], [type='color']), select, textarea):hover:not(:disabled, :focus, [aria-invalid='true']),
+:root .input-shell:hover:not(:focus-within) {
+  border-color: var(--ui-text);
+}
+:root :is(input:not([type='checkbox'], [type='radio'], [type='range'], [type='file'], [type='color']), select, textarea):focus:not([aria-invalid='true']) {
+  border-color: var(--ui-focus);
+}
+:root :is(input, select, textarea)[aria-invalid='true'] { border-color: var(--ui-danger); }
+:root :is(input, select, textarea):disabled { cursor: not-allowed; }
+:root textarea { resize: vertical; }
+:root select:not([multiple]) { cursor: pointer; }
+
+/* ---------- Cards and panels ---------- */
+:root :is(.admin-records-card, .dashboard-card, .asset-panel, .contract-panel, .admin-overview__metric, .login-card) {
+  transition: box-shadow .2s var(--ui-ease), transform .2s var(--ui-ease), border-color .2s var(--ui-ease);
+}
+/* KPI cards that link somewhere lift on hover, so it is clear they can be opened. */
+:root .admin-overview__metric:has(a):hover {
+  transform: translateY(-2px);
+  box-shadow: var(--ui-shadow-lift);
+}
+:root .admin-overview__metric dd { letter-spacing: -.01em; }
+
+/* ---------- Tables ---------- */
+:root :is(.admin-data-table, .admin-records-table) thead th {
+  color: var(--ui-muted);
+  font-size: .8125rem;
+  letter-spacing: .01em;
+  white-space: nowrap;
+}
+:root :is(.admin-data-table, .admin-records-table) tbody tr { transition: background-color .12s var(--ui-ease); }
+:root :is(.admin-data-table, .admin-records-table) tbody tr:hover { background: var(--ui-hover, var(--ui-canvas)); }
+:root :is(.admin-data-table, .admin-records-table) caption { padding-block: 8px; color: var(--ui-muted); text-align: start; }
+
+/* ---------- Badges ---------- */
+:root .admin-records-status-badge {
+  font-size: .78rem;
+  font-weight: 650;
+  letter-spacing: .01em;
+}
+
+/* ---------- Dialogs ---------- */
+:root dialog[open] {
+  border-radius: var(--ui-radius);
+  box-shadow: var(--ui-shadow-dialog);
+  animation: ui-dialog-in .2s var(--ui-ease);
+}
+:root dialog[open]::backdrop {
+  backdrop-filter: blur(3px);
+  animation: ui-fade-in .2s var(--ui-ease);
+}
+
+/* ---------- Navigation ---------- */
+:root :is(.admin-nav-item, .admin-nav-children a)[aria-current='page'] > svg { color: var(--admin-accent, var(--ui-accent)); }
+:root .admin-profile[open] .admin-profile-panel { animation: ui-menu-in .16s var(--ui-ease); }
+:root .buh-tabs [role='tab'][aria-selected='true'] { box-shadow: inset 0 -2px 0 var(--ui-accent); }
+
+/* Each page eases in when it opens, so moving between pages feels smooth. */
+:root .admin-content > *,
+:root .buh-tab-panel {
+  animation: ui-page-in .24s var(--ui-ease);
+}
+
+/* ---------- Login ---------- */
+:root .login-card { overflow: hidden; box-shadow: var(--ui-shadow-lift); }
+:root .login-card::before {
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 4px;
+  border-radius: 0;
+  background: var(--ui-accent);
+}
+:root .feature-badge:hover {
+  transform: translateY(-2px);
+  box-shadow: var(--ui-shadow-lift);
+}
+:root .input-shell { transition: border-color var(--ui-speed) var(--ui-ease), box-shadow var(--ui-speed) var(--ui-ease); }
+
+/* ---------- Motion ---------- */
+@keyframes ui-fade-in { from { opacity: 0; } }
+@keyframes ui-dialog-in { from { opacity: 0; transform: translateY(10px) scale(.985); } }
+@keyframes ui-menu-in { from { opacity: 0; transform: translateY(-4px); } }
+@keyframes ui-page-in { from { opacity: 0; transform: translateY(6px); } }
+
+@media (prefers-reduced-motion: reduce) {
+  :root :is(.admin-overview__metric, .feature-badge):hover { transform: none; }
+}

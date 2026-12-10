@@ -77,9 +77,11 @@ function createLicenseAllocationRoutes(auth, loadPermissions = listRolePermissio
 
   router.route(path + '/lookups').options(origin)
     .get(origin, authenticateSession, allocation, async (request, response) => {
-      response.json({ items: await setup.lookups(request.query, {
+      const result = await setup.lookups(request.query, {
         hideEmployeeCodes: response.locals.auth.employeeCodesHidden,
-      }) });
+      });
+      // Always read fresh from the database so newly added employees and pools appear at once.
+      response.set('Cache-Control', 'no-store').json(Array.isArray(result) ? { items: result } : result);
     });
 
   router.route(path + '/bulk/sources').options(origin)

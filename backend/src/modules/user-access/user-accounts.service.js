@@ -114,8 +114,12 @@ function createUserAccountService({ database = getDatabase, deliverPasswordReset
     },
 
     lookups(query) {
-      const q = readLookup(query);
-      return read(async db => ({ employees: await availableEmployees(db, q), roles: await roleOptions(db), passwordReset }));
+      const { q, page } = readLookup(query);
+      return read(async db => {
+        const employees = await availableEmployees(db, q, page);
+        return { employees: employees.items, pagination: { page, hasNext: employees.hasNext },
+          roles: await roleOptions(db), passwordReset };
+      });
     },
 
     async create(actorId, body, { ipAddress } = {}) {

@@ -516,6 +516,24 @@
   overflow-wrap: anywhere;
 }
 
+.subscription-form :is(input, select, textarea)[aria-invalid="true"] {
+  border-color: var(--ui-danger);
+}
+
+.subscription-form input[type="checkbox"][aria-invalid="true"] {
+  outline: 1px solid var(--ui-danger);
+  outline-offset: 2px;
+}
+
+.subscription-validation-summary {
+  border: 1px solid var(--ui-danger);
+  border-radius: var(--ui-radius-sm);
+  padding: 12px;
+}
+
+.subscription-validation-summary p { margin: 0; }
+.subscription-validation-summary ul { margin-block: 6px 0; }
+
 @media (max-width: 460px) {
   .subscription-form-row {
     grid-template-columns: minmax(0, 1fr);

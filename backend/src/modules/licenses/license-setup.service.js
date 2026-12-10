@@ -517,11 +517,16 @@ function createLicenseSetupService(database = getDatabase) {
     },
 
     lookups(query, { hideEmployeeCodes = false } = {}) {
-      const { kind, q = '' } = query;
-      if (!['pools', 'employees'].includes(kind) || Object.keys(query).some(key => !['kind', 'q'].includes(key))
-          || typeof q !== 'string' || [...q].length > 100 || /[\x00-\x1f\x7f]/u.test(q)) {
+      const { kind, q = '', page: pageText = '1' } = query;
+      if (!['pools', 'employees'].includes(kind) || Object.keys(query).some(key => !['kind', 'q', 'page'].includes(key))
+          || typeof q !== 'string' || [...q].length > 100 || /[\x00-\x1f\x7f]/u.test(q)
+          || typeof pageText !== 'string' || !/^[1-9]\d{0,4}$/u.test(pageText)) {
         throw new AuthError(400, 'INVALID_LICENSE_LOOKUP', 'Use a supported license lookup and search with up to 100 characters.');
       }
+      // Paged so the dropdown can reach every pool and every employee in the master, not only the first page.
+      const page = Number(pageText);
+      const pageSize = 50;
+      const paged = rows => ({ items: rows.slice(0, pageSize), pagination: { page, hasNext: rows.length > pageSize } });
       const search = q.trim();
       const pattern = '%' + search.replace(/[!%_]/g, '!$&') + '%';
       const numericId = /^[1-9]\d{0,9}$/u.test(search) && Number(search) <= maxInteger ? Number(search) : null;
@@ -537,14 +542,18 @@ function createLicenseSetupService(database = getDatabase) {
         if (kind === 'pools') {
           const pools = await applySearch(poolRows(db), ['s.subscription_name', 'v.vendor_name', 'p.product_name', 'lt.name'], 'pool.id')
             .orderByRaw("s.status = 'active' AND pool.status = 'active' AND lt.status = 'active' DESC")
-            .orderBy('s.subscription_name').orderBy('lt.name').orderBy('pool.id').limit(25);
-          return pools.map(row => ({ ...poolView(row), name: row.subscriptionName + ' / ' + row.licenseTypeName }));
+            .orderBy('s.subscription_name').orderBy('lt.name').orderBy('pool.id')
+            .limit(pageSize + 1).offset((page - 1) * pageSize);
+          return paged(pools.map(row => ({ ...poolView(row), name: row.subscriptionName + ' / ' + row.licenseTypeName })));
         }
         const employeeRows = db('employees as e')
           .leftJoin('departments as d', 'd.id', 'e.department_id')
           .leftJoin('divisions as v', 'v.id', 'd.division_id')
-          .leftJoin('buh_master as b', 'b.id', 'v.buh_id');
-        if (!search) employeeRows.where('e.is_active', true).whereNull('e.exit_date');
+          .leftJoin('buh_master as b', 'b.id', 'v.buh_id')
+          // Only original employees: SAMPLE (SMP...) and test fixture records are never offered for allocation.
+          .whereRaw("COALESCE(CAST(e.employee_code AS BINARY) NOT LIKE 'SMP%', TRUE)")
+          .whereRaw("COALESCE(LOWER(e.work_email) NOT LIKE '%@sample.assetcentral.test' AND LOWER(e.work_email) NOT LIKE '%@example.invalid', TRUE)");
+        // Every original employee in the master is listed; inactive or exited ones are returned as ineligible (shown disabled).
         const columns = ['e.full_name', 'e.work_email', ...(hideEmployeeCodes ? [] : ['e.employee_code'])];
         const rows = await applySearch(employeeRows, columns, 'e.id')
           .select('e.id', 'e.full_name as name', 'e.work_email as email',
@@ -553,12 +562,13 @@ function createLicenseSetupService(database = getDatabase) {
             db.raw(preferBuhNameSql('b.id', "CASE WHEN EXISTS (SELECT 1 FROM employees WHERE employee_code = b.buh_code) " +
               "THEN CONCAT('BUH ', b.id) ELSE b.buh_code END") + ' AS buhName'),
             hideEmployeeCodes ? db.raw('NULL AS employeeCode') : 'e.employee_code as employeeCode')
-          .orderBy('eligible', 'desc').orderBy('e.full_name').orderBy('e.id').limit(25);
-        return rows.map(({ eligible, ...row }) => ({
+          .orderBy('eligible', 'desc').orderBy('e.full_name').orderBy('e.id')
+          .limit(pageSize + 1).offset((page - 1) * pageSize);
+        return paged(rows.map(({ eligible, ...row }) => ({
           ...row,
           eligibility: Number(eligible) ? { code: 'eligible', message: 'Available for an assignment.' }
             : { code: 'employee_ineligible', message: 'Select an active employee who has not exited.' },
-        }));
+        })));
       });
     },
   };

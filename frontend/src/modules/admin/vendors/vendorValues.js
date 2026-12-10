@@ -35,12 +35,12 @@ export function verifiedCostState(vendor) {
     const drafts = vendor.draftSubscriptionCount ?? 0;
     const samples = vendor.sampleSubscriptionCount ?? 0;
     const notes = [];
-    if (!vendor.subscriptionCount) notes.push('No subscriptions');
-    else if (drafts === vendor.subscriptionCount) notes.push(notActivatedNote);
+    // No subscriptions, or only archived/cancelled ones with no open reason: nothing is billed this month.
+    if (!vendor.subscriptionCount) return { text: amountText('INR', 0), note: 'No subscriptions' };
+    if (!drafts && !samples) return { text: amountText('INR', 0), note: 'No active subscriptions' };
+    if (drafts === vendor.subscriptionCount) notes.push(notActivatedNote);
     else {
         if (drafts) notes.push(plural(drafts, 'subscription') + ' not activated');
-        if (samples) notes.push(plural(samples, 'sample subscription') + ' excluded from official reporting');
-        if (!drafts && !samples) notes.push('No verified financial history');
     }
     return { text: unavailableText, note: notes.join('. ') };
 }
@@ -70,10 +70,8 @@ export function monthlyCostState(vendor) {
     const estimate = vendor.sourceMonthlyEstimate ?? [];
     if (!verified.length && !demo.length && !estimate.length) return verifiedCostState(vendor);
     const costGroups = [];
-    if (verified.length) costGroups.push({ badge: 'OFFICIAL', text: monthlyCostText(verified) });
-    if (demo.length) costGroups.push({
-        badge: 'DEMO', text: monthlyCostText(demo), note: 'Sample data, excluded from official reporting',
-    });
+    if (verified.length) costGroups.push({ key: 'official', text: monthlyCostText(verified) });
+    if (demo.length) costGroups.push({ key: 'demo', text: monthlyCostText(demo) });
     if (estimate.length) {
         const estimateState = sourceEstimateState(vendor);
         const count = vendor.sourceEstimateSubscriptionCount ?? 0;
@@ -91,7 +89,7 @@ export function monthlyCostState(vendor) {
         });
     }
     return {
-        text: costGroups.map(({ badge, text }) => badge + ': ' + text).join('; '),
+        text: costGroups.map(({ badge, text }) => (badge ? badge + ': ' : '') + text).join('; '),
         costGroups,
     };
 }

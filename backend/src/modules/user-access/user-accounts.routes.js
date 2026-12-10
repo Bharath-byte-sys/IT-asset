@@ -33,7 +33,8 @@ function createUserAccountRoutes(auth, loadPermissions = listRolePermissions,
     });
   router.route('/users/lookups').options(lookup)
     .get(lookup, writeSession, allowed, async (request, response) => {
-      response.json({ ...await service.lookups(request.query), actions: actions(response) });
+      // Always fresh: newly added employees appear in the Add User dropdown at once.
+      response.set('Cache-Control', 'no-store').json({ ...await service.lookups(request.query), actions: actions(response) });
     });
   router.route('/users/:id').options(item)
     .get(item, readSession, allowed, async (request, response) => {
