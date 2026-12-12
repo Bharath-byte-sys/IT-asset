@@ -60,10 +60,11 @@ function createSubscriptionRoutes(auth, loadPermissions, service = createSubscri
     const { mode, currency, thresholdAmount } = policy;
     const review = mode !== 'disabled' && canReview;
     const noReview = !imported && mode !== 'always_required';
+    const adminDirect = direct && !imported && policy.adminDirectActivation === true;
     return {
-      approvalPolicy: { mode, currency, thresholdAmount },
+      approvalPolicy: { mode, currency, thresholdAmount, ...(adminDirect && { adminDirectActivation: true }) },
       canReviewPurchase: review,
-      ...(direct && noReview && { activate: true }),
+      ...(direct && (noReview || adminDirect) && { activate: true }),
       ...(submit && (review || (confirm && noReview)) && { submit: true }),
     };
   }

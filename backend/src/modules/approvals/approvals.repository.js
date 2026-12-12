@@ -93,8 +93,8 @@ async function readPolicy(db, lock = false) {
   const row = await (lock ? query.forUpdate() : query);
   if (!row) return null;
   try {
-    const { mode, currency, thresholdAmount, basis } = json(row.setting_value);
-    const { policy } = readPolicyInput({ mode, currency, thresholdAmount, approverUserIds: [], expectedRevision: row.revision });
+    const { mode, currency, thresholdAmount, basis, adminDirectActivation } = json(row.setting_value);
+    const { policy } = readPolicyInput({ mode, currency, thresholdAmount, adminDirectActivation, approverUserIds: [], expectedRevision: row.revision });
     if (basis !== policy.basis) throw new TypeError('Invalid amount basis');
     return { ...policy, revision: row.revision };
   } catch {

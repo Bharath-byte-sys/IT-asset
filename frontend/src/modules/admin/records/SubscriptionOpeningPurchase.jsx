@@ -54,6 +54,10 @@ function openingApprovalDecision(policy, imported, draft) {
 
 export function openingPurchaseActions(actions, imported, workspace, draft) {
     const policy = actions?.approvalPolicy;
+    // The saved policy lets an IT Admin activate directly, so no approval request is offered.
+    if (actions?.activate === true && policy?.adminDirectActivation === true && !imported && workspace !== 'manager') {
+        return { canActivate: true, canSubmit: false, confirmsWithoutReview: false, blocker: null };
+    }
     const decision = openingApprovalDecision(policy, imported, draft);
     const confirmsWithoutReview = decision === 'confirm';
     const blockedCurrency = decision === 'currency_mismatch';

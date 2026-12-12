@@ -601,7 +601,9 @@ function RecordsPanel({ definition, loading, records, actions, error, retry, han
                           Request #{item.item.id} &mdash; Pending Approval</Link></>);
               } else {
                   onDraftSaved(item);
-                  setSavedStatus((item.item ?? item).status === 'active' ? 'Subscription details saved.' : 'Subscription draft saved.');
+                  setSavedStatus(intent === 'active-unavailable'
+                      ? 'Saved as a Draft, not Active. The approval settings do not let you activate it yourself.'
+                      : (item.item ?? item).status === 'active' ? 'Subscription details saved.' : 'Subscription draft saved.');
               }
               closeEditor();
           }}/>}

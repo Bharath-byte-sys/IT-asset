@@ -65,16 +65,20 @@ function approvalAmount(value) {
 }
 
 function readPolicyInput(body) {
-  expectFields(body, ['mode', 'thresholdAmount', 'currency', 'approverUserIds', 'expectedRevision']);
-  const { mode, thresholdAmount, currency, approverUserIds, expectedRevision } = body;
+  expectFields(body, ['mode', 'thresholdAmount', 'currency', 'adminDirectActivation', 'approverUserIds', 'expectedRevision']);
+  const { mode, thresholdAmount, currency, adminDirectActivation = false, approverUserIds, expectedRevision } = body;
   if (!['disabled', 'always_required', 'threshold'].includes(mode)) throw invalid('Choose an approval policy.');
   if (mode !== 'threshold' && (thresholdAmount != null || currency != null)) throw invalid('Threshold amount and currency apply only to threshold mode.');
+  if (typeof adminDirectActivation !== 'boolean' || (adminDirectActivation && mode === 'disabled')) {
+    throw invalid('Direct IT Admin activation applies only when purchases require approval.');
+  }
   if (!Array.isArray(approverUserIds) || approverUserIds.length > 100) throw invalid('Select up to 100 authorized IT Admins.');
   const ids = [...new Set(approverUserIds.map(value => readUserId(value)))];
   if (expectedRevision === undefined) throw invalid('Reload the current approval policy before saving.');
   return {
     policy: { mode, thresholdAmount: mode === 'threshold' ? approvalAmount(thresholdAmount) : null,
-      currency: mode === 'threshold' ? approvalCurrency(currency) : null, basis: 'contract_total' },
+      currency: mode === 'threshold' ? approvalCurrency(currency) : null, basis: 'contract_total',
+      ...(adminDirectActivation && { adminDirectActivation }) },
     approverUserIds: ids,
     expectedRevision: expectedRevision === null ? null : readUserId(expectedRevision, 'Policy revision'),
   };

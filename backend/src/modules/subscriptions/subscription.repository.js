@@ -760,7 +760,8 @@ async function purchasePolicyReadiness(db, imported) {
       return { policyState: imported ? 'review_disabled' : 'configured', policyMode: policy.mode };
     }
     const approvers = await eligibleAdmins(db, { configured: true });
-    return { policyState: approvers.length ? 'configured' : 'missing_approvers', policyMode: policy.mode };
+    return { policyState: approvers.length ? 'configured' : 'missing_approvers', policyMode: policy.mode,
+      adminDirectActivation: !imported && policy.adminDirectActivation === true };
   } catch (error) {
     if (error.code !== 'APPROVAL_POLICY_INVALID') throw error;
     return { policyState: 'invalid' };

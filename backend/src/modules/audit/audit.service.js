@@ -53,7 +53,8 @@ async function writeAuditEvent(db, {
     module: eventName(module, 'Audit module'), action: eventName(action, 'Audit action'),
     record_id: identifier(recordId, 'Audit record', { nullable: true }),
     previous_values: json(previousValues), new_values: json(newValues),
-    occurred_at: occurredAt ?? (db.fn?.now?.(3) ?? db.raw('CURRENT_TIMESTAMP(3)')),
+    // Audit times are read and shown as UTC, so do not use the database session's local time.
+    occurred_at: occurredAt ?? db.raw('UTC_TIMESTAMP(3)'),
     ip_address: typeof ipAddress === 'string' && isIP(ipAddress) ? ipAddress : null,
     remarks: safeRemarks(remarks),
     approval_history_id: identifier(approvalHistoryId, 'Approval history', { nullable: true }),

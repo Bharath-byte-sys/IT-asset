@@ -89,6 +89,8 @@ async function verifyOrganizationAudit(db, auditService, userId, employeeId) {
   ]);
   assert.ok(items.every(item => item.userId === String(userId) && item.userName === 'Audit Admin'
     && item.ipAddress === audit.ipAddress && Number.isFinite(Date.parse(item.occurredAt))));
+  // Stored times are UTC even when the MySQL session uses a local time zone.
+  assert.ok(items.every(item => Math.abs(Date.now() - Date.parse(item.occurredAt)) < 5 * 60 * 1000));
   assert.equal(items[2].remarks, 'BUH code changed.');
   assert.equal(items[5].remarks, 'Initial BUH assignment.');
   assert.equal(items[8].remarks, 'Initial division assignment.');

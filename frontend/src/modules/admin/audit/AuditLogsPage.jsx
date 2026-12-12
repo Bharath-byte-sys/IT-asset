@@ -5,18 +5,11 @@ import { auditApi } from '../../../api/audit.api.js';
 import { useDataRefresh } from '../../../api/data-changes.js';
 import { AdminDataTable } from '../records/AdminDataTable.jsx';
 import { useApiSessionError } from '../../auth/useApiSessionError.js';
-import { AuditDetailsDialog } from './AuditDetailsDialog.jsx';
+import { AuditDetailsDialog, displayedDate } from './AuditDetailsDialog.jsx';
 import './audit-logs.css';
 
 const columns = ['Audit ID', 'User', 'Module', 'Action', 'Record ID', 'Timestamp', 'Remarks', 'Actions'];
 const initialFilters = { input: '', q: '', from: '', to: '', userId: '', module: '', action: '', sort: 'occurredAt', direction: 'desc', page: 1 };
-
-function displayedDate(value) {
-    if (!value) return '—';
-    const date = new Date(value);
-    if (Number.isNaN(date.getTime())) return '—';
-    return new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short', timeZone: 'UTC' }).format(date) + ' UTC';
-}
 
 function serverPagination(pagination, setPage) {
     const total = pagination?.total ?? 0;

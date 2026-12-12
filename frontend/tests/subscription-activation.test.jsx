@@ -6,6 +6,9 @@ import { expect, it, vi } from 'vitest';
 import App from '../src/App.jsx';
 import { ApiError, apiClient } from '../src/api/client.js';
 import { SubscriptionEditor } from '../src/modules/admin/records/SubscriptionEditor.jsx';
+import { openingPurchaseActions } from '../src/modules/admin/records/SubscriptionOpeningPurchase.jsx';
+import { ApprovalPolicy } from '../src/modules/approvals/ApprovalPolicy.jsx';
+import { approvalsApi } from '../src/api/approvals.api.js';
 
 vi.mock('../src/services/auth.service', async importOriginal => {
     const actual = await importOriginal();
@@ -121,6 +124,64 @@ it('keeps the initial Add Subscription form draft-only even when later purchase 
     expect(dialog.queryByLabelText(/Responsible IT manager|Plan name|License type|Purchase currency/u)).not.toBeInTheDocument();
     expect(dialog.queryByText(/Additional details|Purchase and activation|Subscription configuration/u)).not.toBeInTheDocument();
     expect(get.mock.calls.some(([path]) => path === '/licenses/types')).toBe(false);
+});
+
+it.each([
+    ['admin', {}, 'Save', 'Complete the highlighted fields before activating.'],
+    ['admin', { approvalAvailable: true, canActivate: false, approvalPolicy: { mode: 'always_required' }, canReviewPurchase: true },
+        'Submit for Approval', 'Complete the highlighted purchase requirements before submitting for approval.'],
+])('shows and requires every activation field when %s chooses Active in Add Subscription', async (role, options, action, message) => {
+    const browser = userEvent.setup();
+    const { post } = openRegister({ role, ...options });
+    await browser.click(await screen.findByRole('button', { name: 'Add Subscription' }, { timeout: 5000 }));
+    const dialog = within(await screen.findByRole('dialog', { name: 'Add Subscription' }));
+    expect(dialog.getByRole('radio', { name: 'Draft' })).toBeChecked();
+    expect(dialog.queryByLabelText('Plan name')).not.toBeInTheDocument();
+    fireEvent.change(dialog.getByLabelText('Subscription name'), { target: { value: 'New tool' } });
+
+    await browser.click(dialog.getByRole('radio', { name: 'Active' }));
+    await dialog.findByRole('option', { name: 'Named user' });
+    for (const label of ['Plan name', 'Subscription start date', 'Billing start date', 'Renewal date', 'License type',
+        'Purchased quantity', 'Unit price', 'Purchase currency']) expect(dialog.getByLabelText(label)).toBeVisible();
+    expect(dialog.getByLabelText('Subscription name')).toHaveValue('New tool');
+    await browser.click(dialog.getByRole('button', { name: action }));
+    const summary = within(dialog.getByRole('alert', { name: 'Subscription form validation' }));
+    expect(summary.getByText(message)).toBeVisible();
+    for (const text of ['Select a vendor.', 'Select a product.', 'Select the subscription owner.', 'Select the responsible IT manager.',
+        'Enter the plan name.', 'Select an active license type.']) expect(summary.getByText(text)).toBeVisible();
+    expect(post).not.toHaveBeenCalled();
+
+    // Switching to Draft and back keeps what was entered.
+    fireEvent.change(dialog.getByLabelText('Purchased quantity'), { target: { value: '9' } });
+    fireEvent.change(dialog.getByLabelText('Plan name'), { target: { value: 'Team' } });
+    await browser.click(dialog.getByRole('radio', { name: 'Draft' }));
+    expect(dialog.queryByLabelText('Plan name')).not.toBeInTheDocument();
+    await browser.click(dialog.getByRole('radio', { name: 'Active' }));
+    expect(dialog.getByLabelText('Purchased quantity')).toHaveValue(9);
+    expect(dialog.getByLabelText('Plan name')).toHaveValue('Team');
+});
+
+it('offers IT Managers only the Draft form in Add Subscription', async () => {
+    const browser = userEvent.setup();
+    openRegister({ role: 'it_manager', approvalAvailable: true, canActivate: false, preparePurchase: true,
+        approvalPolicy: { mode: 'always_required' }, canReviewPurchase: true });
+    await browser.click(await screen.findByRole('button', { name: 'Add Subscription' }, { timeout: 5000 }));
+    const dialog = within(await screen.findByRole('dialog', { name: 'Add Subscription' }));
+    expect(dialog.getByRole('button', { name: 'Save' })).toBeVisible();
+    expect(dialog.queryByRole('radio')).not.toBeInTheDocument();
+    expect(dialog.queryByLabelText('Plan name')).not.toBeInTheDocument();
+});
+
+it('explains in Add Subscription why Active cannot be completed without an eligible reviewer', async () => {
+    const browser = userEvent.setup();
+    openRegister({ canActivate: false, preparePurchase: true, approvalPolicy: { mode: 'always_required' }, canReviewPurchase: false });
+    await browser.click(await screen.findByRole('button', { name: 'Add Subscription' }, { timeout: 5000 }));
+    const dialog = within(await screen.findByRole('dialog', { name: 'Add Subscription' }));
+    await browser.click(dialog.getByRole('radio', { name: 'Active' }));
+    expect(dialog.getByText(/eligible reviewer is unavailable\. Save keeps all the details you enter/u)).toBeVisible();
+    expect(dialog.getByRole('button', { name: 'Save', exact: true })).toBeVisible();
+    expect(dialog.queryByText(/Save as Draft/u)).not.toBeInTheDocument();
+    expect(dialog.queryByRole('button', { name: /Activate|Submit for Approval/u })).not.toBeInTheDocument();
 });
 
 it('saves the draft and then activates the purchase with the saved revision and CSRF', async () => {
@@ -265,6 +326,49 @@ it('explains missing purchase requirements individually without saving or submit
     expect(await screen.findByText('Subscription draft saved.')).toBeVisible();
     expect(patch).toHaveBeenCalledOnce();
     expect(post).not.toHaveBeenCalled();
+});
+
+it('activates directly for an IT Admin when the saved policy allows it', async () => {
+    const browser = userEvent.setup();
+    const { post } = openRegister({ canReviewPurchase: false, item: { ...draft, purchaseReadiness: { complete: 0, total: 1, missing: 1,
+        items: [{ key: 'plan', label: 'Plan name', done: false, stage: 'submission', owner: 'requester' }] } },
+        approvalPolicy: { mode: 'always_required', currency: null, thresholdAmount: null, adminDirectActivation: true } });
+    const dialog = await openEditor(browser);
+    expect(dialog.getByRole('button', { name: 'Save as Draft' })).toBeEnabled();
+    expect(dialog.queryByRole('button', { name: 'Submit for Approval' })).not.toBeInTheDocument();
+    expect(dialog.queryByText(/eligible reviewer is unavailable/)).not.toBeInTheDocument();
+    expect(dialog.getByRole('heading', { name: 'Before activating' })).toBeVisible();
+    expect(dialog.getByText(/makes the subscription Active without an approval request/)).toBeVisible();
+    await fillPurchase(browser, dialog, 'yearly');
+    fireEvent.change(dialog.getByLabelText('Renewal date'), { target: { value: '2099-01-01' } });
+    await browser.click(dialog.getByRole('button', { name: 'Save & Activate' }));
+    expect(await screen.findByText('Subscription activated and license pool created.')).toBeVisible();
+    expect(post.mock.calls.map(([path]) => path)).toEqual(['/subscriptions/42/activate-license-purchase']);
+});
+
+it('keeps approval for Managers, imported purchases and policies without direct activation', () => {
+    const policy = { mode: 'always_required', currency: null, thresholdAmount: null };
+    const actions = { activate: true, submit: true, canReviewPurchase: true, approvalPolicy: { ...policy, adminDirectActivation: true } };
+    expect(openingPurchaseActions(actions, false, 'admin', {})).toMatchObject({ canActivate: true, canSubmit: false, blocker: null });
+    expect(openingPurchaseActions(actions, false, 'manager', {})).toMatchObject({ canActivate: false, canSubmit: true });
+    expect(openingPurchaseActions(actions, true, 'admin', {})).toMatchObject({ canActivate: false, canSubmit: true });
+    expect(openingPurchaseActions({ ...actions, approvalPolicy: policy }, false, 'admin', {})).toMatchObject({ canActivate: false, canSubmit: true });
+});
+
+it('saves direct IT Admin activation as part of the approval policy', async () => {
+    const browser = userEvent.setup();
+    const approvers = [{ id: 1, displayName: 'Fixture Admin' }];
+    vi.spyOn(approvalsApi, 'settings').mockResolvedValue({ canConfigure: true, approvers, candidates: approvers,
+        policy: { mode: 'always_required', currency: null, thresholdAmount: null, revision: 1 } });
+    const save = vi.spyOn(approvalsApi, 'saveSettings').mockResolvedValue({});
+    render(<ApprovalPolicy onChange={() => {}} handleSessionError={() => false}/>);
+    const option = await screen.findByRole('checkbox', { name: /activate new subscriptions directly/ });
+    expect(option).not.toBeChecked();
+    await browser.click(option);
+    await browser.click(screen.getByRole('button', { name: 'Save approval policy' }));
+    expect(save).toHaveBeenCalledExactlyOnceWith({ mode: 'always_required', adminDirectActivation: true, approverUserIds: [1], expectedRevision: 1 });
+    await browser.selectOptions(await screen.findByLabelText('Approval rule for new subscriptions'), 'disabled');
+    expect(screen.queryByRole('checkbox', { name: /activate new subscriptions directly/ })).not.toBeInTheDocument();
 });
 
 it('submits for approval from the IT Manager form without offering activation', async () => {

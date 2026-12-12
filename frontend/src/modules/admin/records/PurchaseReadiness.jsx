@@ -8,7 +8,7 @@ const laterItems = new Set(['approval', 'documents', 'invoice']);
 // approved and activated. It changes nothing; complete the items through Edit Draft and the purchase workflow.
 // missingOnly lists just the open items, for the purchase submission form.
 export function PurchaseReadiness({ readiness, onEditDraft, onOpenDocuments, missingOnly = false, missingSummary,
-    collapsible = false, submissionOnly = false }) {
+    collapsible = false, submissionOnly = false, directActivation = false }) {
     const heading = useId();
     if (!readiness?.items?.length || (missingOnly && !readiness.missing)) return null;
     const applicable = submissionOnly ? readiness.items.filter(item => item.stage ? item.stage === 'submission' : !laterItems.has(item.key))
@@ -19,9 +19,11 @@ export function PurchaseReadiness({ readiness, onEditDraft, onOpenDocuments, mis
     const shown = missingOnly ? missing : applicable;
     const checklist = <section className="purchase-readiness" aria-labelledby={heading}>
         <h3 id={heading} className={collapsible ? 'admin-sr-only' : undefined}>
-            {submissionOnly ? 'Before submitting for approval' : missingOnly ? 'Missing information and evidence' : 'Purchase readiness'}
+            {submissionOnly ? directActivation ? 'Before activating' : 'Before submitting for approval' : missingOnly ? 'Missing information and evidence' : 'Purchase readiness'}
         </h3>
-        <p>{submissionOnly ? missing.length + ' of ' + applicable.length + ' saved submission requirements are incomplete. '
+        <p>{submissionOnly && directActivation ? missing.length + ' of ' + applicable.length + ' saved activation requirements are incomplete. '
+            + 'Confirm pricing against the actual contract or invoice before activating.'
+            : submissionOnly ? missing.length + ' of ' + applicable.length + ' saved submission requirements are incomplete. '
             + 'Approval is an IT Admin decision after submission. Confirm pricing against the actual contract or invoice before submitting.'
             : missingOnly ? missingSummary ?? (readiness.missing + ' of ' + readiness.total + ' saved items are still missing. Purchase details entered below are checked'
                 + ' when you submit; Finance evidence and IT Admin configuration must be completed by their owners. Nothing is'

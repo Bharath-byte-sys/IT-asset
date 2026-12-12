@@ -1051,6 +1051,15 @@ test('Domain purchase and editing use existing staff permissions and the configu
   canReview = false;
   assert.deepEqual(await action(4, admin), { ...adminEdit, approvalPolicy: policy, canReviewPurchase: false, activate: true });
   assert.deepEqual(await action(4, manager), { ...managerEdit, approvalPolicy: policy, canReviewPurchase: false });
+  const alwaysRequired = { mode: 'always_required', currency: null, thresholdAmount: null };
+  policy = { ...alwaysRequired, adminDirectActivation: true };
+  assert.deepEqual(await action(4, admin), { ...adminEdit, approvalPolicy: policy, canReviewPurchase: false, activate: true });
+  assert.deepEqual(await action(4, manager), { ...managerEdit, approvalPolicy: alwaysRequired, canReviewPurchase: false });
+  const limitedAdmin = grant('admin', [permission, 'settings.manage', 'requests.monitor']);
+  assert.equal((await action(4, limitedAdmin)).activate, undefined);
+  draft.importedPurchase = true;
+  assert.equal((await action(4, admin)).activate, undefined);
+  delete draft.importedPurchase;
   hasApprovers = false;
   assert.deepEqual(await action(4, admin), adminEdit);
   assert.deepEqual(await action(4, manager), managerEdit);

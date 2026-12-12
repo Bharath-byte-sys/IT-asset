@@ -132,6 +132,13 @@ test('approval validation rejects precision ambiguity, short remarks, extraneous
     policy: { mode: 'threshold', thresholdAmount: '35.40', currency: 'USD', basis: 'contract_total' },
     approverUserIds: [3], expectedRevision: null,
   });
+  const direct = { mode: 'always_required', adminDirectActivation: true, approverUserIds: [3], expectedRevision: 1 };
+  assert.deepEqual(readPolicyInput(direct).policy, { mode: 'always_required', thresholdAmount: null, currency: null,
+    basis: 'contract_total', adminDirectActivation: true });
+  assert.equal(Object.hasOwn(readPolicyInput({ ...direct, adminDirectActivation: false }).policy, 'adminDirectActivation'), false);
+  for (const patch of [{ mode: 'disabled' }, { adminDirectActivation: 'true' }, { adminDirectActivation: null }]) {
+    assert.throws(() => readPolicyInput({ ...direct, ...patch }), { code: 'INVALID_APPROVAL_INPUT' });
+  }
   for (const patch of [{ thresholdAmount: '1.005' }, { currency: 'usd' }, { thresholdAmount: 3.10 },
     { mode: 'disabled' }, { expectedRevision: undefined }, { approved: true }]) {
     assert.throws(() => readPolicyInput({ ...base, ...patch }), { code: 'INVALID_APPROVAL_INPUT' });

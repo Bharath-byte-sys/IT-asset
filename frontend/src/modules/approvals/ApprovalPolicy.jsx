@@ -36,7 +36,8 @@ function PolicyForm({ settings, onSaved, handleSessionError }) {
         setSaving(true);
         setError(null);
         try {
-            await approvalsApi.saveSettings({ mode, ...threshold, approverUserIds, expectedRevision: existing?.revision ?? null });
+            await approvalsApi.saveSettings({ mode, ...threshold, ...(fields.has('adminDirectActivation') && { adminDirectActivation: true }),
+                approverUserIds, expectedRevision: existing?.revision ?? null });
             onSaved();
         } catch (failure) {
             if (!handleSessionError(failure)) setError(failure.message);
@@ -65,6 +66,10 @@ function PolicyForm({ settings, onSaved, handleSessionError }) {
                 </div>
                 <p>The threshold applies to the recorded contract total including tax. Submissions in another currency require the configuration owner to review the policy.</p>
             </>}
+            {['always_required', 'threshold'].includes(mode) && <label className="subscription-purchase-verification">
+                <input type="checkbox" name="adminDirectActivation" defaultChecked={existing?.adminDirectActivation === true}/>
+                IT Admins can activate new subscriptions directly, without an approval request
+            </label>}
             <fieldset className="approval-approvers">
                 <legend>Authorized IT Admin decision-makers</legend>
                 {!candidates.length && <p>No eligible Admin accounts are available.</p>}
@@ -119,7 +124,9 @@ export function ApprovalPolicy({ onChange, handleSessionError }) {
         {notice && <p role="status">{notice}</p>}
         {current?.settings && <>
             <p>{policy ? modes[policy.mode] + (policy.mode === 'threshold'
-                ? ' of ' + approvalMoney(policy.thresholdAmount, policy.currency) + '.' : '.') : 'No approval policy is configured.'}</p>
+                ? ' of ' + approvalMoney(policy.thresholdAmount, policy.currency) + '.' : '.')
+                + (policy.adminDirectActivation ? ' IT Admins can activate directly without a request.' : '')
+                : 'No approval policy is configured.'}</p>
             {!policy && <p>Purchases cannot be submitted or activated until an IT Admin saves a rule. The conservative
                 implementation default is: an IT Manager submits, an authorized IT Admin decides, and a requester never
                 decides their own request.</p>}

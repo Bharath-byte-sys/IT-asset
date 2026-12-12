@@ -1328,3 +1328,84 @@ test('cost center choices follow the department and preserve an existing inactiv
     await expect(edit).toBeHidden();
     expect(state.writes.at(-1).draft).toMatchObject({ scopeType: 'unassigned', costCenterId: null });
 });
+
+test('Add with Active chosen collects every required detail, saves the draft and activates it', async ({ page }) => {
+    const state = await useSubscriptionResponses(page);
+    const activations = [];
+    await page.route('**/api/v1/licenses/types**', route => route.fulfill({ json: { items: [{ id: 5, name: 'Named user', status: 'active' }] } }));
+    await page.route(url => url.pathname === '/api/v1/subscriptions', route => route.request().method() === 'GET'
+        ? route.fulfill({ json: { items: state.items, actions: { create: true, edit: true, preparePurchase: true, activate: true,
+            approvalPolicy: { mode: 'always_required', adminDirectActivation: true }, canReviewPurchase: false } } })
+        : route.fallback());
+    await page.route(url => /^\/api\/v1\/subscriptions\/100\//u.test(url.pathname), route => {
+        activations.push({ path: new URL(route.request().url()).pathname, body: route.request().postDataJSON() });
+        return route.fulfill({ json: { item: { subscriptionId: 100, status: 'active', purchasedQuantity: 3, poolId: 12 } } });
+    });
+    await page.goto(registerUrl);
+    await page.getByRole('button', { name: 'Add Subscription' }).click();
+    const add = page.getByRole('dialog', { name: 'Add Subscription' });
+    await add.getByLabel('Subscription name', { exact: true }).fill('Active From Add');
+    // A product chosen without its vendor fills the vendor when the full form opens.
+    await add.getByRole('combobox', { name: 'Product', exact: true }).fill('Test Workflow Tool');
+    await add.getByRole('listbox', { name: 'Product', exact: true }).getByRole('option').first().click();
+    await add.getByRole('radio', { name: 'Active', exact: true }).check();
+    await expect(add.getByRole('combobox', { name: 'Vendor', exact: true })).toHaveValue('Test Services Vendor');
+    await add.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(add.getByRole('alert', { name: 'Subscription form validation' })).toContainText('Enter the plan name.');
+    expect(state.writes).toHaveLength(0);
+
+    await add.getByRole('combobox', { name: 'Billing cycle', exact: true }).selectOption('yearly');
+    // BUH, Division and Department are linked, set the scope themselves and limit the owner list.
+    const scope = add.getByRole('combobox', { name: 'Organizational scope', exact: true });
+    const buh = add.getByRole('combobox', { name: 'BUH', exact: true });
+    const division = add.getByRole('combobox', { name: 'Division', exact: true });
+    const department = add.getByRole('combobox', { name: 'Department', exact: true });
+    const owner = add.getByRole('combobox', { name: 'Subscription owner', exact: true });
+    const owners = add.getByRole('listbox', { name: 'Subscription owner', exact: true });
+    await expect(scope).toHaveValue('unassigned');
+    await expect(division).toBeDisabled();
+    await expect(owner).toBeDisabled();
+    await buh.selectOption('52');
+    await expect(scope).toHaveValue('buh');
+    await expect(scope).not.toHaveAttribute('aria-invalid', 'true');
+    await expect(division.locator('option')).toHaveText(['Select a Division', 'Test Alternate Division']);
+    await division.selectOption('43');
+    await expect(department.locator('option')).toHaveText(['Select a Department', 'Test Alternate Department']);
+    await department.selectOption('63');
+    await expect(scope).toHaveValue('department');
+    await owner.click();
+    await expect(owners.getByRole('option')).toHaveText(['Alternate Owner']);
+    await owners.getByRole('option').click();
+    // Another BUH clears the choices below it and the owner who does not belong there.
+    await buh.selectOption('51');
+    await expect(division).toHaveValue('');
+    await expect(department).toBeDisabled();
+    await expect(owner).toHaveValue('');
+    await expect(division.locator('option')).toHaveText(['Select a Division', 'Test Managed Division']);
+    await division.selectOption('42');
+    await expect(department.locator('option')).toHaveText(['Select a Department', 'Test Department']);
+    await department.selectOption('62');
+    await owner.click();
+    await expect(owners.getByRole('option')).toHaveText(['Contract Owner']);
+    await owners.getByRole('option').click();
+    await chooseOption(add, 'Responsible IT manager', 'Test Manager');
+    await add.getByLabel('Plan name').fill('Team');
+    await add.getByLabel('Subscription start date').fill('2026-01-01');
+    await add.getByLabel('Billing start date').fill('2026-01-01');
+    await add.getByLabel('Renewal date').fill('2099-01-01');
+    await add.getByLabel('License type').selectOption('5');
+    await add.getByLabel('Purchased quantity').fill('3');
+    await add.getByLabel('Unit price').fill('12.50');
+    await add.getByLabel('Purchase currency').fill('USD');
+    await add.getByLabel('Effective date (UTC)').fill('2026-01-01');
+    await add.getByLabel('Purchase reference or reason').fill('PO 7');
+    await add.getByRole('checkbox', { name: /verified the purchase details/u }).check();
+    await add.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(add).toBeHidden();
+    await expect(page.getByText('Subscription activated and license pool created.')).toBeVisible();
+    expect(state.writes).toHaveLength(1);
+    expect(state.writes[0]).toMatchObject({ method: 'POST', draft: { subscriptionName: 'Active From Add', vendorId: 21, planName: 'Team',
+        scopeType: 'department', scopeId: 62, ownerEmployeeId: 81, responsibleManagerUserId: 91, purchaseDraft: { purchasedQuantity: '3', unitPrice: '12.50', verified: true } } });
+    expect(activations).toHaveLength(1);
+    expect(activations[0].body).toMatchObject({ revision: 'test-revision', planName: 'Team', licenseTypeId: 5, purchasedQuantity: 3, verified: true });
+});

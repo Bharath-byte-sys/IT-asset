@@ -13,7 +13,7 @@ function check(key, label, done, detail, owner) {
   return { key, label, done: Boolean(done), detail: detail ?? null, owner };
 }
 
-function approvalCheck(approvalStatus, policyState, policyMode) {
+function approvalCheck(approvalStatus, policyState, policyMode, adminDirectActivation) {
   if (approvalStatus === 'approved') return check('approval', 'Purchase approved', true, 'Approval recorded.', 'admin');
   if (approvalStatus === 'pending') return check('approval', 'Purchase approved', false, 'Awaiting an authorized IT Admin decision.', 'admin');
   if (['rejected', 'returned'].includes(approvalStatus)) {
@@ -23,7 +23,7 @@ function approvalCheck(approvalStatus, policyState, policyMode) {
     return check('approval', 'Purchase approval', true, 'The saved policy permits this purchase without review.', 'admin');
   }
   return check('approval', 'Purchase approval', false, policyState === 'configured'
-    ? 'Not submitted for approval yet.' : 'Submission is blocked until purchase approval is configured.', 'requester');
+    ? 'Not submitted for approval yet.' + (adminDirectActivation ? ' An IT Admin can activate it directly.' : '') : 'Submission is blocked until purchase approval is configured.', 'requester');
 }
 
 /**
@@ -31,7 +31,7 @@ function approvalCheck(approvalStatus, policyState, policyMode) {
  * @param evidence Saved invoice and document counts, purchase policy availability and latest approval status.
  */
 function purchaseReadiness(item, { invoiceCount = 0, documentCount = 0, policyState = 'unconfigured',
-  policyMode = null, approvalStatus = null, domain = false, invoiceEvidence, submittedPurchase } = {}) {
+  policyMode = null, adminDirectActivation = false, approvalStatus = null, domain = false, invoiceEvidence, submittedPurchase } = {}) {
   if (!item || !readinessStatuses.has(item.status)) return null;
   const scoped = item.scopeType === 'organization' || (scopedTypes.has(item.scopeType) && item.scopeId != null);
   const purchase = item.purchaseDraft;
@@ -91,7 +91,7 @@ function purchaseReadiness(item, { invoiceCount = 0, documentCount = 0, policySt
         : 'Record the actual invoice in Invoices once the contract is eligible.', 'finance'),
     check('approvalPolicy', 'Purchase approval configured', Boolean(submittedPurchase) || policyState === 'configured',
       submittedPurchase ? null : policyDetails[policyState], 'admin'),
-    approvalCheck(approvalStatus, policyState, policyMode),
+    approvalCheck(approvalStatus, policyState, policyMode, adminDirectActivation),
   ].map(entry => ({
     ...entry,
     stage: entry.key === 'approval' ? 'decision' :

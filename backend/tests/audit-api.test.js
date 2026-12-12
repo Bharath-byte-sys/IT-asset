@@ -98,12 +98,12 @@ test('central audit writer recursively redacts secrets and accepts an explicit s
     nested: { accessToken: '[REDACTED]', visible: 3 }, rows: [{ api_key: '[REDACTED]', name: 'safe' }] });
   let inserted;
   const table = name => ({ async insert(row) { assert.equal(name, 'audit_logs'); inserted = row; return ['88']; } });
-  table.fn = { now() { return 'database-clock'; } };
+  table.raw = sql => sql;
   const id = await writeAuditEvent(table, { actorUserId: null, action: 'subscription_expired', module: 'subscriptions',
     recordId: 4, newValues: input, ipAddress: 'not-an-ip', remarks: 'Scheduled expiry check.' });
   assert.equal(id, '88');
   assert.equal(inserted.actor_user_id, null);
   assert.equal(inserted.ip_address, null);
   assert.equal(JSON.parse(inserted.new_values).nested.accessToken, '[REDACTED]');
-  assert.equal(inserted.occurred_at, 'database-clock');
+  assert.equal(inserted.occurred_at, 'UTC_TIMESTAMP(3)');
 });

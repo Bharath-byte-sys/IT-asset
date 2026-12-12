@@ -363,7 +363,7 @@ async function postOpeningPurchase(db, id, opening, actorUserId, { originalDemo 
   return { subscriptionId: id, status: 'active', termId, financialPeriodId, poolId, purchasedQuantity: purchase.purchasedQuantity };
 }
 
-async function activateDomain(db, id, opening, actorUserId, { ipAddress, approvalRequestId = null } = {}) {
+async function activateDomain(db, id, opening, actorUserId, { ipAddress, approvalRequestId = null, directActivation } = {}) {
   const { subscription, term, invoice, purchase } = opening;
   const { original, metadata } = readDraftNotes(subscription.internalNotes);
   const verifiedDomainPurchase = {
@@ -388,7 +388,7 @@ async function activateDomain(db, id, opening, actorUserId, { ipAddress, approva
     actorUserId, module: 'subscriptions', action: 'domain_purchase_verified_and_activated', recordId: id,
     previousValues: { status: subscription.status },
     newValues: { status: 'active', termId: term.id, financialPeriodId, ...verifiedDomainPurchase,
-      expiryDate: term.endDate, renewalDate: term.renewalDate },
+      expiryDate: term.endDate, renewalDate: term.renewalDate, ...directActivation },
     remarks: purchase.reason, ipAddress,
   });
   return { subscriptionId: id, status: 'active', termId: term.id, financialPeriodId, poolId: null, purchasedQuantity: 0 };
@@ -396,17 +396,21 @@ async function activateDomain(db, id, opening, actorUserId, { ipAddress, approva
 
 async function activatePurchase(db, id, purchase, actorUserId, demo, originalDemo = false, audit = null) {
   const opening = await prepareOpeningPurchase(db, id, purchase, { demo, originalDemo });
+  let directActivation;
   if (!demo) {
     if (requiresImportedPurchaseApproval(opening.subscription)) {
       throw new AuthError(409, 'PURCHASE_APPROVAL_REQUIRED', 'Submit this imported purchase for Finance approval before activating it.');
     }
     const { requirePurchasePolicy, requiresApproval } = require('../approvals/approvals.service.js');
     const policy = await requirePurchasePolicy(db, { requireEligibleApprover: true });
-    if (requiresApproval(policy, opening.purchase.amounts.total_amount, opening.purchase.currency)) {
+    // The saved policy can let an IT Admin activate without a request. No approval decision is recorded for it.
+    if (policy.adminDirectActivation && await eligibleUser(db, actorUserId, 'admin', 'settings.manage', true)) {
+      directActivation = { activationMethod: 'admin_direct', policyMode: policy.mode, policyRevision: policy.revision };
+    } else if (requiresApproval(policy, opening.purchase.amounts.total_amount, opening.purchase.currency)) {
       throw new AuthError(409, 'PURCHASE_APPROVAL_REQUIRED', 'Submit this purchase for approval before activating it.');
     }
   }
-  if (opening.isDomain) return activateDomain(db, id, opening, actorUserId, audit ?? undefined);
+  if (opening.isDomain) return activateDomain(db, id, opening, actorUserId, { ...audit, directActivation });
   const result = await postOpeningPurchase(db, id, opening, actorUserId, { originalDemo });
   if (audit) await writeAuditEvent(db, {
     actorUserId, module: 'subscriptions', action: 'opening_purchase_activated', recordId: id,
@@ -423,7 +427,7 @@ async function activatePurchase(db, id, purchase, actorUserId, demo, originalDem
       maximumAllowedUsers: opening.term?.maximumAllowedUsers ?? null, unitPrice: purchase.amounts.unit_price,
       discountAmount: purchase.amounts.discount_amount, taxPercentage: purchase.amounts.tax_percentage,
       taxAmount: purchase.amounts.tax_amount, totalAmount: purchase.amounts.total_amount,
-      monthlyEquivalent: purchase.amounts.monthly_equivalent,
+      monthlyEquivalent: purchase.amounts.monthly_equivalent, ...directActivation,
     },
     remarks: purchase.reason, ipAddress: audit.ipAddress,
   });

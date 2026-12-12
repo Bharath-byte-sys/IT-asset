@@ -20,7 +20,9 @@ const scopeOptions = [
 ];
 const scopeDepth = { buh: 1, division: 2, department: 3 };
 const scopeFields = ['scopeType', 'buhId', 'divisionId', 'departmentId'];
+const scopeLevels = ['buh', 'division', 'department'];
 const purchaseValidationMessage = 'Complete the highlighted purchase requirements before submitting for approval.';
+const activationValidationMessage = 'Complete the highlighted fields before activating.';
 
 function addOwnerScope(fields) {
     if (fields.scopeType === 'organization') return { scopeType: 'organization' };
@@ -303,14 +305,46 @@ function SavedDomainFields({ item }) {
     </dl>;
 }
 
+function formatScopeLevel(level) {
+    return level === 'buh' ? 'BUH' : level;
+}
+
+// The Active Add form lets a BUH, Division or Department choice set the scope, so no scope type has to be picked first.
+function withChosenScope(next, name, current) {
+    if (name === 'scopeType') {
+        const depth = scopeDepth[next.scopeType] ?? 0;
+        return { ...next, ...Object.fromEntries(scopeLevels.map((level, index) =>
+            [level + 'Id', index < depth ? current[level + 'Id'] : ''])) };
+    }
+    const deepest = scopeLevels.findLast(level => next[level + 'Id']) ?? 'unassigned';
+    const keepsDeeperType = next[name] && (scopeDepth[current.scopeType] ?? 0) > (scopeDepth[deepest] ?? 0);
+    return { ...next, scopeType: keepsDeeperType ? current.scopeType : deepest };
+}
+
+// The Add forms list owners within the selected scope, so drop an owner outside it.
+function withScopedOwner(fields) {
+    const owner = fields.ownerEmployeeIdChoice;
+    if (!owner) return fields;
+    const scope = addOwnerScope(fields);
+    return scope && (!scope.scopeId || idText(owner[scope.scopeType + 'Id']) === scope.scopeId) ? fields
+        : { ...fields, ownerEmployeeId: '', ownerEmployeeIdChoice: null };
+}
+
 function DraftFields({ item: loadedItem, domain, saving, setSaving, onClose, onSaved, onDraftPersisted, handleSessionError, workspace,
     purchaseActions }) {
     // After Submit or Activate saves the draft, later attempts update that saved draft instead of creating another.
     const [persisted, setPersisted] = useState(null);
     const item = persisted ?? loadedItem;
-    const simpleAdd = !loadedItem;
+    // Add starts as a short Draft form; choosing Active opens the same full form as Edit Draft.
+    const [addStatus, setAddStatus] = useState('draft');
+    const [purchaseSeed, setPurchaseSeed] = useState(null);
+    const fullAdd = !loadedItem && !domain && addStatus === 'active';
+    const simpleAdd = !loadedItem && !fullAdd;
+    // IT Managers add Drafts only; they complete and submit them through Edit.
+    const canChooseActive = !loadedItem && !domain && workspace !== 'manager' && Boolean(purchaseActions?.preparePurchase || purchaseActions?.submit
+        || purchaseActions?.activate);
     const compactDomain = domain && !simpleAdd;
-    const simplified = Boolean(loadedItem && !domain);
+    const simplified = !domain && !simpleAdd;
     const [fields, setFields] = useState(() => initialDraft(item));
     const [error, setError] = useState('');
     const [fieldErrors, setFieldErrors] = useState({});
@@ -340,16 +374,18 @@ function DraftFields({ item: loadedItem, domain, saving, setSaving, onClose, onS
     const { vendorId, productId, scopeType, buhId, divisionId, departmentId, costCenterId } = fields;
     const metadataOnly = item?.status === 'active';
     const depth = metadataOnly ? 0 : scopeDepth[scopeType] ?? 0;
+    // The Active Add form offers every level at once; each one still waits for its parent.
+    const listDepth = fullAdd && scopeType !== 'organization' ? 3 : depth;
     const scopeId = [null, buhId, divisionId, departmentId][depth];
     const keepsScope = Boolean(scopeId && scopeType === item?.scopeType && scopeId === idText(item.scopeId));
     // Older drafts can have a saved leaf with no parent.
     const savedUnownedScope = keepsScope && depth >= 2 && !buhId && item.buhId == null;
     const savedOrphanDepartment = savedUnownedScope && depth === 3 && !divisionId && item.divisionId == null;
-    const shouldListDivisions = depth >= 2 && (buhId || (savedUnownedScope && divisionId));
-    const shouldListDepartments = depth === 3 && ((divisionId && (buhId || savedUnownedScope)) || savedOrphanDepartment);
+    const shouldListDivisions = listDepth >= 2 && (buhId || (savedUnownedScope && divisionId));
+    const shouldListDepartments = listDepth === 3 && ((divisionId && (buhId || savedUnownedScope)) || savedOrphanDepartment);
     const api = domain ? domainsApi : subscriptionApi;
     const lookups = workspace === 'manager' ? managerScopeLookups : adminScopeLookups;
-    const buhs = useChoices(depth ? lookups.listBuhs : null, undefined, handleSessionError);
+    const buhs = useChoices(listDepth ? lookups.listBuhs : null, undefined, handleSessionError);
     const divisions = useChoices(shouldListDivisions ? lookups.listDivisions : null, buhId, handleSessionError);
     const departments = useChoices(shouldListDepartments ? lookups.listDepartments : null, buhId + '/' + divisionId, handleSessionError);
     const activeBuhs = (buhs.items ?? []).filter(isActive);
@@ -372,14 +408,36 @@ function DraftFields({ item: loadedItem, domain, saving, setSaving, onClose, onS
     const divisionValid = savedOrphanDepartment || hasId(eligibleDivisions, divisionId);
     const canChooseCostCenter = !domain && depth === 3 && hasId(activeDepartments, departmentId);
     const keepsCostCenter = keepsScope && costCenterId === idText(item.costCenterId);
-    const ownerScope = simpleAdd ? addOwnerScope(fields) : null;
+    const ownerScope = simpleAdd || fullAdd ? addOwnerScope(fields) : null;
     function selectChoice(name, option) {
         update(name, idText(option?.id), option);
     }
 
+    function chooseAddStatus(next) {
+        if (next === addStatus) return;
+        // The purchase inputs unmount with the full form, so keep what was entered for a switch back.
+        if (next === 'draft') setPurchaseSeed(readPurchaseDraft(new FormData(form.current)));
+        setError('');
+        setFieldErrors({});
+        setPurchaseErrors({});
+        setFields(current => {
+            if (next === 'active') {
+                // The short form allows a product without its vendor; the full form lists products by vendor.
+                const product = current.productIdChoice;
+                return current.vendorId || product?.vendorId == null ? current : { ...current, vendorId: idText(product.vendorId),
+                    vendorIdChoice: namedOption(product.vendorId, 'vendorName', product.vendorName) };
+            }
+            return withScopedOwner(current);
+        });
+        setAddStatus(next);
+    }
+
     function update(name, value, option) {
         if ((simpleAdd || compactDomain) && Object.keys(fieldErrors).length) setFieldErrors({});
-        else if (fieldErrors[name]) setFieldErrors(current => ({ ...current, [name]: undefined }));
+        else if (fullAdd && scopeFields.includes(name)) {
+            // These choices also change the scope, the levels below and possibly the owner.
+            setFieldErrors(current => ({ ...current, ...Object.fromEntries(scopeFields.map(field => [field, undefined])) }));
+        } else if (fieldErrors[name]) setFieldErrors(current => ({ ...current, [name]: undefined }));
         setFields(current => {
             const useDefault = !item && !current.billingCycleEdited;
             const product = name === 'productId' ? option : null;
@@ -407,15 +465,8 @@ function DraftFields({ item: loadedItem, domain, saving, setSaving, onClose, onS
                 ...(name === 'divisionId' ? { departmentId: '' } : {}),
                 ...(changingScope && { costCenterId: '', costCenterIdChoice: null }),
             };
-            if (simpleAdd && changingScope && next.ownerEmployeeIdChoice) {
-                const nextScope = addOwnerScope(next);
-                const owner = next.ownerEmployeeIdChoice;
-                if (!nextScope || (nextScope.scopeId && idText(owner[nextScope.scopeType + 'Id']) !== nextScope.scopeId)) {
-                    next.ownerEmployeeId = '';
-                    next.ownerEmployeeIdChoice = null;
-                }
-            }
-            return next;
+            if (!changingScope || !(simpleAdd || fullAdd)) return next;
+            return withScopedOwner(fullAdd ? withChosenScope(next, name, current) : next);
         });
     }
 
@@ -439,11 +490,13 @@ function DraftFields({ item: loadedItem, domain, saving, setSaving, onClose, onS
     async function submit(event) {
         event.preventDefault();
         const intent = event.nativeEvent?.submitter?.value || 'draft';
-        if (pending.current || (intent !== 'submit' && !simpleAdd && !compactDomain && !ready)) return;
+        // These intents list every missing requirement beside its field instead of stopping at the first.
+        const highlightsMissing = intent === 'submit' || (fullAdd && intent === 'activate');
+        if (pending.current || (!highlightsMissing && !simpleAdd && !compactDomain && !ready)) return;
         if ((intent === 'submit' && !canSubmit) || (intent === 'activate' && !canActivate)) return;
         setError('');
         setPurchaseErrors({});
-        if (intent === 'submit') setFieldErrors({});
+        if (highlightsMissing) setFieldErrors({});
         const subscriptionName = fields.subscriptionName.trim();
         const currency = fields.currency.trim().toUpperCase();
         const monthlyAmount = fields.monthlyAmount.trim();
@@ -477,7 +530,7 @@ function DraftFields({ item: loadedItem, domain, saving, setSaving, onClose, onS
             setFieldErrors(errors);
             if (Object.keys(errors).length) return;
         }
-        if (!metadataOnly && !subscriptionName && intent !== 'submit') {
+        if (!metadataOnly && !subscriptionName && !highlightsMissing) {
             setError(domain ? 'Enter a domain name.' : 'Enter a subscription name.');
             return;
         }
@@ -504,7 +557,7 @@ function DraftFields({ item: loadedItem, domain, saving, setSaving, onClose, onS
         }
         let purchase = null;
         if (intent !== 'draft') {
-            const requirement = intent === 'submit' ? null : openingDraftRequirement(fields);
+            const requirement = highlightsMissing ? null : openingDraftRequirement(fields);
             if (requirement) {
                 setError(requirement);
                 return;
@@ -518,7 +571,7 @@ function DraftFields({ item: loadedItem, domain, saving, setSaving, onClose, onS
                 renewalDate: fields.renewalDate, maximumAllowedUsers: fields.maximumAllowedUsers.trim(),
                 startDate: fields.startDate, endDate: fields.endDate,
             });
-            if (intent === 'submit') {
+            if (highlightsMissing) {
                 const { planName, billingCycle, renewalDate, ...purchaseFieldErrors } = result.fieldErrors ?? {};
                 const errors = openingDraftFieldErrors(fields);
                 if (!subscriptionName) errors.subscriptionName = 'Enter a subscription name.';
@@ -534,7 +587,7 @@ function DraftFields({ item: loadedItem, domain, saving, setSaving, onClose, onS
                 if (result.error || Object.keys(errors).length) {
                     setFieldErrors(errors);
                     setPurchaseErrors(purchaseFieldErrors);
-                    setError(purchaseValidationMessage);
+                    setError(intent === 'activate' ? activationValidationMessage : purchaseValidationMessage);
                     setFocusAttempt(attempt => attempt + 1);
                     return;
                 }
@@ -568,7 +621,7 @@ function DraftFields({ item: loadedItem, domain, saving, setSaving, onClose, onS
             saved = metadataOnly ? await api.updateCommercialMetadata(item.id, payload)
                 : item ? await api.updateDraft(item.id, payload) : await api.createDraft(payload);
             if (!purchase) {
-                onSaved(saved, 'draft');
+                onSaved(saved, fullAdd ? 'active-unavailable' : 'draft');
                 return;
             }
             const draft = saved.item ?? saved;
@@ -590,7 +643,7 @@ function DraftFields({ item: loadedItem, domain, saving, setSaving, onClose, onS
                     setFocusAttempt(attempt => attempt + 1);
                     return;
                 }
-                if ((simpleAdd || compactDomain) && field && failure.message) {
+                if ((simpleAdd || compactDomain || (fullAdd && !saved)) && field && failure.message) {
                     setFieldErrors({ [field]: failure.message });
                     return;
                 }
@@ -654,7 +707,16 @@ function DraftFields({ item: loadedItem, domain, saving, setSaving, onClose, onS
         error={fieldErrors[key]} onChange={option => selectChoice(key, option)} optionLabel={option => option.fullName}
         placeholder="None" handleSessionError={handleSessionError}/>;
 
-    const showDraftValidation = simpleAdd || (workspace === 'manager' && simplified && !metadataOnly);
+    const addOwner = (label, optionLabel, emptyMessage) => <CatalogSelect
+        key={ownerScope ? ownerScope.scopeType + ':' + (ownerScope.scopeId ?? '') : 'unassigned'}
+        api={api} kind="owners" ownerScope={ownerScope} label={label} disabled={!ownerScope}
+        placeholder={!ownerScope ? (fullAdd ? 'Select a BUH, Division or Department first' : 'Select an organizational scope first')
+            : fields.ownerEmployeeId ? 'None' : 'Search by name or employee code'}
+        selected={fields.ownerEmployeeIdChoice} error={fieldErrors.ownerEmployeeId} emptyMessage={emptyMessage}
+        onChange={option => selectChoice('ownerEmployeeId', option)} optionLabel={optionLabel}
+        handleSessionError={handleSessionError}/>;
+
+    const showDraftValidation = simpleAdd || fullAdd || (workspace === 'manager' && simplified && !metadataOnly);
     const fieldErrorMessages = Object.entries(fieldErrors).filter(([, message]) => message);
     const purchaseErrorMessages = Object.entries(purchaseErrors).filter(([, message]) => message);
     const hasFieldErrors = fieldErrorMessages.length > 0 || purchaseErrorMessages.length > 0;
@@ -668,7 +730,23 @@ function DraftFields({ item: loadedItem, domain, saving, setSaving, onClose, onS
             </ul>}
         </div>}
         <fieldset className="subscription-form-fields" disabled={saving}>
-            {(simplified || compactDomain || metadataOnly) && <p className="subscription-form-status">Status: {statusLabel(item?.status ?? 'draft')}</p>}
+            {canChooseActive && !persisted && <>
+                <fieldset className="subscription-add-status"><legend>Status</legend>
+                    {[['draft', 'Draft'], ['active', 'Active']].map(([value, label]) => <label key={value}>
+                        <input type="radio" name="addStatus" value={value} checked={addStatus === value} onChange={() => chooseAddStatus(value)}/>
+                        {label}
+                    </label>)}
+                </fieldset>
+                <p className="subscription-form-hint">{!fullAdd
+                    ? purchaseSeed ? 'Only the fields shown here are saved. Choose Active again to return to the other details you entered.'
+                        : 'Save the basic details now and complete the rest later.'
+                    : canActivate ? 'Complete all required details, then Save to make the subscription Active.'
+                        : canSubmit && confirmsWithoutReview ? 'Complete all required details, then Confirm Purchase to activate.'
+                            : canSubmit ? 'Complete all required details, then Submit for Approval. It becomes Active once approved.'
+                                : (blocker ?? 'Activation is not available to you under the current approval settings.')
+                                    + ' Save keeps all the details you enter as a Draft; it will not be Active until it is approved.'}</p>
+            </>}
+            {((simplified && !fullAdd) || persisted || compactDomain || metadataOnly) && <p className="subscription-form-status">Status: {statusLabel(item?.status ?? 'draft')}</p>}
             {metadataOnly && simplified && <SavedSubscriptionFields item={item} includeContract/>}
             {metadataOnly && compactDomain && <SavedDomainFields item={item}/>}
             {!metadataOnly && <>
@@ -703,20 +781,20 @@ function DraftFields({ item: loadedItem, domain, saving, setSaving, onClose, onS
             </div>
             {(depth >= 1 || simplified || compactDomain) && <div className="subscription-form-row">
                 <ScopeSelect label="BUH" value={buhId} onChange={value => update('buhId', value)}
-                    choice={buhs} options={eligibleBuhs} error={fieldErrors.buhId} required={!savedUnownedScope} enabled={depth >= 1}
+                    choice={buhs} options={eligibleBuhs} error={fieldErrors.buhId} required={depth >= 1 && !savedUnownedScope} enabled={listDepth >= 1}
                     name={item => item.name || formatBuhLabel({ code: item.buhCode, headName: item.headEmployee?.fullName, id: item.id })}
-                    placeholder={depth < 1 ? 'Not applicable' : savedUnownedScope ? 'No parent BUH' : 'Select a BUH'}/>
+                    placeholder={listDepth < 1 ? 'Not applicable' : savedUnownedScope ? 'No parent BUH' : 'Select a BUH'}/>
                 {(depth >= 2 || simplified || compactDomain) && <ScopeSelect label="Division" value={divisionId} onChange={value => update('divisionId', value)}
                     choice={divisions} options={eligibleDivisions} error={fieldErrors.divisionId}
-                    required={!savedOrphanDepartment} enabled={depth >= 2 && buhValid}
-                    name={item => item.divisionName} placeholder={depth < 2 ? 'Not applicable' : savedOrphanDepartment ? 'No parent Division'
+                    required={depth >= 2 && !savedOrphanDepartment} enabled={listDepth >= 2 && buhValid}
+                    name={item => item.divisionName} placeholder={listDepth < 2 ? 'Not applicable' : savedOrphanDepartment ? 'No parent Division'
                         : buhValid ? 'Select a Division' : 'Select a BUH first'}/>}
             </div>}
             {(depth >= 3 || simplified || compactDomain) && <div className="subscription-form-row">
                 <ScopeSelect label="Department" value={departmentId} onChange={value => update('departmentId', value)}
                     choice={departments} options={eligibleDepartments} error={fieldErrors.departmentId}
-                    enabled={depth >= 3 && buhValid && divisionValid}
-                    name={item => item.departmentName} placeholder={depth < 3 ? 'Not applicable'
+                    required={depth >= 3} enabled={listDepth >= 3 && buhValid && divisionValid}
+                    name={item => item.departmentName} placeholder={listDepth < 3 ? 'Not applicable'
                         : divisionValid ? 'Select a Department' : 'Select a Division first'}/>
                 {compactDomain && contact(contactFields[0])}
             </div>}
@@ -724,13 +802,7 @@ function DraftFields({ item: loadedItem, domain, saving, setSaving, onClose, onS
             <ChoiceError choice={divisions} label="Divisions"/>
             <ChoiceError choice={departments} label="Departments"/>
             {simpleAdd && <>
-                <CatalogSelect key={ownerScope ? ownerScope.scopeType + ':' + (ownerScope.scopeId ?? '') : 'unassigned'}
-                    api={api} kind="owners" ownerScope={ownerScope} label="Employee Name" disabled={!ownerScope}
-                    placeholder={!ownerScope ? 'Select an organizational scope first'
-                        : fields.ownerEmployeeId ? 'None' : 'Search by name or employee code'}
-                    selected={fields.ownerEmployeeIdChoice} error={fieldErrors.ownerEmployeeId}
-                    onChange={option => selectChoice('ownerEmployeeId', option)} optionLabel={ownerOptionLabel}
-                    handleSessionError={handleSessionError}/>
+                {addOwner('Employee Name', ownerOptionLabel)}
                 {sourceCostInputs}
                 <p className="subscription-form-hint">The monthly amount is optional and unverified.</p>
             </>}
@@ -751,7 +823,11 @@ function DraftFields({ item: loadedItem, domain, saving, setSaving, onClose, onS
             </>)}
             {simplified && <>
             <div className="subscription-form-row">
-                {contactFields.map(contact)}
+                {fullAdd ? <>
+                    {addOwner('Subscription owner', option => option.fullName, ownerScope && ownerScope.scopeType !== 'organization'
+                        ? 'No matching active employees in the selected ' + formatScopeLevel(ownerScope.scopeType) + '.' : undefined)}
+                    {contact(contactFields[1])}
+                </> : contactFields.map(contact)}
             </div>
             {!metadataOnly && <>
             <FormSection title="Subscription configuration">
@@ -772,10 +848,14 @@ function DraftFields({ item: loadedItem, domain, saving, setSaving, onClose, onS
                 </div>}
             </FormSection>
             {showPurchase && <FormSection title={imported ? 'Opening purchase' : 'Purchase and activation'}>
-                <p>Save as Draft keeps incomplete purchase details. Submit for Approval requires the confirmed price, entitlement, and contract details.
-                    When review is required, a configured IT Admin decides before activation.</p>
+                <p>{fullAdd && canActivate
+                    ? 'Save requires the confirmed price, entitlement, and contract details and makes the subscription Active.'
+                    : purchaseActions?.approvalPolicy?.adminDirectActivation === true && canActivate
+                        ? 'Save as Draft keeps incomplete purchase details. Save & Activate requires the confirmed price, entitlement, and contract details and makes the subscription Active without an approval request.'
+                        : <>{fullAdd ? 'Save' : 'Save as Draft'} keeps incomplete purchase details. Submit for Approval requires the confirmed price, entitlement, and contract details.
+                    When review is required, a configured IT Admin decides before activation.</>}</p>
                 <ChoiceError choice={types} label="License types"/>
-                <OpeningPurchaseFields embedded item={item} types={types} seatless={seatless} preparation={imported} domain={domain}
+                <OpeningPurchaseFields embedded item={item ?? (purchaseSeed && { purchaseDraft: purchaseSeed })} types={types} seatless={seatless} preparation={imported} domain={domain}
                     simplify={simplified}
                     submission={!canActivate} billingCycle={fields.billingCycle} defaultCurrency={fields.currency.trim().toUpperCase()}
                     defaultLicenseTypeId={fields.productIdChoice?.defaultLicenseTypeId} handleSessionError={handleSessionError}
@@ -789,7 +869,7 @@ function DraftFields({ item: loadedItem, domain, saving, setSaving, onClose, onS
                         : 'Purchase confirmation requires a configured approval policy and permission.'} The subscription stays in Draft.</p>}
             </FormSection>}
             {simplified && <>
-                {!showPurchase && <SavedSubscriptionFields item={item}/>}
+                {!showPurchase && item && <SavedSubscriptionFields item={item}/>}
                 {(showMaximumUsers || showRenewalNotice || showCostCenter) && <FormSection title="Optional contract terms" collapsible>
                     {(showMaximumUsers || showRenewalNotice) && <div className="subscription-form-row">
                         {showMaximumUsers && field('maximumAllowedUsers', termFields)}
@@ -827,19 +907,19 @@ function DraftFields({ item: loadedItem, domain, saving, setSaving, onClose, onS
             </FormSection>}
         </fieldset>
         <div className="admin-records-actions subscription-form-actions">
-            <button type="submit" name="intent" value="draft" className={'admin-records-button' + (showPurchase ? '' : ' admin-records-primary')}
+            {!(fullAdd && canActivate) && <button type="submit" name="intent" value="draft" className={'admin-records-button' + (showPurchase ? '' : ' admin-records-primary')}
                 disabled={saving || (!simpleAdd && !compactDomain && !ready)} formNoValidate={!simpleAdd && !metadataOnly}>
                 {busyIntent === 'draft' ? 'Saving…' : simpleAdd ? (domain ? 'Save Domain' : 'Save')
-                    : metadataOnly || compactDomain ? 'Save Changes' : 'Save as Draft'}
-            </button>
+                    : metadataOnly || compactDomain ? 'Save Changes' : fullAdd ? 'Save' : 'Save as Draft'}
+            </button>}
             {(canSubmit || (canPrepare && imported)) && <button type="submit" name="intent" value="submit" className="admin-records-button admin-records-primary"
                 disabled={!canSubmit || saving || (!seatless && !types.items?.length)} formNoValidate>
                 {busyIntent === 'submit' ? (confirmsWithoutReview ? 'Confirming…' : 'Submitting…')
                     : confirmsWithoutReview ? 'Confirm Purchase' : 'Submit for Approval'}
             </button>}
             {canActivate && <button type="submit" name="intent" value="activate" className="admin-records-button admin-records-primary"
-                disabled={!ready || saving || (!seatless && !types.items?.length)}>
-                {busyIntent === 'activate' ? 'Activating…' : 'Save & Activate'}
+                disabled={(!ready && !fullAdd) || saving || (!seatless && !types.items?.length)}>
+                {busyIntent === 'activate' ? 'Activating…' : fullAdd ? 'Save' : 'Save & Activate'}
             </button>}
             <button type="button" className="admin-records-button" onClick={onClose} disabled={saving}>Cancel</button>
         </div>
@@ -902,7 +982,8 @@ export function SubscriptionEditor({
                     ? 'This subscription is pending approval. It cannot be edited until the request is decided or withdrawn.'
                     : 'This subscription is unavailable for editing.'}</p>}
             {!purchase && record && detail.items?.actions?.edit &&
-                <PurchaseReadiness readiness={detail.items.item?.purchaseReadiness} missingOnly submissionOnly={!domain}/>}
+                <PurchaseReadiness readiness={detail.items.item?.purchaseReadiness} missingOnly submissionOnly={!domain}
+                    directActivation={detail.items.actions.activate === true && detail.items.actions.approvalPolicy?.adminDirectActivation === true}/>}
             {!purchase && (!record || detail.items?.actions?.edit) && <DraftFields item={detail.items?.item} domain={domain} saving={saving || requestSaving}
                 setSaving={setSaving} onClose={close} onSaved={onSaved} onDraftPersisted={onDraftPersisted}
                 handleSessionError={handleSessionError} workspace={workspace}

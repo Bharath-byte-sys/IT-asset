@@ -12,6 +12,13 @@ function displayed(value) {
     return String(value);
 }
 
+export function displayedDate(value) {
+    if (!value) return '—';
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return '—';
+    return new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short', timeZone: 'UTC' }).format(date) + ' UTC';
+}
+
 export function AuditDetailsDialog({ entry, onClose }) {
     const dialog = useRef(null);
     const titleId = useId();
@@ -31,6 +38,8 @@ export function AuditDetailsDialog({ entry, onClose }) {
                 <X size={19} aria-hidden="true"/></button></div>
         <dl className="audit-dialog__metadata">
             <div><dt>User</dt><dd>{entry?.userName || 'System / unavailable'}</dd></div>
+            <div><dt>User ID</dt><dd>{entry?.userId ?? '—'}</dd></div>
+            <div><dt>Timestamp</dt><dd>{displayedDate(entry?.occurredAt)}</dd></div>
             <div><dt>Record ID</dt><dd>{entry?.recordId ?? '—'}</dd></div>
             <div><dt>IP address</dt><dd>{entry?.ipAddress || 'Not recorded'}</dd></div>
             <div><dt>Remarks</dt><dd>{entry?.remarks || '—'}</dd></div>
