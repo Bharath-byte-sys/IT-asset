@@ -10,6 +10,7 @@ const { operationalSubscriptions } = require('../subscriptions/subscription-demo
 
 const currentTerm = "TRIM(t.status) = 'current'";
 const terminal = new Set(['renewed', 'renewal_rejected', 'cancelled']);
+const replaceable = new Set(['renewal_rejected', 'cancelled']);
 const managedStatus = new Map([
   ['upcoming', 'upcoming'], ['review_required', 'review_required'], ['pending', 'review_required'],
   ['renewal_approved', 'renewal_approved'], ['approved', 'renewal_approved'], ['renewed', 'renewed'],
@@ -19,6 +20,14 @@ const managedStatus = new Map([
 
 function renewableSubscription(status) {
   return status === 'active' || status === 'expired';
+}
+
+// Replacement requests and approved cancellation need migration 20261211000001. Without it, the saved constraints
+// allow one managed renewal per term, so neither action is offered.
+async function renewalReplacementSupported(db) {
+  const key = await db('information_schema.statistics').whereRaw('table_schema = DATABASE()')
+    .where({ table_name: 'subscription_renewals', index_name: 'uq_sub_renewals_managed_term' }).first('expression as expression');
+  return key?.expression?.includes('renewal_rejected') === true;
 }
 
 function renewalRevision(row) {
@@ -93,10 +102,10 @@ function renewalRows(db, includeDomains) {
       'r.remarks', 'r.decision_reason as decisionReason', 'r.approval_reference as approvalReference', 'r.successor_term_id as successorTermId',
       'r.reviewed_by as reviewedBy', 'r.decision_by as decidedBy', 'r.completed_by as completedBy',
       'f.id as previousFinancialPeriodId',
-      'f.total_amount as previousCost', 'f.currency', 'f.quantity as previousQuantity',
+      'f.total_amount as previousCost', 'f.pricing_model as pricingModel', 'f.currency', 'f.quantity as previousQuantity',
       'seats.purchasedSeats', 'seats.assignedSeats', 'seats.occupiedSeats',
       db.raw('COALESCE(manager_employee.full_name, owner.full_name) AS renewalOwnerName'),
-      dateColumn(db, 't.start_date', 'startDate'),
+      dateColumn(db, 't.start_date', 'startDate'), dateColumn(db, 't.renewal_date', 'savedRenewalDate'),
       db.raw("DATE_FORMAT(r.updated_at, '%Y-%m-%d %H:%i:%s.%f') AS renewalUpdatedAt"),
       ...[['reviewed_at', 'reviewedAt'], ['decision_at', 'decidedAt'], ['completed_at', 'completedAt']].map(([column, alias]) =>
         db.raw("DATE_FORMAT(??, '%Y-%m-%dT%H:%i:%s.%fZ') AS ??", ['r.' + column, alias])));
@@ -120,8 +129,8 @@ function renewalScheduleStatus(row, asOf) {
     renewalCurrency: row.renewalCurrency?.trim().toUpperCase() ?? null };
 }
 
-function describeRenewal(row, asOf) {
-  const { isCurrentTerm, termStatus, savedRenewalStatus, renewalUpdatedAt: _updated, isDomain: domainCategory, ...data } = row;
+function describeRenewal(row, asOf, replacements = false) {
+  const { isCurrentTerm, termStatus, savedRenewalStatus, renewalUpdatedAt: _updated, isDomain: domainCategory, savedRenewalDate, ...data } = row;
   const isDomain = Number(domainCategory) === 1;
   const schedule = renewalScheduleStatus(row, asOf);
   const { current, isDemo, expired, renewalStatus, daysUntilRenewal } = schedule;
@@ -131,14 +140,21 @@ function describeRenewal(row, asOf) {
   const renewalNoticeDays = row.renewalNoticeDays == null ? null : Number(row.renewalNoticeDays);
   const reminderDue = current && !expired && !terminal.has(renewalStatus) && renewalNoticeDays != null
     && daysUntilRenewal != null && daysUntilRenewal >= 0 && daysUntilRenewal <= renewalNoticeDays;
-  const canReview = current && !isDemo && !isDomain && renewableSubscription(row.subscriptionStatus) && row.billingCycle !== 'one_time'
-    && row.renewalDate != null && (row.renewalId == null || (Number(row.workflowVersion) === 1 && renewalStatus === 'review_required'));
+  // Overdue is calculated from the saved renewal date. A term without one is never given an assumed date.
+  const overdue = current && !terminal.has(renewalStatus) && savedRenewalDate != null && savedRenewalDate < asOf;
+  const managed = Number(row.workflowVersion) === 1;
+  const editable = current && !isDemo && renewableSubscription(row.subscriptionStatus) && row.billingCycle !== 'one_time'
+    && row.renewalDate != null;
+  const canReview = editable && (row.renewalId == null || (managed && renewalStatus === 'review_required'));
+  const canRestart = editable && replacements && managed && replaceable.has(renewalStatus);
   return { ...data, ...schedule, isSample: Number(row.isSample) === 1, savedRenewalStatus, ...(isDomain && { isDomain }),
     currency: row.currency?.trim().toUpperCase() ?? null,
     purchasedSeats, assignedSeats, occupiedSeats, pendingSeats: purchasedSeats == null ? null : occupiedSeats - assignedSeats,
     expectedSeats: row.expectedSeats == null ? null : Number(row.expectedSeats),
-    renewalNoticeDays, reminderDue, canReview, canDecide: false, canComplete: false,
-    canCancel: canReview && renewalStatus === 'review_required', revision: renewalRevision(row) };
+    renewalNoticeDays, reminderDue, overdue, canReview, canRestart, canDecide: false, canComplete: false,
+    canCancel: (canReview && renewalStatus === 'review_required')
+      || (editable && replacements && managed && renewalStatus === 'renewal_approved'),
+    revision: renewalRevision(row) };
 }
 
 function dueWithin(row, days) {
@@ -217,9 +233,24 @@ async function readRenewalCalendar(db, filters = {}, asOf, { scheduleOnly = fals
   return { asOf, rows: selected, summary };
 }
 
-async function readRenewalTerm(db, termId, asOf, { includeDomains = false } = {}) {
-  const row = await renewalRows(db, includeDomains).where('t.id', termId).first();
-  return row && describeRenewal(row, asOf ?? await renewalDate(db));
+async function readRenewalTerm(db, termId, asOf) {
+  const row = await renewalRows(db, true).where('t.id', termId).first();
+  return row && describeRenewal(row, asOf ?? await renewalDate(db), await renewalReplacementSupported(db));
 }
 
-module.exports = { readRenewalCalendar, readRenewalTerm, renewalDate, renewableSubscription };
+// Finalized requests for the same term, newest first. Each keeps its own quote, decision and approval request.
+async function readPreviousRenewals(db, row) {
+  if (row.renewalId == null) return [];
+  const rows = await db('subscription_renewals as r')
+    .leftJoin('approval_requests as a', 'a.id', db('approval_requests as latest').whereColumn('latest.renewal_id', 'r.id')
+      .max('latest.id'))
+    .where({ 'r.subscription_term_id': row.termId, 'r.workflow_version': 1 }).where('r.id', '<', row.renewalId)
+    .orderBy('r.id', 'desc')
+    .select('r.id as renewalId', 'r.renewal_status as renewalStatus', 'r.expected_renewal_cost as expectedRenewalCost',
+      'r.renewal_currency as renewalCurrency', 'r.expected_seats as expectedSeats', 'r.decision_reason as decisionReason',
+      db.raw("DATE_FORMAT(r.decision_at, '%Y-%m-%dT%H:%i:%s.%fZ') AS decidedAt"),
+      'a.id as approvalRequestId', 'a.requester_user_id as requesterId');
+  return rows;
+}
+
+module.exports = { readPreviousRenewals, readRenewalCalendar, readRenewalTerm, renewalDate, renewableSubscription };

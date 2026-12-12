@@ -5,7 +5,7 @@ import { approvalMoney } from '../approvals/approval-presentation.js';
 
 const moneyPattern = '[0-9]{1,12}([.][0-9]{1,2})?';
 
-export function readRenewalCompletion(data, revision) {
+export function readRenewalCompletion(data, revision, domain = false) {
     const value = name => String(data.get(name) ?? '').trim();
     const billingCycle = value('billingCycle');
     const pricingModel = value('pricingModel');
@@ -14,7 +14,8 @@ export function readRenewalCompletion(data, revision) {
     const notice = value('renewalNoticeDays');
     return {
         revision, planName: value('planName'), effectiveFrom: value('effectiveFrom'),
-        endDate: value('endDate') || null, renewalDate: value('renewalDate') || null, billingCycle,
+        // A domain is recorded with one expiry and renewal date.
+        endDate: value('endDate') || null, renewalDate: value(domain ? 'endDate' : 'renewalDate') || null, billingCycle,
         currency, pricingModel, purchasedQuantity: Number(value('purchasedQuantity')),
         [priceKey]: value(priceKey), verified: data.has('verified'), reason: value('reason'),
         ...(value('maximumAllowedUsers') && { maximumAllowedUsers: Number(value('maximumAllowedUsers')) }),
@@ -29,28 +30,30 @@ export function readRenewalCompletion(data, revision) {
 
 export function RenewalCompletionFields({ item, disabled }) {
     const [billingCycle, setBillingCycle] = useState(item.billingCycle ?? '');
-    const [pricingModel, setPricingModel] = useState('per_seat');
+    const [pricingModel, setPricingModel] = useState(item.isDomain || item.pricingModel === 'fixed' || item.expectedSeats === 0 ? 'fixed' : 'per_seat');
     const approvedCurrency = item.renewalCurrency ?? '';
     const today = new Date().toISOString().slice(0, 10);
     const recurring = billingCycle && billingCycle !== 'one_time';
+    const domain = item.isDomain === true;
     return <fieldset className="subscription-form-fields" disabled={disabled}>
         <p>Use the signed renewal terms. The new cost, currency, and quantity must match the approved quote.</p>
         <p>Approved total {approvalMoney(item.expectedRenewalCost, approvedCurrency)} · {item.expectedSeats ?? '—'} seats</p>
-        <label>Renewed plan
-            <input name="planName" maxLength={255} defaultValue={item.planName ?? ''} required autoFocus/>
+        <label>{domain ? 'Renewed plan (optional)' : 'Renewed plan'}
+            <input name="planName" maxLength={255} defaultValue={item.planName ?? ''} required={!domain} autoFocus/>
         </label>
         <div className="subscription-form-row">
             <label>Effective date (UTC)<input name="effectiveFrom" type="date" max={today} required/></label>
-            <label>Contract end date (optional)<input name="endDate" type="date"/></label>
+            {domain ? <label>New expiry/renewal date (UTC)<input name="endDate" type="date" required/></label>
+                : <label>Contract end date (optional)<input name="endDate" type="date"/></label>}
         </div>
         <div className="subscription-form-row">
             <label>Billing cycle
                 <select name="billingCycle" value={billingCycle} onChange={event => setBillingCycle(event.target.value)} required>
                     <option value="">Select a billing cycle</option>
-                    {subscriptionCycles.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                    {subscriptionCycles.filter(([value]) => !domain || value !== 'one_time').map(([value, label]) => <option key={value} value={value}>{label}</option>)}
                 </select>
             </label>
-            {recurring && <label>Next renewal date (UTC)<input name="renewalDate" type="date" required/></label>}
+            {recurring && !domain && <label>Next renewal date (UTC)<input name="renewalDate" type="date" required/></label>}
         </div>
         {billingCycle === 'other_multi_year' && <BillingMonthsField/>}
         <div className="subscription-form-row">
@@ -59,15 +62,15 @@ export function RenewalCompletionFields({ item, disabled }) {
             <label>Currency<input name="currency" value={approvedCurrency} readOnly required/></label>
         </div>
         <div className="subscription-form-row">
-            <label>Maximum allowed users
+            {!domain && <label>Maximum allowed users
                 <input name="maximumAllowedUsers" type="number" min={Math.max(1, item.expectedSeats ?? 1)}
                     max="4294967295" step="1"/>
-            </label>
+            </label>}
             <label>Purchase order number<input name="purchaseOrderNumber" maxLength={100}/></label>
         </div>
         <label>Pricing model
             <select name="pricingModel" value={pricingModel} onChange={event => setPricingModel(event.target.value)}>
-                <option value="per_seat">Per seat</option>
+                {!domain && <option value="per_seat">Per seat</option>}
                 <option value="fixed">Fixed price</option>
             </select>
         </label>

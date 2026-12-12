@@ -4,6 +4,7 @@ import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { ApiError } from '../../../api/client.js';
 import { vendorApi } from '../../../api/vendor.api.js';
+import { useDataRefresh } from '../../../api/data-changes.js';
 import { useAuth } from '../../auth/AuthContext.jsx';
 import { dashboardDestination, queryChoice } from '../../dashboard/dashboard-destination.js';
 import { AdminDataTable } from '../records/AdminDataTable.jsx';
@@ -83,6 +84,7 @@ function VendorDirectory({ workspace, selection, setParams }) {
         });
         return () => controller.abort();
     }, [attempt, handleSessionError, selection]);
+    useDataRefresh(() => setAttempt(current => current + 1));
 
     const rows = items.map(vendorRow)
         .filter(({ vendor, contact, values }) => (!statusFilter || statusLabel(vendor.status) === statusFilter)

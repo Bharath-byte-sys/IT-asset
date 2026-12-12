@@ -68,3 +68,5 @@
   background: var(--ui-input);
   font: inherit;
 }
+.renewal-row-note.renewal-row-overdue { color: var(--ui-danger); font-weight: 600; }
+.renewal-previous { display: grid; gap: .5rem; margin: .5rem 0 0; padding-inline-start: 1.25rem; overflow-wrap: anywhere; }

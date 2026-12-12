@@ -2,6 +2,7 @@ import { Ban, BadgeCheck, CalendarClock, CircleX, Eye, KeyRound, Users, X } from
 import { ActionIconButton } from '../../components/common/ActionIconButton.jsx';
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { licenseApi } from '../../api/license.api.js';
+import { useDataRefresh } from '../../api/data-changes.js';
 import { DEFAULT_PAGE_SIZE } from '../../components/common/usePagination.js';
 import { DashboardStatCard } from '../admin/overview/AdminOverview.jsx';
 import { AdminDataTable } from '../admin/records/AdminDataTable.jsx';
@@ -86,6 +87,7 @@ export function LicenseExitQueuePage() {
         });
         return () => controller.abort();
     }, [handleSessionError, query]);
+    useDataRefresh(reload);
 
     const loading = result?.query !== query;
     const data = loading ? null : result?.data;

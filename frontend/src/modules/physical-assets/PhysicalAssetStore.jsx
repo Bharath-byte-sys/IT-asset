@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useState, useSyncExternalStore } from 'react';
 import { createPhysicalAssetStore } from './physicalAssetService.js';
+import { useDataRefresh } from '../../api/data-changes.js';
 
 const PhysicalAssetContext = createContext(null);
 
@@ -17,5 +18,8 @@ export function usePhysicalAssets(refreshKey, canRead = true) {
         store.actions.load(controller.signal);
         return () => controller.abort();
     }, [store, enabled, canRead, refreshKey]);
+    useDataRefresh(() => {
+        if (enabled && canRead) store.actions.load();
+    });
     return { data: useSyncExternalStore(store.subscribe, store.getSnapshot), actions: store.actions };
 }

@@ -4,6 +4,7 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 're
 import { useSearchParams } from 'react-router-dom';
 import { employeesApi } from '../../../api/employees.api.js';
 import { organizationApi } from '../../../api/organization.api.js';
+import { useDataRefresh } from '../../../api/data-changes.js';
 import { DEFAULT_PAGE_SIZE } from '../../../components/common/usePagination.js';
 import { useAuth } from '../../auth/AuthContext.jsx';
 import { DashboardStatCard } from '../overview/AdminOverview.jsx';
@@ -45,6 +46,7 @@ function useEmployeeDirectory(query, handleSessionError) {
         });
         return () => controller.abort();
     }, [query, directoryVersion, handleSessionError]);
+    useDataRefresh(() => setDirectoryVersion(value => value + 1));
 
     const loading = result?.query !== query || result?.directoryVersion !== directoryVersion;
     return { data: result?.data, loading, error: !loading && result?.error, refresh: () => setDirectoryVersion(value => value + 1) };
@@ -68,7 +70,10 @@ function useOrganizationChoices(handleSessionError) {
         return () => controller.abort();
     }, [attempt, handleSessionError]);
 
-    const current = result?.attempt === attempt ? result : null;
+    useDataRefresh(() => setAttempt(value => value + 1));
+
+    // Loaded choices stay available while they are read again.
+    const current = result?.data || result?.attempt === attempt ? result : null;
     return { data: current?.data ?? emptyOrganization, error: current?.error, ready: Boolean(current?.data),
         retry: () => setAttempt(value => value + 1) };
 }

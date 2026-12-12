@@ -1,4 +1,5 @@
 import { useId, useState } from 'react';
+import { useDataRefresh } from '../../api/data-changes.js';
 import { depreciationApi } from '../../api/depreciation.api.js';
 import { DepreciationCapitalization } from './DepreciationCapitalization.jsx';
 import { DepreciationPolicies } from './DepreciationPolicies.jsx';
@@ -15,6 +16,7 @@ export function DepreciationWorkspace({ api = depreciationApi }) {
         if (next) setLatest(next);
         setRevision(current => current + 1);
     };
+    useDataRefresh(() => refresh(report));
 
     return <section className="asset-panel asset-operations-panel" aria-labelledby={heading}>
         <div className="asset-toolbar">

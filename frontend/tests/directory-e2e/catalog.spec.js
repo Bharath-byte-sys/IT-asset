@@ -776,3 +776,36 @@ test('catalog session expiry returns to login', async ({ page }) => {
     await expect(page).toHaveURL(/\/login$/);
     await expect(page.getByRole('heading', { name: 'Product catalog' })).toHaveCount(0);
 });
+
+test('a product saved with a new vendor appears at once in Products and Product Categories open in other tabs', async ({ page, context }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    const state = await useCatalogResponses(page);
+    const share = async () => {
+        const tab = await context.newPage();
+        const tabState = await useCatalogResponses(tab);
+        Object.assign(tabState, { items: state.items, products: state.products, categories: state.categories });
+        return tab;
+    };
+    const productsTab = await share();
+    const categoriesTab = await share();
+    await productsTab.goto(home + 'products');
+    await categoriesTab.goto(home + 'product-categories');
+    const softwareRow = categoriesTab.getByRole('row').filter({ hasText: 'Synthetic Software' });
+    await expect(softwareRow.getByRole('cell').nth(2)).toHaveText('1');
+    await expect(productsTab.getByRole('row').filter({ hasText: 'Synthetic Subscription Tool' })).toBeVisible();
+
+    await page.goto(home + 'vendors');
+    await page.getByRole('button', { name: 'Add Vendor', exact: true }).click();
+    const add = page.getByRole('dialog', { name: 'Add Vendor' });
+    await add.getByLabel('Vendor Name').fill('Fixture Vendor');
+    await add.getByLabel('Product Name').fill('Fixture Office Suite');
+    await add.getByLabel('Product Category').selectOption({ label: 'Synthetic Software' });
+    await add.screenshot({ path: 'test-results/add-vendor-product.png' });
+    await add.getByRole('button', { name: 'Save Vendor' }).click();
+    await expect(page.getByText('Vendor and product saved.', { exact: true })).toBeVisible();
+
+    const added = productsTab.getByRole('row').filter({ hasText: 'Fixture Office Suite' });
+    await expect(added).toContainText('Fixture Vendor');
+    await expect(added).toContainText('Synthetic Software');
+    await expect(softwareRow.getByRole('cell').nth(2)).toHaveText('2');
+});

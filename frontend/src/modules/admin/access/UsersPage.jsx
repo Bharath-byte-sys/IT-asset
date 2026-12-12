@@ -2,6 +2,7 @@ import { Eye, KeyRound, Pencil, Plus, Power, PowerOff, Search, ShieldCheck, User
 import { ActionIconButton } from '../../../components/common/ActionIconButton.jsx';
 import { useEffect, useId, useState } from 'react';
 import { userAccessApi } from '../../../api/user-access.api.js';
+import { useDataRefresh } from '../../../api/data-changes.js';
 import { PageStatus } from '../../../components/PageStatus.jsx';
 import { useApiSessionError } from '../../auth/useApiSessionError.js';
 import { useAuth } from '../../auth/AuthContext.jsx';
@@ -70,6 +71,7 @@ export function UsersPage() {
         });
         return () => controller.abort();
     }, [attempt, filters, handleSessionError]);
+    useDataRefresh(() => setAttempt(value => value + 1));
 
     function filter(name, value) {
         setFilters(previous => ({ ...previous, [name]: value, page: 1 }));

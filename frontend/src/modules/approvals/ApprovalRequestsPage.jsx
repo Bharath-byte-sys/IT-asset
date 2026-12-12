@@ -3,6 +3,7 @@ import { ActionIconButton } from '../../components/common/ActionIconButton.jsx';
 import { useEffect, useId, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { approvalsApi } from '../../api/approvals.api.js';
+import { useDataRefresh } from '../../api/data-changes.js';
 import { DEFAULT_PAGE_SIZE } from '../../components/common/usePagination.js';
 import { DashboardStatCard } from '../admin/overview/AdminOverview.jsx';
 import { AdminDataTable } from '../admin/records/AdminDataTable.jsx';
@@ -107,6 +108,7 @@ export function ApprovalRequestsPage({ workspace }) {
         });
         return () => controller.abort();
     }, [handleSessionError, query, revision]);
+    useDataRefresh(refresh);
 
     function openRequest(id, button) {
         trigger.current = button ?? null;

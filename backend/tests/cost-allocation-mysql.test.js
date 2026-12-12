@@ -87,7 +87,7 @@ async function seedSchema(db) {
     subscriptions: ', department_id INT UNSIGNED, division_id INT UNSIGNED, buh_id INT UNSIGNED, ' +
       'product_id INT UNSIGNED, vendor_id INT UNSIGNED, ' +
       'subscription_reference_id VARCHAR(100), subscription_name VARCHAR(255), status VARCHAR(30), pricing_model VARCHAR(30), internal_notes TEXT',
-    employees: ', employee_code VARCHAR(80), full_name VARCHAR(200), department_id INT UNSIGNED, is_active BOOLEAN DEFAULT TRUE',
+    employees: ', employee_code VARCHAR(80), full_name VARCHAR(200), department_id INT UNSIGNED, is_active BOOLEAN DEFAULT TRUE, exit_date DATE NULL',
     products: ', category_id INT UNSIGNED, vendor_id INT UNSIGNED, product_name VARCHAR(255)',
     vendors: ', vendor_name VARCHAR(255)',
     product_categories: ', category_name VARCHAR(100)',
@@ -795,6 +795,208 @@ test('isolated MySQL preserves legacy allocations and enforces transactional ver
           await fixture.raw('SET timestamp = DEFAULT');
         }
       }));
+
+    await t.test('five purchased seats stay unattributed until assigned, then follow dated assignments, transfers and revocations', async () => {
+      const { allocate, revoke } = require('../src/modules/licenses/license-allocation-mutations.js');
+      const rollback = new Error('discard seat lifecycle fixture');
+      await assert.rejects(db.transaction(async fixture => {
+        const setClock = date => fixture.raw('SET timestamp = ?', [Date.parse(date + 'T13:00:00Z') / 1000]);
+        const [fixedId, seatId, equalId] = [501, 502, 503];
+        const [engineer, analyst] = [501, 502];
+        try {
+          await setClock('2026-12-01');
+          const contracts = [[fixedId, 'fixed'], [seatId, 'per_seat'], [equalId, 'fixed']];
+          await fixture('license_types').insert({ id: 501, name: 'Fixture lifecycle seat', code: 'FIX-LIFECYCLE', is_exclusive: false });
+          for (const [id, pricing_model] of contracts) {
+            await fixture('subscriptions').insert({ id, product_id: 1, status: 'active', pricing_model });
+            await fixture('subscription_terms').insert({ id, subscription_id: id, billing_cycle: 'monthly' });
+            await fixture('subscription_financial_history').insert({ id, subscription_term_id: id, currency: 'INR', pricing_model,
+              quantity: 5, total_amount: '3100.00', monthly_equivalent: '3100.00', effective_from: '2026-12-01' });
+            await fixture('subscription_license_pools').insert({ id, subscription_id: id, license_type_id: 501, purchased_quantity: 5 });
+          }
+          await fixture('employees').insert([engineer, analyst].map(id => ({
+            id, employee_code: 'FIX-LIFE-' + id, full_name: 'Lifecycle employee ' + id, department_id: id === engineer ? 1 : 2 })));
+          const membership = (employee_id, departmentId, effective_from) => ({
+            employee_id, department_id: departmentId, division_id: departmentId, buh_id: departmentId,
+            department_name: departmentId === 1 ? 'Engineering' : 'IT', division_name: 'Division ' + departmentId,
+            buh_label: 'BUH ' + departmentId, effective_from, source: 'baseline' });
+          await fixture('employee_organization_history').insert([
+            membership(engineer, 1, '2026-12-01'), membership(analyst, 2, '2026-12-01')]);
+
+          const service = createCostAllocationService({ database: () => fixture });
+          const targets = [{ departmentId: 1 }, { departmentId: 2 }];
+          await service.addRule(String(fixedId), { method: 'license_based', targets, effectiveFrom: '2026-12-01' }, '1');
+          await service.addRule(String(seatId), { method: 'seat_based', targets: [], effectiveFrom: '2026-12-01' }, '1');
+          await service.addRule(String(equalId), { method: 'equal', targets, effectiveFrom: '2026-12-01' }, '1');
+          async function cost(id, month = '2026-12') {
+            const result = await service.preview(String(id), { month, recognitionMethod: 'calendar_days' });
+            const [total] = result.totals;
+            assert.equal(total.reconciled, true);
+            assert.equal(total.recognizedAmount, '3100.00');
+            return { departments: result.rollups.departments.map(row => [row.id, row.amount]),
+              unused: total.unusedAmount, unattributed: total.unattributedAmount,
+              seats: [result.seatSnapshot.purchased, result.seatSnapshot.allocated], codes: result.issues.map(issue => issue.code) };
+          }
+          const assign = (poolId, employeeId, date) => allocate(fixture, { poolId, employeeId, actorUserId: 1,
+            reason: 'fixture', notes: null, allocationDate: null, effectiveDate: date, expiryDate: null });
+
+          await setClock('2026-12-05');
+          const empty = await cost(fixedId);
+          assert.deepEqual([empty.departments, empty.unused, empty.unattributed, empty.seats], [[], '0.00', '3100.00', [5, 0]]);
+          assert.ok(empty.codes.includes('NO_RECORDED_SEAT_USAGE'));
+          // Five observed days × five unused seats; the 26 future days are not assumed unused.
+          const emptySeats = await cost(seatId);
+          assert.deepEqual([emptySeats.departments, emptySeats.unused, emptySeats.unattributed], [[], '500.00', '2600.00']);
+          const equal = await cost(equalId);
+          assert.deepEqual([equal.departments, equal.unattributed, equal.seats], [[[1, '1550.00'], [2, '1550.00']], '0.00', [5, 0]]);
+
+          // A successful assignment changes the next calculation; revoking it on the same day restores zero usage.
+          const temporary = await assign(fixedId, engineer, '2026-12-05');
+          const assigned = await cost(fixedId);
+          assert.deepEqual(assigned.departments.map(([id]) => id), [1]);
+          assert.deepEqual(assigned.seats, [5, 1]);
+          await revoke(fixture, { id: temporary, actorUserId: 1, reason: 'fixture', revocationDate: '2026-12-05' });
+          assert.deepEqual(await cost(fixedId), empty);
+
+          const open = {};
+          await setClock('2026-12-11');
+          for (const id of [fixedId, seatId]) await assign(id, engineer, '2026-12-11');
+          await setClock('2026-12-16');
+          for (const id of [fixedId, seatId]) open[id] = await assign(id, analyst, '2026-12-16');
+          // The engineer moves to IT; earlier seat-days must stay with Engineering.
+          await setClock('2026-12-21');
+          await fixture('employee_organization_history').where({ employee_id: engineer }).whereNull('effective_to')
+            .update({ effective_to: '2026-12-21' });
+          await fixture('employee_organization_history').insert({ ...membership(engineer, 2, '2026-12-21'), source: 'transfer', reason: 'fixture', actor_user_id: 1 });
+          await setClock('2026-12-26');
+          for (const id of [fixedId, seatId]) {
+            await revoke(fixture, { id: open[id], actorUserId: 1, reason: 'fixture', revocationDate: '2026-12-26' });
+          }
+
+          // Seat-days: Engineering 10 (11–20 Dec); IT 11 after the transfer (21–31 Dec) + 10 (16–25 Dec).
+          await setClock('2027-01-05');
+          const fixedCost = await cost(fixedId);
+          assert.deepEqual([fixedCost.departments, fixedCost.unused, fixedCost.unattributed],
+            [[[1, '1000.00'], [2, '2100.00']], '0.00', '0.00']);
+          const seatCost = await cost(seatId);
+          assert.deepEqual([seatCost.departments, seatCost.unused, seatCost.unattributed],
+            [[[1, '200.00'], [2, '420.00']], '2480.00', '0.00']);
+          assert.deepEqual((await cost(equalId)).departments, equal.departments);
+
+          // A later rule version leaves the completed month unchanged.
+          await service.addRule(String(fixedId), { method: 'equal', targets, effectiveFrom: '2027-01-01', supersedeCurrent: true }, '1');
+          assert.deepEqual((await cost(fixedId)).departments, fixedCost.departments);
+          assert.deepEqual((await cost(fixedId, '2027-01')).departments, [[1, '1550.00'], [2, '1550.00']]);
+          assert.equal((await service.ledger(String(fixedId), { month: '2026-12' })).status, 'unposted');
+        } finally {
+          await fixture.raw('SET timestamp = DEFAULT');
+        }
+        throw rollback;
+      }), error => {
+        if (error !== rollback) throw error;
+        return true;
+      });
+      assert.equal(await db('subscriptions').whereIn('id', [501, 502, 503]).first('id'), undefined);
+    });
+
+    await t.test('partial months use calendar days and dated seats across assignments, transfers, revocations and price changes', async () => {
+      const { allocate, revoke } = require('../src/modules/licenses/license-allocation-mutations.js');
+      const rollback = new Error('discard partial month fixture');
+      await assert.rejects(db.transaction(async fixture => {
+        const setClock = date => fixture.raw('SET timestamp = ?', [Date.parse(date + 'T13:00:00Z') / 1000]);
+        const [seatId, usageId, aprilId, februaryId, leapId] = [511, 512, 513, 514, 515];
+        const [engineer, analyst] = [511, 512];
+        const service = createCostAllocationService({ database: () => fixture });
+        const period = (id, monthly, from, to = null) => fixture('subscription_financial_history').insert({
+          subscription_term_id: id, currency: 'INR', pricing_model: id === usageId ? 'fixed' : 'per_seat', quantity: 5,
+          total_amount: monthly, monthly_equivalent: monthly, effective_from: from, effective_to: to });
+        async function open(id, monthly, from, to) {
+          await setClock(from);
+          const pricing_model = id === usageId ? 'fixed' : 'per_seat';
+          await fixture('subscriptions').insert({ id, product_id: 1, status: 'active', pricing_model });
+          await fixture('subscription_terms').insert({ id, subscription_id: id, billing_cycle: 'monthly' });
+          await period(id, monthly, from, to);
+          await fixture('subscription_license_pools').insert({ id, subscription_id: id, license_type_id: 511, purchased_quantity: 5 });
+          await service.addRule(String(id), id === usageId
+            ? { method: 'license_based', targets: [{ departmentId: 1 }, { departmentId: 2 }], effectiveFrom: from }
+            : { method: 'seat_based', targets: [], effectiveFrom: from }, '1');
+        }
+        const assign = (poolId, employeeId, date) => allocate(fixture, { poolId, employeeId, actorUserId: 1,
+          reason: 'fixture', notes: null, allocationDate: null, effectiveDate: date, expiryDate: null });
+        async function cost(id, month) {
+          const result = await service.preview(String(id), { month, recognitionMethod: 'calendar_days' });
+          const [total] = result.totals;
+          const cents = value => BigInt(value.replace('.', ''));
+          assert.equal(total.reconciled, true);
+          assert.equal(cents(total.allocatedAmount) + cents(total.unusedAmount) + cents(total.pendingAmount)
+            + cents(total.unattributedAmount), cents(total.recognizedAmount));
+          return { recognized: total.recognizedAmount, departments: result.rollups.departments.map(row => [row.id, row.amount]),
+            unused: total.unusedAmount, unattributed: total.unattributedAmount };
+        }
+        try {
+          await setClock('2026-12-12');
+          await fixture('license_types').insert({ id: 511, name: 'Fixture partial seat', code: 'FIX-PARTIAL', is_exclusive: false });
+          await fixture('employees').insert([engineer, analyst].map(id => ({
+            id, employee_code: 'FIX-PART-' + id, full_name: 'Partial employee ' + id, department_id: id === engineer ? 1 : 2 })));
+          const membership = (employee_id, departmentId, effective_from) => ({
+            employee_id, department_id: departmentId, division_id: departmentId, buh_id: departmentId,
+            department_name: departmentId === 1 ? 'Engineering' : 'IT', division_name: 'Division ' + departmentId,
+            buh_label: 'BUH ' + departmentId, effective_from, source: 'baseline' });
+          await fixture('employee_organization_history').insert([
+            membership(engineer, 1, '2026-12-12'), membership(analyst, 2, '2026-12-12')]);
+
+          await open(seatId, '3100.00', '2026-12-12', '2026-12-20');
+          await period(seatId, '1000.00', '2026-12-21');
+          await open(usageId, '3100.00', '2026-12-12');
+          const held = {};
+          await setClock('2026-12-15');
+          for (const id of [seatId, usageId]) await assign(id, engineer, '2026-12-15');
+          await setClock('2026-12-18');
+          for (const id of [seatId, usageId]) held[id] = await assign(id, analyst, '2026-12-18');
+          await setClock('2026-12-24');
+          await fixture('employee_organization_history').where({ employee_id: engineer }).whereNull('effective_to')
+            .update({ effective_to: '2026-12-24' });
+          await fixture('employee_organization_history').insert({ ...membership(engineer, 2, '2026-12-24'),
+            source: 'transfer', reason: 'fixture', actor_user_id: 1 });
+          await setClock('2026-12-28');
+          for (const id of [seatId, usageId]) {
+            await revoke(fixture, { id: held[id], actorUserId: 1, reason: 'fixture', revocationDate: '2026-12-28' });
+          }
+
+          await setClock('2027-01-05');
+          // 12-20 Dec: 900.00 over 45 seat-days (Eng 6, IT 3). 21-31 Dec: 354.84 over 55 (Eng 3, IT 8 + 7).
+          assert.deepEqual(await cost(seatId, '2026-12'), { recognized: '1254.84',
+            departments: [[1, '139.36'], [2, '156.77']], unused: '958.71', unattributed: '0.00' });
+          // 12-31 Dec = 20 of 31 days. Dated usage is Eng 9 and IT 18 seat-days.
+          assert.deepEqual(await cost(usageId, '2026-12'), { recognized: '2000.00',
+            departments: [[1, '666.67'], [2, '1333.33']], unused: '0.00', unattributed: '0.00' });
+
+          // 12-28 Feb 2027 = 17 of 28 days.
+          await open(februaryId, '2800.00', '2027-02-12');
+          await setClock('2027-03-02');
+          assert.deepEqual(await cost(februaryId, '2027-02'), { recognized: '1700.00', departments: [], unused: '1700.00', unattributed: '0.00' });
+
+          // 12-30 Apr = 19 of 30 days; the seat is charged only for its 16 days from 15 Apr.
+          await open(aprilId, '3000.00', '2027-04-12');
+          await setClock('2027-04-15');
+          await assign(aprilId, engineer, '2027-04-15');
+          await setClock('2027-05-03');
+          assert.deepEqual(await cost(aprilId, '2027-04'), { recognized: '1900.00',
+            departments: [[2, '320.00']], unused: '1580.00', unattributed: '0.00' });
+
+          // 12-29 Feb 2028 = 18 of 29 days.
+          await open(leapId, '2900.00', '2028-02-12');
+          await setClock('2028-03-02');
+          assert.deepEqual(await cost(leapId, '2028-02'), { recognized: '1800.00', departments: [], unused: '1800.00', unattributed: '0.00' });
+        } finally {
+          await fixture.raw('SET timestamp = DEFAULT');
+        }
+        throw rollback;
+      }), error => {
+        if (error !== rollback) throw error;
+        return true;
+      });
+    });
 
     await t.test('license utilization reports shared assignments by effective organization and exports the same whole-pool rows', async () => {
       const { Workbook } = require('exceljs');

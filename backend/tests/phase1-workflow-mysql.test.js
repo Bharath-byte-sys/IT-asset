@@ -322,11 +322,11 @@ async function verifyWorkflow(db, fixture) {
   const extraType = await setup.createType({ code: 'PHASE1-EXTRA', name: 'Fixture Additional Seat', isExclusive: false });
   await approvals.saveSettings(admin, { mode: 'always_required', approverUserIds: [admin.id], expectedRevision: null });
 
-  async function approvePurchase(name, purchasedQuantity, unitPrice, departmentId = null, currency = 'USD') {
+  async function approvePurchase(name, purchasedQuantity, unitPrice, departmentId = null, currency = 'USD', ownerId = manager.employeeId) {
     const options = { userId: manager.id, nonDomainOnly: true };
     const draft = await subscriptions.createDraft({ subscriptionName: name, vendorId: vendor.id, productId: product.id,
       billingCycle: 'monthly', scopeType: departmentId ? 'department' : 'organization', scopeId: departmentId,
-      ownerEmployeeId: manager.employeeId, responsibleManagerUserId: manager.id, startDate: start, billingStartDate: start }, options);
+      ownerEmployeeId: ownerId, responsibleManagerUserId: manager.id, startDate: start, billingStartDate: start }, options);
     const saved = await subscriptions.get(draft.id, options);
     const planName = `${name} plan`;
     const pending = await approvals.submitSubscription(manager, draft.id, { revision: saved.revision, planName,
@@ -351,7 +351,9 @@ async function verifyWorkflow(db, fixture) {
 
   const main = await approvePurchase('Fixture shared purchase', 20, '500');
   assert.equal(main.period.total_amount, '10000.00');
-  const secondary = await approvePurchase('Fixture secondary purchase', 1, '10', South.departmentId, 'INR');
+  // A department-scoped purchase needs an owner from that department.
+  const { SouthOwner } = await newEmployees(db, ['SouthOwner'], South.departmentId);
+  const secondary = await approvePurchase('Fixture secondary purchase', 1, '10', South.departmentId, 'INR', SouthOwner);
   assert.equal(secondary.period.total_amount, '10.00');
   assert.deepEqual(await db('subscriptions').where('product_id', product.id).orderBy('id').pluck('id'),
     [main.subscription.id, secondary.subscription.id]);

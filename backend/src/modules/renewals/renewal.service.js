@@ -13,7 +13,8 @@ const { dateColumn } = require('../finance/financial-read.service.js');
 const { isBillingCycle, readSubscriptionId } = require('../subscriptions/subscription-draft.validation.js');
 const { appendFinancialPeriod, closeOpenFinancialPeriod } = require('../subscriptions/subscription-financial.repository.js');
 const { readRenewalCalendar, readRenewalTerm, renewalDate, renewableSubscription } = require('./renewal.repository.js');
-const { buildRenewalApprovalSnapshot, findRenewalApproval, hideRenewalDecision, renewalApprovalReference, renewalApprovalView,
+const { buildRenewalApprovalSnapshot, findRenewalApproval, hideRenewalDecision, previousRenewalView, readRenewalCancellation, renewalApprovalReference,
+  renewalApprovalView,
 } = require('./renewal-approval.integration.js');
 
 const states = new Set(['upcoming', 'review_required', 'renewal_approved', 'renewed', 'renewal_rejected', 'cancelled', 'expired']);
@@ -171,7 +172,7 @@ function readCompletion(body) {
   }
   return { revision: revision(body.revision), effectiveFrom, endDate, nextRenewal, billingCycle, currency: code,
     purchasedQuantity, autoRenewal, notice, maximumAllowedUsers, purchaseOrderNumber,
-    planName: text(body.planName, 255, 'the renewed plan'),
+    planName: text(body.planName, 255, 'the renewed plan', true),
     reason: text(body.reason, 246, 'a renewal reason'), amounts, metadata };
 }
 
@@ -221,6 +222,20 @@ async function checkLockedExpenditure(trx, row, input) {
   if (saved || older) throw conflict('The effective period includes posted expenditure.', 'RENEWAL_EXPENDITURE_LOCKED');
 }
 
+// An approved quote is permanent, so refuse seats that its completion could never map to the saved pools.
+async function checkExpectedSeats(trx, row, expectedSeats) {
+  const pools = await trx('subscription_license_pools').where({ subscription_id: row.subscriptionId, status: 'active' })
+    .select('purchased_quantity');
+  const total = pools.reduce((sum, pool) => sum + Number(pool.purchased_quantity), 0);
+  if (!pools.length && expectedSeats !== 0) {
+    throw invalid('This subscription has no license pool. Enter 0 expected seats.');
+  }
+  if (pools.length === 1 && expectedSeats === 0) throw invalid('Enter at least one expected seat for this license pool.');
+  if (pools.length > 1 && expectedSeats !== total) {
+    throw invalid('This subscription uses several license pools. Keep the expected seats at ' + total + '.');
+  }
+}
+
 async function checkCapacity(trx, pools, prior, input) {
   const active = pools.filter(pool => pool.status === 'active');
   const total = active.reduce((sum, pool) => sum + Number(pool.purchased_quantity), 0);
@@ -242,7 +257,21 @@ async function checkCapacity(trx, pools, prior, input) {
   }
 }
 
+function checkRenewedTerm(row, input) {
+  if (!row.isDomain) {
+    if (!input.planName) throw invalid('Enter the renewed plan with up to 255 characters.');
+    return;
+  }
+  // A domain is a fixed-price registration without seats, and its expiry drives the existing lifecycle.
+  if (input.metadata.pricing_model !== 'fixed' || input.purchasedQuantity !== 0 || input.maximumAllowedUsers != null) {
+    throw invalid('Use a fixed price without seats for a domain renewal.');
+  }
+  if (input.billingCycle === 'one_time') throw invalid('Select a recurring billing cycle for the domain renewal.');
+  if (input.endDate == null) throw invalid('Enter the new domain expiry date.');
+}
+
 async function postSuccessor(trx, row, pools, input, actor, today) {
+  checkRenewedTerm(row, input);
   if (input.effectiveFrom > today || (row.startDate && input.effectiveFrom <= row.startDate)) {
     throw invalid('The effective date must follow the prior term start and be on or before today in UTC.');
   }
@@ -325,7 +354,8 @@ async function applyRenewalDecision(trx, { request, outcome, actorUserId, remark
 }
 
 async function readApprovalView(db, row, principal) {
-  return renewalApprovalView(row, await findRenewalApproval(db, row), principal);
+  return { ...renewalApprovalView({ ...row, ...await readRenewalCancellation(db, row) }, await findRenewalApproval(db, row), principal),
+    previousRenewals: await previousRenewalView(db, row, principal) };
 }
 
 function createRenewalService({ database = getDatabase } = {}) {
@@ -362,7 +392,7 @@ function createRenewalService({ database = getDatabase } = {}) {
     async detail(rawTermId, principal) {
       const termId = readSubscriptionId(rawTermId);
       return safe(async db => {
-        const row = await readRenewalTerm(db, termId, undefined, { includeDomains: true });
+        const row = await readRenewalTerm(db, termId);
         if (!row) throw notFound();
         return readApprovalView(db, row, principal);
       }, true);
@@ -380,13 +410,15 @@ function createRenewalService({ database = getDatabase } = {}) {
       const { revision: token, ...quote } = readReview(body);
       return safe(async trx => {
         const { row } = await lockRenewal(trx, termId, token);
-        if (!row.canReview) throw conflict('This renewal cannot enter review.', 'RENEWAL_NOT_EDITABLE');
+        if (!row.canReview && !row.canRestart) throw conflict('This renewal cannot enter review.', 'RENEWAL_NOT_EDITABLE');
         if ((await findRenewalApproval(trx, row))?.status === 'pending') {
           throw conflict('This renewal quote is locked while its request is pending.', 'RENEWAL_APPROVAL_PENDING');
         }
+        await checkExpectedSeats(trx, row, quote.expected_seats);
         const values = { ...quote, reviewed_by: actor, reviewed_at: trx.raw('UTC_TIMESTAMP(3)') };
         let renewalId = row.renewalId;
-        if (renewalId == null) {
+        // A finalized request stays unchanged. Its replacement is a new row for the same term.
+        if (renewalId == null || row.canRestart) {
           [renewalId] = await trx('subscription_renewals').insert({ ...values, subscription_term_id: termId,
             renewal_date: row.renewalDate, renewal_status: 'review_required', workflow_version: 1 });
         } else {
@@ -394,9 +426,9 @@ function createRenewalService({ database = getDatabase } = {}) {
             workflow_version: 1 }).update(values);
           if (updated !== 1) throw conflict('The renewal review changed.');
         }
-        await writeAuditEvent(trx, { actorUserId: actor, module: 'renewals', action: 'renewal_review_saved',
+        await writeAuditEvent(trx, { actorUserId: actor, module: 'renewals', action: row.canRestart ? 'renewal_request_replaced' : 'renewal_review_saved',
           recordId: renewalId,
-          previousValues: row.renewalId == null ? null : { status: row.renewalStatus,
+          previousValues: row.renewalId == null ? null : { ...(row.canRestart && { renewalId: row.renewalId }), status: row.renewalStatus,
             expectedRenewalCost: row.expectedRenewalCost, renewalCurrency: row.renewalCurrency,
             expectedSeats: row.expectedSeats },
           newValues: { status: 'review_required', expectedRenewalCost: quote.expected_renewal_cost,
@@ -420,6 +452,7 @@ function createRenewalService({ database = getDatabase } = {}) {
         if (!renewalApprovalView(row, latest).canSubmit) {
           throw conflict('Save a renewal quote for a verified financial period before submitting.', 'RENEWAL_NOT_EDITABLE');
         }
+        await checkExpectedSeats(trx, row, row.expectedSeats);
         const request = await submitRenewalApproval(trx, {
           subscriptionId: row.subscriptionId, renewalId: row.renewalId, termId,
           snapshot: await buildRenewalApprovalSnapshot(trx, row),
@@ -439,19 +472,26 @@ function createRenewalService({ database = getDatabase } = {}) {
       }
       return safe(async trx => {
         const { row } = await lockRenewal(trx, termId, input.revision);
-        if (Number(row.workflowVersion) !== 1 || row.renewalStatus !== 'review_required') {
-          throw conflict('Only a recorded review can be decided.', 'RENEWAL_NOT_EDITABLE');
+        if (!row.canCancel) {
+          throw conflict('Only an open review or an approved renewal that is not yet completed can be cancelled.',
+            'RENEWAL_NOT_EDITABLE');
         }
         if ((await findRenewalApproval(trx, row))?.status === 'pending') {
           throw conflict('Withdraw the request in Approval Requests to unlock this quote.', 'RENEWAL_APPROVAL_PENDING');
         }
-        const updated = await trx('subscription_renewals').where({ id: row.renewalId, workflow_version: 1,
-          renewal_status: 'review_required' }).update({ renewal_status: input.decision, decision_by: actor,
-          decision_at: trx.raw('UTC_TIMESTAMP(3)'), decision_reason: input.reason });
-        if (updated !== 1) throw conflict('The renewal review changed.');
+        const approved = row.renewalStatus === 'renewal_approved';
+        // The database accepts an approved cancellation only after this immutable event names the Admin and reason.
         await writeAuditEvent(trx, { actorUserId: actor, module: 'renewals', action: 'renewal_cancelled',
-          recordId: row.renewalId, previousValues: { status: row.renewalStatus },
-          newValues: { status: input.decision }, remarks: input.reason, ipAddress: audit.ipAddress });
+          recordId: row.renewalId, previousValues: { status: row.renewalStatus,
+            ...(approved && { decidedBy: row.decidedBy, decidedAt: row.decidedAt,
+              decisionReason: row.decisionReason, approvalReference: row.approvalReference }) },
+          newValues: { status: input.decision }, remarks: input.reason, ipAddress: audit.ipAddress,
+          occurredAt: trx.raw('UTC_TIMESTAMP(3)') });
+        // An approved renewal keeps its original decision. Only its status changes.
+        const updated = await trx('subscription_renewals').where({ id: row.renewalId, workflow_version: 1,
+          renewal_status: row.renewalStatus }).update({ renewal_status: input.decision,
+          ...(!approved && { decision_by: actor, decision_at: trx.raw('UTC_TIMESTAMP(3)'), decision_reason: input.reason }) });
+        if (updated !== 1) throw conflict('The renewal review changed.');
         return readApprovalView(trx, await readRenewalTerm(trx, termId), principal);
       });
     },

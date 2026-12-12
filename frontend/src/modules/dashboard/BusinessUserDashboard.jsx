@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { getBusinessUserReport, getBusinessUserScope } from '../../api/dashboard.api.js';
 import { ApiError } from '../../api/client.js';
+import { useDataRefresh } from '../../api/data-changes.js';
 import { AdminDataTable } from '../admin/records/AdminDataTable.jsx';
 import { formatFinanceAmount, formatFinanceMoney } from '../finance/finance-presentation.js';
 import { useAuth } from '../auth/AuthContext.jsx';
@@ -172,6 +173,7 @@ function SubscriptionReport({ scope, handleSessionError, loseAccess }) {
         });
         return () => controller.abort();
     }, [appliedFilters, attempt, handleSessionError, loseAccess]);
+    useDataRefresh(() => setAttempt(current => current + 1));
 
     const hasDivisionAccess = scope.divisions.length > 0;
     const options = { divisionId: scope.divisions, departmentId: departmentOptions(scope, draftFilters.divisionId), month: monthOptions };

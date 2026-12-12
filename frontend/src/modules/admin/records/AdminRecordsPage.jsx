@@ -4,6 +4,7 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 're
 import { Link, useSearchParams } from 'react-router-dom';
 import { subscriptionApi } from '../../../api/subscription.api.js';
 import { vendorApi } from '../../../api/vendor.api.js';
+import { useDataRefresh } from '../../../api/data-changes.js';
 import { useRecordSessionError } from '../../auth/use-record-session-error.js';
 import { approvalPath } from '../../approvals/approval-presentation.js';
 import { dashboardDestination } from '../../dashboard/dashboard-destination.js';
@@ -94,6 +95,7 @@ function SubscriptionRegisterPage({ definition, workspace, filters, clearDashboa
         });
         return () => controller.abort();
     }, [filters, selection, handleSessionError, refreshCount]);
+    useDataRefresh(refresh);
 
     const loading = result?.selection !== selection;
     const error = loading ? null : result?.error;
@@ -146,6 +148,7 @@ function ConnectedRecordSelection({ definition, page, workspace }) {
         });
         return () => controller.abort();
     }, [load, subject, attempt, handleSessionError]);
+    useDataRefresh(() => setAttempt(value => value + 1));
 
     function retry() {
         setResult({ status: 'loading' });

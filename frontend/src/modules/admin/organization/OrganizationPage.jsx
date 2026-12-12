@@ -4,6 +4,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from
 import { useLocation, useSearchParams } from 'react-router-dom';
 import { ApiError } from '../../../api/client.js';
 import { organizationApi } from '../../../api/organization.api.js';
+import { useDataRefresh } from '../../../api/data-changes.js';
 import { useAuth } from '../../auth/AuthContext.jsx';
 import { adminHome } from '../admin-navigation.js';
 import { statusLabel } from '../records/subscriptionPresentation.js';
@@ -61,6 +62,7 @@ function useResources(page, handleSessionError) {
         });
         return () => controller.abort();
     }, [page, version, handleSessionError]);
+    useDataRefresh(() => setVersion(current => current + 1));
 
     function refresh() {
         setResult(current => ({ ...current, status: 'loading' }));

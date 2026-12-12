@@ -2,6 +2,7 @@ import { Download, Eye, FileClock, LoaderCircle, Search, X } from 'lucide-react'
 import { ActionIconButton } from '../../../components/common/ActionIconButton.jsx';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { auditApi } from '../../../api/audit.api.js';
+import { useDataRefresh } from '../../../api/data-changes.js';
 import { AdminDataTable } from '../records/AdminDataTable.jsx';
 import { useApiSessionError } from '../../auth/useApiSessionError.js';
 import { AuditDetailsDialog } from './AuditDetailsDialog.jsx';
@@ -58,6 +59,7 @@ export function AuditLogsPage() {
         });
         return () => controller.abort();
     }, [attempt, filters.q, filters.from, filters.to, filters.userId, filters.module, filters.action, filters.sort, filters.direction, filters.page, handleSessionError]);
+    useDataRefresh(() => setAttempt(value => value + 1));
 
     function setFilter(key, value) {
         setFilters(current => ({ ...current, [key]: value, page: 1 }));

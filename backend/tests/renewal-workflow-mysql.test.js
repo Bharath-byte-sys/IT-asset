@@ -364,6 +364,38 @@ test('isolated renewal workflows preserve previous finance, protect occupied cap
         assert.equal(renewed.item.renewalStatus, 'renewed');
         assert.equal((await trx('subscription_financial_history').where({ id: renewed.financialPeriodId }).first('total_amount')).total_amount,
           '60.00');
+
+        // A fixed-price service without license pools can only be renewed with 0 seats; an approved quote cannot be edited.
+        const [seatlessId] = await trx('subscriptions').insert({ subscription_name: 'Seatless Fixture', vendor_id: vendor,
+          product_id: product, status: 'active', owner_employee_id: owner, responsible_it_manager_user_id: actor });
+        const [seatlessTermId] = await trx('subscription_terms').insert({ subscription_id: seatlessId, billing_cycle: 'monthly',
+          start_date: prior, billing_start_date: prior, renewal_date: today });
+        const [seatlessPeriodId] = await trx('subscription_financial_history').insert({ subscription_term_id: seatlessTermId,
+          currency: 'INR', pricing_model: 'fixed', quantity: 0, total_amount: '1416.00', monthly_equivalent: '1200.00',
+          effective_from: prior });
+        const seatless = await operator.detail(seatlessTermId);
+        assert.deepEqual([seatless.purchasedSeats, seatless.pricingModel, seatless.canReview], [null, 'fixed', true]);
+        const seatlessQuote = { revision: seatless.revision, expectedRenewalCost: '1534.00', renewalCurrency: 'INR' };
+        await assert.rejects(operator.review(seatlessTermId, { ...seatlessQuote, expectedSeats: 1 }, actor),
+          { code: 'INVALID_RENEWAL_INPUT', message: /Enter 0 expected seats/u });
+        const pooled = await operator.detail(sixty.termId);
+        await assert.rejects(operator.review(sixty.termId, { ...seatlessQuote, revision: pooled.revision, expectedSeats: 0 }, actor),
+          { code: 'INVALID_RENEWAL_INPUT' });
+        const seatlessReview = await operator.review(seatlessTermId, { ...seatlessQuote, expectedSeats: 0 }, actor);
+        const seatlessRequest = await operator.submit(seatlessTermId, { revision: seatlessReview.revision }, actor);
+        await approvals.decide(adminUser, seatlessRequest.approvalRequestId, 'approve', { remarks: null });
+        const seatlessRenewed = await operator.complete(seatlessTermId, {
+          revision: (await operator.detail(seatlessTermId)).revision, verified: true, planName: 'Seatless renewal',
+          billingCycle: 'monthly', effectiveFrom: today, endDate: null, renewalDate: '2026-12-27', currency: 'INR',
+          pricingModel: 'fixed', purchasedQuantity: 0, fixedPrice: '1300.00', taxPercentage: '18', reason: 'Verified seatless renewal',
+        }, approver);
+        const seatlessPeriods = await trx('subscription_financial_history').whereIn('id', [seatlessPeriodId, seatlessRenewed.financialPeriodId])
+          .orderBy('id').select('total_amount', 'pricing_model', trx.raw("DATE_FORMAT(effective_from, '%Y-%m-%d') AS startsOn"),
+            trx.raw("DATE_FORMAT(effective_to, '%Y-%m-%d') AS endsOn"));
+        assert.deepEqual(seatlessPeriods, [
+          { total_amount: '1416.00', pricing_model: 'fixed', startsOn: prior, endsOn: '2026-11-26' },
+          { total_amount: '1534.00', pricing_model: 'fixed', startsOn: today, endsOn: null },
+        ]);
         await assert.rejects(migration.down(trx), /Cannot remove saved renewal workflows/u);
         assert.equal(Number((await trx('subscription_invoices').count('* as total').first()).total), 0);
       } finally {

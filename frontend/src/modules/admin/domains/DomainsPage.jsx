@@ -1,6 +1,7 @@
 import { FolderOpen, LoaderCircle, Plus } from 'lucide-react';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { domainsApi } from '../../../api/subscription.api.js';
+import { useDataRefresh } from '../../../api/data-changes.js';
 import { DEFAULT_PAGE_SIZE } from '../../../components/common/usePagination.js';
 import { AdminDataTable } from '../records/AdminDataTable.jsx';
 import { RecordActions, SearchBar, useRecordSessionError } from '../records/AdminRecordsPage.jsx';
@@ -149,6 +150,7 @@ export function DomainsPage({ workspace }) {
         });
         return () => controller.abort();
     }, [handleSessionError, query]);
+    useDataRefresh(refresh);
 
     const loading = result?.query !== query;
     const error = loading ? null : result?.error;

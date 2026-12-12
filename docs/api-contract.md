@@ -148,10 +148,19 @@ existing Admin monitoring grant. Business Users have dashboard access.
 | --- | --- |
 | `GET /renewals` | Saved renewal and expiry dates, 7/15/30/60-day windows, expired and auto-renewal filters, and pagination. |
 | `GET /renewals/terms/:termId` | Current term or renewal history with the attached approval request where authorized. |
-| `POST /renewals/terms/:termId/review` | Start or update a review with a quote, currency, quantity, and current revision token. |
+| `POST /renewals/terms/:termId/review` | Start or update a review with a quote, currency, quantity, and current revision token. After a rejected or cancelled renewal (`canRestart`), it saves a new linked request and leaves the finalized one unchanged. |
 | `POST /renewals/terms/:termId/submit` | Submit the saved quote to the shared approval workflow. |
-| `POST /renewals/terms/:termId/decision` | Cancel an eligible review. Submitted requests use the shared Approval Requests decision routes. |
+| `POST /renewals/terms/:termId/decision` | Admin cancellation of an open review, or of an approved renewal that is not completed. Submitted requests use the shared Approval Requests decision routes. |
 | `POST /renewals/terms/:termId/complete` | Confirm the linked approved quote and create a successor term and financial period in one transaction. |
+
+Domains use the same routes with 0 expected seats, a fixed price, an optional plan name and a required new expiry date.
+`overdue` is calculated: the saved term renewal date has passed and the renewal is not renewed, rejected or cancelled.
+It never changes a status and is false when no renewal date is saved. `previousRenewals` lists finalized requests for the term.
+
+New linked requests and approved cancellation need migration `20261211000001_allow_renewal_replacement_requests.cjs`.
+It changes one unique key and one trigger, with no new table or column. Until it is applied, neither action is offered.
+Cancelling an approved renewal keeps its original approver, time, reason and approval reference. `cancellationReason` and
+`cancelledAt` come from the immutable `renewal_cancelled` audit event, which the database requires from an active Admin.
 
 Renewal writes require a full session, the allowed Origin and CSRF. Configured
 eligible Admins decide through the common workflow. Completion rechecks the

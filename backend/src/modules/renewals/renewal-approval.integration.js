@@ -1,6 +1,6 @@
 'use strict';
 
-const { renewableSubscription } = require('./renewal.repository.js');
+const { readPreviousRenewals, renewableSubscription } = require('./renewal.repository.js');
 const { configuredBuhNameSql, preferBuhNameSql } = require('../organization/buh-name.js');
 
 async function findRenewalApproval(db, row) {
@@ -20,7 +20,16 @@ function renewalApprovalReference(id) {
 }
 
 function hideRenewalDecision(row) {
-  return { ...row, approvalReference: null, decisionReason: null };
+  return { ...row, approvalReference: null, decisionReason: null, ...(row.cancellationReason && { cancellationReason: null }) };
+}
+
+// Cancelling an approved renewal keeps the original decision, so its own reason and time come from the audit event.
+async function readRenewalCancellation(db, { renewalId, renewalStatus }) {
+  if (renewalId == null || renewalStatus !== 'cancelled') return {};
+  const event = await db('audit_logs').where({ module: 'renewals', action: 'renewal_cancelled', record_id: renewalId })
+    .whereRaw("JSON_UNQUOTE(JSON_EXTRACT(previous_values, '$.status')) = 'renewal_approved'").orderBy('id', 'desc')
+    .first('remarks as cancellationReason', db.raw("DATE_FORMAT(occurred_at, '%Y-%m-%dT%H:%i:%s.%fZ') AS cancelledAt"));
+  return event ?? {};
 }
 
 function renewalApprovalView(row, request, principal) {
@@ -34,14 +43,28 @@ function renewalApprovalView(row, request, principal) {
     approvalRequestId: canViewRequest ? request?.id ?? null : null, approvalRequestStatus: request?.status ?? null,
     canSubmit: canReview && Number(row.workflowVersion) === 1 && row.renewalStatus === 'review_required'
       && row.previousFinancialPeriodId != null,
-    canComplete: row.current && !row.isDemo && !row.isDomain && renewableSubscription(row.subscriptionStatus)
+    canComplete: row.current && !row.isDemo && renewableSubscription(row.subscriptionStatus)
       && row.renewalStatus === 'renewal_approved'
       && Number(row.workflowVersion) === 1 && request?.decisionActorId != null && request.decisionAt != null
       && Number(request.decisionActorId) === Number(row.decidedBy) && linkedApproval,
   };
 }
 
+async function previousRenewalView(db, row, principal) {
+  const renewals = [];
+  for (const { requesterId, ...previous } of await readPreviousRenewals(db, row)) {
+    const visible = previous.approvalRequestId == null || principal?.role !== 'it_manager'
+      || Number(principal.id) === Number(requesterId);
+    const cancellation = await readRenewalCancellation(db, previous);
+    renewals.push({ ...previous, ...cancellation, ...(cancellation.cancellationReason && !visible && { cancellationReason: null }),
+      approvalRequestId: visible && previous.approvalRequestId != null ? String(previous.approvalRequestId) : null,
+      decisionReason: visible ? previous.decisionReason : null });
+  }
+  return renewals;
+}
+
 async function buildRenewalApprovalSnapshot(db, row) {
+  const [replaced] = await readPreviousRenewals(db, row);
   const details = await db('subscriptions as s').where('s.id', row.subscriptionId)
     .innerJoin('subscription_terms as term', join => {
       join.on('term.subscription_id', '=', 's.id').andOn('term.id', '=', db.raw('?', [row.termId]));
@@ -76,7 +99,12 @@ async function buildRenewalApprovalSnapshot(db, row) {
     billingCycle: row.billingCycle, renewalDate: row.renewalDate,
     totalAmount: row.previousCost, currency: row.currency, reviewedBy: row.reviewedBy, reviewRemarks: row.remarks,
     expectedRenewalCost: row.expectedRenewalCost, renewalCurrency: row.renewalCurrency, expectedSeats: row.expectedSeats,
+    ...(row.isDomain && { domainRenewal: true }),
+    // Link a replacement to the finalized request it follows.
+    ...(replaced && { previousRenewalId: replaced.renewalId,
+      previousApprovalRequestId: replaced.approvalRequestId == null ? null : String(replaced.approvalRequestId) }),
   };
 }
 
-module.exports = { buildRenewalApprovalSnapshot, findRenewalApproval, hideRenewalDecision, renewalApprovalReference, renewalApprovalView };
+module.exports = { buildRenewalApprovalSnapshot, findRenewalApproval, hideRenewalDecision, previousRenewalView, readRenewalCancellation, renewalApprovalReference,
+  renewalApprovalView };

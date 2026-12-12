@@ -1,4 +1,5 @@
 import axios from 'axios';
+import { announceDataChange } from './data-changes.js';
 export class ApiError extends Error {
     status;
     code;
@@ -23,6 +24,7 @@ const downloadContentTypes = new Set([
 ]);
 
 apiClient.interceptors.response.use((response) => {
+    announceDataChange(response.config);
     const contentType = response.headers['content-type'];
     const mediaType = typeof contentType === 'string' ? contentType.toLowerCase().split(';')[0].trim() : '';
     if (response.config.responseType === 'blob' && downloadContentTypes.has(mediaType)) return response;

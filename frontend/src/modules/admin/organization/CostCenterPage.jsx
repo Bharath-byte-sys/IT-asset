@@ -2,6 +2,7 @@ import { BadgeCheck, Building2, CircleOff, FolderOpen, LoaderCircle, Plus, Power
 import { ActionIconButton } from '../../../components/common/ActionIconButton.jsx';
 import { useEffect, useId, useRef, useState } from 'react';
 import { organizationApi } from '../../../api/organization.api.js';
+import { useDataRefresh } from '../../../api/data-changes.js';
 import { DEFAULT_PAGE_SIZE } from '../../../components/common/usePagination.js';
 import { DashboardStatCard } from '../overview/AdminOverview.jsx';
 import { AdminDataTable } from '../records/AdminDataTable.jsx';
@@ -66,6 +67,10 @@ export function CostCenterPage() {
         });
         return () => controller.abort();
     }, [organizationAttempt, handleSessionError]);
+    useDataRefresh(() => {
+        setAttempt(current => current + 1);
+        setOrganizationAttempt(current => current + 1);
+    });
 
     const loading = result?.query !== query || result?.attempt !== attempt;
     const error = !loading && result?.error;

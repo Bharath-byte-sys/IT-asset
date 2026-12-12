@@ -25,6 +25,7 @@ async function detail(id, signal) {
     const item = detailItem(data, id);
     return { ...item,
         canReview: item.canReview === true && data.actions?.review === true && !item.isDemo,
+        canRestart: item.canRestart === true && data.actions?.review === true && !item.isDemo,
         canCancel: item.canCancel === true && data.actions?.cancel === true && !item.isDemo,
         canSubmit: item.canSubmit === true && data.actions?.submit === true && !item.isDemo,
         canComplete: item.canComplete === true && data.actions?.complete === true && !item.isDemo,

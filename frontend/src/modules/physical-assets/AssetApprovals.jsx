@@ -1,6 +1,7 @@
 import { Archive, CheckCircle2, Eye, Repeat2, Settings2, XCircle } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { physicalAssetApi } from '../../api/physicalAsset.api.js';
+import { useDataRefresh } from '../../api/data-changes.js';
 import { ActionIconButton } from '../../components/common/ActionIconButton.jsx';
 import { AssetDialog, AssetFacts, AssetField, AssetFormActions, AssetFormSection, assetConditions, assetDate, assetMoney } from './AssetRecordDialogs.jsx';
 import { DisposalEvidence, missingDisposalEvidence } from './DisposalEvidence.jsx';
@@ -33,6 +34,7 @@ function useApprovalData(kind, api) {
         load(controller.signal);
         return () => controller.abort();
     }, [load]);
+    useDataRefresh(() => load());
     return { ...state, reload: () => load() };
 }
 

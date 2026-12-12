@@ -261,7 +261,7 @@ test('isolated MySQL protects staged purchases and separately activates verified
     assert.equal(approvedDomain.status, 'pending_approval');
     const activatedDomain = await purchase.activate(domainId, { revision: approvedDomain.revision }, approver);
     assert.equal(activatedDomain.status, 'active');
-    assert.equal(activatedDomain.financialPeriodId, null);
+    assert.ok(activatedDomain.financialPeriodId);
     assert.equal(activatedDomain.poolId, null);
     await assert.rejects(purchase.activate(domainId, { revision: approvedDomain.revision }, approver), { status: 409 });
 
@@ -270,9 +270,10 @@ test('isolated MySQL protects staged purchases and separately activates verified
     assert.equal(domainActive.renewalDate, expiry);
     assert.equal(domainActive.verifiedDomainPurchase?.amount, '120.00');
     assert.equal(await db('subscription_license_pools').where('subscription_id', domainId).first('id'), undefined);
-    assert.equal(await db('subscription_financial_history').join('subscription_terms', 'subscription_terms.id',
+    assert.deepEqual(await db('subscription_financial_history').join('subscription_terms', 'subscription_terms.id',
       'subscription_financial_history.subscription_term_id').where('subscription_terms.subscription_id', domainId)
-      .first('subscription_financial_history.id'), undefined);
+      .select('subscription_financial_history.id', 'subscription_financial_history.total_amount'),
+    [{ id: activatedDomain.financialPeriodId, total_amount: '120.00' }]);
     const activeInvoices = await financial.listInvoices(domainId, true);
     assert.equal(activeInvoices.items.find(row => row.id === invoice.id)?.paymentStatus, 'unpaid');
     assert.equal((await financial.listAdjustments(domainId, true)).actions.post, false);

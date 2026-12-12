@@ -4,6 +4,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { dashboardDestination, queryChoice } from '../dashboard/dashboard-destination.js';
 import { licenseApi } from '../../api/license.api.js';
+import { useDataRefresh } from '../../api/data-changes.js';
 import { DEFAULT_PAGE_SIZE } from '../../components/common/usePagination.js';
 import { AdminDataTable } from '../admin/records/AdminDataTable.jsx';
 import { SearchBar, useRecordSessionError } from '../admin/records/AdminRecordsPage.jsx';
@@ -167,6 +168,7 @@ function LicenseAllocationSelection({ scope, status, setParams }) {
         });
         return () => controller.abort();
     }, [handleSessionError, query]);
+    useDataRefresh(refresh);
 
     const loading = result?.query !== query;
     const error = loading ? null : result?.error;

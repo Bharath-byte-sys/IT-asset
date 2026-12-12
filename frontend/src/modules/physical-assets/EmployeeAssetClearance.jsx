@@ -1,5 +1,6 @@
 import { ClipboardCheck, Eye } from 'lucide-react';
 import { useEffect, useId, useState } from 'react';
+import { useDataRefresh } from '../../api/data-changes.js';
 import { physicalAssetApi } from '../../api/physicalAsset.api.js';
 import { ActionIconButton } from '../../components/common/ActionIconButton.jsx';
 import { AdminDataTable } from '../admin/records/AdminDataTable.jsx';
@@ -223,6 +224,7 @@ export function EmployeeAssetClearance({ api = physicalAssetApi }) {
     const report = resource.data;
     const actions = report?.actions ?? {};
     const refresh = () => setRevision(current => current + 1);
+    useDataRefresh(refresh);
 
     return <section className="asset-panel asset-operations-panel" aria-labelledby={heading}>
         <div className="asset-toolbar">

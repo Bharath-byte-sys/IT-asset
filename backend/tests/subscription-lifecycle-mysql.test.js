@@ -274,7 +274,7 @@ test('subscription lifecycle API and expiry scheduler preserve licenses, posted 
       const choice = '/subscriptions/catalog?kind=';
       await t.test('catalog choices are bounded, eligible, searchable and protected', async () => {
         assert.equal((await api(choice + 'owners', 'GET', 'business_user')).status, 403);
-        assert.equal((await api(choice + 'products', 'GET', 'it_manager')).status, 400);
+        assert.equal((await api(choice + 'products', 'GET', 'it_manager')).status, 200, 'Any vendor lists active products.');
         assert.equal((await api(choice + 'owners&page=10001', 'GET', 'admin')).status, 400);
         const domainOwners = '/subscriptions/domains/catalog?kind=owners&q=Choice%20Employee%2026';
         assert.equal((await api(domainOwners, 'GET', 'business_user')).status, 403);

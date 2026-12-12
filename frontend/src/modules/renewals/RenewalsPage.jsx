@@ -3,6 +3,7 @@ import { ActionIconButton } from '../../components/common/ActionIconButton.jsx';
 import { useEffect, useId, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { renewalsApi } from '../../api/renewals.api.js';
+import { useDataRefresh } from '../../api/data-changes.js';
 import { DEFAULT_PAGE_SIZE } from '../../components/common/usePagination.js';
 import { AdminDataTable } from '../admin/records/AdminDataTable.jsx';
 import { useRecordSessionError } from '../admin/records/AdminRecordsPage.jsx';
@@ -75,6 +76,7 @@ function RenewalRow({ item, onView }) {
         {renewalFields.map(([label, value]) => <td key={label}>
             {label === 'Renewal Status' ? <span className="admin-records-status-badge">{renewalValue(value(item))}</span>
                 : renewalValue(value(item))}
+            {label === 'Renewal Date' && item.overdue && <small className="renewal-row-note renewal-row-overdue">Overdue</small>}
             {label === 'Renewal Date' && item.reminderDue && <small className="renewal-row-note">Reminder due</small>}
             {label === 'Renewal Status' && item.expired && item.renewalStatus !== 'expired' &&
                 <small className="renewal-row-note">Contract expired</small>}
@@ -118,6 +120,7 @@ function RenewalSelection({ workspace, scope, window, query, onClear }) {
         });
         return () => controller.abort();
     }, [handleSessionError, request]);
+    useDataRefresh(() => setRequest(current => ({ ...current })));
 
     function closeDetails() {
         setSelection(null);

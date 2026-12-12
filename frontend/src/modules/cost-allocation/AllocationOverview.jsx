@@ -53,8 +53,13 @@ export function sumByCurrency(entries) {
     return [...totals.keys()].sort().map(currency => ({ currency, amount: fromCents(totals.get(currency)) }));
 }
 
+// A real subscription with a recorded cost for the month is never described by SAMPLE amounts.
+export function hasRecordedCost(item) {
+    return Boolean(item && !item.isDemo && (item.isOfficial || item.financialPeriods?.length));
+}
+
 export function summarizeSampleAllocations(items, month) {
-    const samples = items.map(item => savedMonthPostings(item, month).illustrative).filter(Boolean);
+    const samples = items.filter(item => !hasRecordedCost(item)).map(item => savedMonthPostings(item, month).illustrative).filter(Boolean);
     return allocationBreakdown(samples.flatMap(sample => sample.amounts), samples.flatMap(sample => sample.departments));
 }
 

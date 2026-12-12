@@ -2,6 +2,7 @@ import { BadgeCheck, CircleOff, FolderOpen, Layers3, LoaderCircle, Plus, Power, 
 import { ActionIconButton } from '../../../components/common/ActionIconButton.jsx';
 import { useEffect, useId, useRef, useState } from 'react';
 import { productCategoryApi } from '../../../api/product-category.api.js';
+import { useDataRefresh } from '../../../api/data-changes.js';
 import { DashboardStatCard } from '../overview/AdminOverview.jsx';
 import { AdminDataTable } from '../records/AdminDataTable.jsx';
 import { FilterControls, RecordActions, SearchBar, useRecordSessionError } from '../records/AdminRecordsPage.jsx';
@@ -47,6 +48,7 @@ export function ProductCategoriesPage({ workspace }) {
         });
         return () => controller.abort();
     }, [attempt, handleSessionError]);
+    useDataRefresh(() => setAttempt(current => current + 1));
 
     const items = result?.data?.items;
     const loading = result == null;

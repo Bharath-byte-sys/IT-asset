@@ -3,6 +3,7 @@ import { BadgeCheck, CalendarClock, CalendarX, CreditCard, KeyRound, Package, Pe
 import { Link, useSearchParams } from 'react-router-dom';
 import { ApiError } from '../../api/client.js';
 import { getStaffDashboardOverview } from '../../api/dashboard.api.js';
+import { useDataRefresh } from '../../api/data-changes.js';
 import { PageStatus } from '../../components/PageStatus.jsx';
 import { DashboardStatCard } from '../admin/overview/AdminOverview.jsx';
 import { useAuth } from '../auth/AuthContext.jsx';
@@ -79,6 +80,7 @@ function LiveOverview({ role, capabilities }) {
         });
         return () => request.abort();
     }, [role, search, attempt, handleSessionError]);
+    useDataRefresh(() => setAttempt(value => value + 1));
 
     useEffect(() => {
         if (params.toString() !== search) setParams(search, { replace: true });

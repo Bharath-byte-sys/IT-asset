@@ -3,6 +3,8 @@ import { apiClient } from './client.js';
 const allocationPath = '/licenses/allocations';
 const bulkPath = allocationPath + '/bulk';
 const exitQueuePath = '/licenses/exit-queue';
+const licenseChangeKey = 'assetcentral.license-allocations-changed';
+const licenseChangeEvent = 'license-allocations-changed';
 const isCount = value => Number.isSafeInteger(value) && value >= 0;
 
 async function listAllocations(signal, query) {
@@ -34,9 +36,33 @@ async function lookupAllocations(kind, signal, { q = '', page = 1 } = {}) {
     return { items: data.items, pagination: { page, hasNext: data.pagination?.hasNext === true } };
 }
 
+// Tell this tab and other open tabs that saved seats changed. The value carries no data; each view reads the API again.
+function notifyLicenseChange() {
+    window.dispatchEvent(new Event(licenseChangeEvent));
+    try {
+        window.localStorage.setItem(licenseChangeKey, window.crypto.randomUUID());
+    } catch {
+        // Without storage, other tabs recalculate on their next load.
+    }
+}
+
+export function subscribeToLicenseChanges(listener) {
+    function otherTab(event) {
+        if (event.key === licenseChangeKey) listener();
+    }
+    window.addEventListener(licenseChangeEvent, listener);
+    window.addEventListener('storage', otherTab);
+    return () => {
+        window.removeEventListener(licenseChangeEvent, listener);
+        window.removeEventListener('storage', otherTab);
+    };
+}
+
 async function mutate(path, payload) {
     const { data: { csrfToken } } = await apiClient.get('/auth/csrf');
-    return (await apiClient.post(path, payload, { headers: { 'X-CSRF-Token': csrfToken } })).data;
+    const { data } = await apiClient.post(path, payload, { headers: { 'X-CSRF-Token': csrfToken } });
+    notifyLicenseChange();
+    return data;
 }
 
 async function listBulkSources(signal) {

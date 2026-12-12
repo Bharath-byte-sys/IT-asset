@@ -13,7 +13,7 @@ const publicFields = [
   'taxAmount', 'totalAmount', 'monthlyEquivalent', 'currency', 'ownerId', 'ownerName', 'responsibleManagerId',
   'responsibleManagerName', 'buhId', 'buhName', 'divisionId', 'divisionName', 'departmentId', 'departmentName',
   'scopeType', 'expectedRenewalCost', 'renewalCurrency', 'expectedSeats', 'renewalId', 'termId',
-  'domainPurchase', 'invoiceId', 'invoiceNumber', 'invoiceDate', 'invoiceDocumentId',
+  'domainPurchase', 'domainRenewal', 'previousRenewalId', 'previousApprovalRequestId', 'invoiceId', 'invoiceNumber', 'invoiceDate', 'invoiceDocumentId',
 ];
 const snapshotNames = ['subscriptionName', 'vendorName', 'productName', 'buhName', 'divisionName', 'departmentName'];
 const statusChangeFields = [...snapshotNames, 'subscriptionReferenceId', 'currentStatus', 'requestedStatus', 'action', 'reason', 'effectiveDate', 'impact'];

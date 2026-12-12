@@ -1,6 +1,7 @@
 import { useEffect, useId, useState } from 'react';
 import { getBusinessUserPhysicalAssets } from '../../api/dashboard.api.js';
 import { ApiError } from '../../api/client.js';
+import { useDataRefresh } from '../../api/data-changes.js';
 import { AdminDataTable } from '../admin/records/AdminDataTable.jsx';
 import { formatFinanceMoney } from '../finance/finance-presentation.js';
 import { DashboardNotice, ScopeFilterBar, departmentOptions } from './BuhDashboardShared.jsx';
@@ -226,6 +227,7 @@ export function BuhPhysicalAssets({ scope, handleSessionError, loseAccess }) {
         });
         return () => controller.abort();
     }, [appliedFilters, attempt, handleSessionError, loseAccess]);
+    useDataRefresh(() => setAttempt(current => current + 1));
 
     const hasDivisionAccess = scope.divisions.length > 0;
     const options = { divisionId: scope.divisions, departmentId: departmentOptions(scope, draftFilters.divisionId) };

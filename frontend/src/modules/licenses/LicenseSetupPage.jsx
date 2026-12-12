@@ -4,6 +4,7 @@ import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { dashboardDestination, queryChoice } from '../dashboard/dashboard-destination.js';
 import { licenseSetupApi } from '../../api/license-setup.api.js';
+import { useDataRefresh } from '../../api/data-changes.js';
 import { PagedSelect } from '../../components/common/PagedSelect.jsx';
 import { DEFAULT_PAGE_SIZE } from '../../components/common/usePagination.js';
 import { AdminDataTable } from '../admin/records/AdminDataTable.jsx';
@@ -144,6 +145,7 @@ function LicenseSetupSelection({ selection }) {
         });
         return () => controller.abort();
     }, [request, handleSessionError, scope]);
+    useDataRefresh(reload);
 
     const loading = result?.request !== request;
     const data = result?.data;

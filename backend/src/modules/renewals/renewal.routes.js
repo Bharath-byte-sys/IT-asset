@@ -34,7 +34,8 @@ function createRenewalRoutes(auth, loadPermissions, service = createRenewalServi
   }
 
   function permittedReview(item, actions) {
-    return { ...item, canReview: actions.review && item.canReview, canCancel: actions.cancel && item.canCancel };
+    return { ...item, canReview: actions.review && item.canReview,
+      ...(item.canRestart !== undefined && { canRestart: actions.review && item.canRestart }), canCancel: actions.cancel && item.canCancel };
   }
 
   router.route('/').options(readOrigin).get(readOrigin, ...read, async (request, response) => {

@@ -15,4 +15,8 @@ export const renewalFields = [
     ['Renewal Status', item => renewalStatuses[item.renewalStatus]],
 ];
 
+export function renewalApprovedTotal(item) {
+    return formatFinanceMoney(item.renewalCurrency, item.expectedRenewalCost);
+}
+
 export const renewalValue = value => value == null || value === '' ? '\u2014' : value;

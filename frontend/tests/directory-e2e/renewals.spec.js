@@ -130,7 +130,6 @@ test('Admin views saved renewal dates, 7/15/30/60-day windows, expiry, auto-rene
     await expect(schedule(page).getByText(demo.subscriptionName)).toBeVisible();
     expect(fixture.list.at(-1).autoRenewal).toBe('true');
     await open(page, demo.subscriptionName).click();
-    await expect(details(page).getByText('Demo purchase')).toBeVisible();
     await expect(details(page).getByText('Renewal Rejected', { exact: true })).toBeVisible();
     await expect(details(page).getByRole('button', { name: 'Start review' })).toHaveCount(0);
     await page.keyboard.press('Escape');
@@ -246,4 +245,86 @@ test('authorized Admin completes the separately approved renewal with verified c
         purchasedQuantity: 30, unitPrice: '5.00', autoRenewal: false, renewalNoticeDays: null, reason: 'Signed renewal contract',
     } }]);
     expect(fixture.unexpected).toEqual([]);
+});
+
+test('a fixed-price service without license pools is reviewed with 0 seats and completed at a fixed price', async ({ page }) => {
+    const seatless = { purchasedSeats: null, assignedSeats: null, pendingSeats: null, pricingModel: 'fixed' };
+    const review = await renewalFixture(page, { write: true });
+    Object.assign(review.item, seatless);
+    await open(page).click();
+    const dialog = details(page);
+    await dialog.getByRole('button', { name: 'Start review' }).click();
+    await expect(dialog.getByLabel('Expected seats')).toHaveValue('0');
+    await dialog.getByLabel('Expected renewal cost').fill('1534.00');
+    await dialog.getByRole('button', { name: 'Save renewal review' }).click();
+    await expect(page.getByText('Renewal review saved.')).toBeVisible();
+    expect(review.actions[0].draft.expectedSeats).toBe(0);
+
+    Object.assign(review.item, { renewalStatus: 'renewal_approved', canReview: false });
+    await page.unrouteAll({ behavior: 'wait' });
+    const completion = await renewalFixture(page, { approved: true });
+    Object.assign(completion.item, seatless, { expectedSeats: 0 });
+    await open(page).click();
+    await dialog.getByRole('button', { name: 'Complete renewal', exact: true }).click();
+    await expect(dialog.getByLabel('Pricing model')).toHaveValue('fixed');
+    await expect(dialog.getByLabel('Purchased seats', { exact: true })).toHaveValue('0');
+    await expect(dialog.getByLabel('Fixed price for the billing cycle')).toBeVisible();
+});
+
+test('a domain renewal uses one expiry date, no plan and no seats', async ({ page }) => {
+    const fixture = await renewalFixture(page, { approved: true });
+    Object.assign(fixture.item, { isDomain: true, planName: null, purchasedSeats: null, expectedSeats: 0, pricingModel: 'fixed', overdue: true });
+    await page.getByRole('button', { name: 'Due in 7 days', exact: true }).click();
+    await expect(schedule(page).getByText('Overdue', { exact: true })).toBeVisible();
+    await open(page).click();
+    const dialog = details(page);
+    await expect(dialog.getByText('Overdue', { exact: true })).toBeVisible();
+    await dialog.getByRole('button', { name: 'Complete renewal', exact: true }).click();
+    const today = new Date().toISOString().slice(0, 10);
+    const expiry = new Date(Date.now() + 86_400_000 * 365).toISOString().slice(0, 10);
+    await expect(dialog.getByLabel('Maximum allowed users')).toHaveCount(0);
+    await expect(dialog.getByLabel('Next renewal date (UTC)')).toHaveCount(0);
+    await dialog.getByLabel('Effective date (UTC)', { exact: true }).fill(today);
+    await dialog.getByLabel('New expiry/renewal date (UTC)').fill(expiry);
+    await dialog.getByLabel('Fixed price for the billing cycle').fill('150.00');
+    await dialog.getByLabel('Completion reason', { exact: true }).fill('Registrar renewal confirmed');
+    await dialog.getByRole('checkbox', { name: 'I verified the renewed contract and approved quote.' }).check();
+    await dialog.getByRole('button', { name: 'Confirm renewal completion', exact: true }).click();
+    await expect(page.getByText('Renewal completed and financial period saved.')).toBeVisible();
+    expect(fixture.actions[0].draft).toMatchObject({ planName: '', endDate: expiry, renewalDate: expiry,
+        pricingModel: 'fixed', purchasedQuantity: 0, fixedPrice: '150.00' });
+});
+
+test('a finalized rejection stays visible while a new linked request is saved', async ({ page }) => {
+    const fixture = await renewalFixture(page, { write: true });
+    Object.assign(fixture.item, { renewalStatus: 'renewal_rejected', canReview: false, canRestart: true, expectedRenewalCost: '900.00',
+        renewalCurrency: 'INR', expectedSeats: 30, remarks: 'Old remarks', previousRenewals: [{ renewalId: 4, renewalStatus: 'cancelled',
+            expectedRenewalCost: '800.00', renewalCurrency: 'INR', expectedSeats: 30, decidedAt: '2026-11-20T00:00:00.000Z',
+            decisionReason: 'Earlier quote withdrawn', cancellationReason: 'Vendor changed the offer', cancelledAt: '2026-11-21T00:00:00.000Z',
+            approvalRequestId: '61' }] });
+    await open(page).click();
+    const dialog = details(page);
+    await expect(dialog.getByText(/Earlier quote withdrawn/)).toBeVisible();
+    await expect(dialog.getByText(/Cancelled 2026-11-21 . Vendor changed the offer/)).toBeVisible();
+    await expect(dialog.getByRole('link', { name: 'Approval request #61' })).toBeVisible();
+    await expect(dialog.getByRole('button', { name: 'Start review' })).toHaveCount(0);
+    await dialog.getByRole('button', { name: 'Start new request' }).click();
+    await expect(dialog.getByLabel('Review remarks')).toHaveValue('');
+    await dialog.getByLabel('Expected renewal cost').fill('850.00');
+    await dialog.getByRole('button', { name: 'Save new renewal request' }).click();
+    await expect(page.getByText('New renewal request saved.')).toBeVisible();
+    expect(fixture.actions[0]).toMatchObject({ action: 'review', draft: { expectedRenewalCost: '850.00', expectedSeats: 30 } });
+});
+
+test('an Admin can cancel an approved renewal before completion', async ({ page }) => {
+    const fixture = await renewalFixture(page, { approved: true, write: true });
+    fixture.item.canCancel = true;
+    await open(page).click();
+    const dialog = details(page);
+    await expect(dialog.getByRole('button', { name: 'Complete renewal', exact: true })).toBeVisible();
+    await dialog.getByRole('button', { name: 'Cancel approved renewal' }).click();
+    await dialog.getByLabel('Cancellation reason').fill('Vendor contract ended');
+    await dialog.getByRole('button', { name: 'Confirm review cancellation' }).click();
+    await expect(page.getByText('Renewal review cancelled.')).toBeVisible();
+    expect(fixture.actions[0]).toMatchObject({ action: 'decision', draft: { decision: 'cancelled', reason: 'Vendor contract ended' } });
 });

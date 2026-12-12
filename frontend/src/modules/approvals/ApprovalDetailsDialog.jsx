@@ -20,7 +20,8 @@ function ApprovalFacts({ item }) {
     const amount = value => approvalMoney(value, snapshot.currency ?? item.currency);
     const renewal = item.requestType === 'renewal';
     const statusChange = item.requestType === 'status_change';
-    const domain = snapshot.domainPurchase === true;
+    const purchasedDomain = snapshot.domainPurchase === true;
+    const domain = purchasedDomain || snapshot.domainRenewal === true;
     const fields = [
         ['Request ID', item.id], ['Request type', approvalTypes[item.requestType]],
         ['Status', approvalStatuses[item.status]], ['Requested by', item.requesterName], ['Submitted date (UTC)', approvalDate(item.submittedAt)],
@@ -30,8 +31,8 @@ function ApprovalFacts({ item }) {
             ['Requested status', statusLabel(snapshot.requestedStatus)], ['Reason', snapshot.reason],
             ['Effective date (UTC)', snapshot.effectiveDate ?? (item.status === 'approved' ? approvalDate(item.decisionAt) : 'On approval')],
         ] : [
-            ...(domain ? [['Invoice number', snapshot.invoiceNumber], ['Invoice date', snapshot.invoiceDate]]
-                : [['Plan', snapshot.planName], ['License type', snapshot.licenseTypeName], ['Purchased seats', snapshot.purchasedQuantity]]),
+            ...(purchasedDomain ? [['Invoice number', snapshot.invoiceNumber], ['Invoice date', snapshot.invoiceDate]]
+                : domain ? [] : [['Plan', snapshot.planName], ['License type', snapshot.licenseTypeName], ['Purchased seats', snapshot.purchasedQuantity]]),
             ['Billing cycle', cycles[snapshot.billingCycle] ?? snapshot.billingCycle],
             [domain ? 'Registration date' : 'Start date', snapshot.startDate ?? snapshot.effectiveFrom], ['Billing start date', snapshot.billingStartDate],
             [domain ? 'Expiry date' : 'End date', snapshot.endDate], ['Renewal date', snapshot.renewalDate],
@@ -43,7 +44,9 @@ function ApprovalFacts({ item }) {
             [renewal ? 'Current contract currency' : 'Currency', snapshot.currency ?? item.currency],
             ...(renewal ? [
                 ['Requested renewal amount', approvalMoney(item.requestedAmount, item.currency)],
-                ['Requested renewal quantity', snapshot.expectedSeats],
+                ...(domain ? [] : [['Requested renewal quantity', snapshot.expectedSeats]]),
+                ...(snapshot.previousRenewalId ? [['Replaces request', snapshot.previousApprovalRequestId
+                    ? '#' + snapshot.previousApprovalRequestId : 'Cancelled renewal review']] : []),
             ] : []),
             [domain ? 'Owner' : 'Subscription owner', snapshot.ownerName], ['Responsible IT Manager', snapshot.responsibleManagerName],
         ]),
@@ -145,6 +148,8 @@ export function ApprovalDetailsDialog({ requestId, onClose, onDecision, handleSe
                                 required={requiresRemarks} autoFocus/>
                         </label>
                         {requiresRemarks && <p>Enter at least 10 characters.</p>}
+                        {mode === 'reject' && item.requestType === 'renewal' &&
+                            <p>Rejection is final and cannot be edited. Use Send Back to ask for a corrected quote.</p>}
                     </fieldset>
                     {error && <div role="alert" className="subscription-form-error">
                         <p>{error.message}</p>
