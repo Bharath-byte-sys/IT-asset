@@ -306,8 +306,34 @@ async function readPostedUnusedByCurrency(db, { subscriptionIds } = {}, month) {
     .where('l.bucket', 'unused').select('l.currency').sum('l.amount as amount').groupBy('l.currency').orderBy('l.currency');
 }
 
+const ledgerOwnership = { buh: 'l.buh_id', division: 'l.division_id', department: 'l.department_id' };
+
+const monthText = value => value ? String(value instanceof Date ? value.toISOString() : value).slice(0, 7) : null;
+
+// Latest month (not after `through`) with posted rows in the caller's scope and organization filters.
+async function latestPostedMonth(db, grants, { buhId, divisionId, departmentId }, through, ledger) {
+  const latest = await restrictToOrganizationGrants(ledger(db, { buhId, divisionId, departmentId, to: through }),
+    grants, ledgerOwnership).max('l.period_month as month').first();
+  return monthText(latest?.month);
+}
+
+// Without a month filter the dashboard opens on the current calendar month. A month is posted only after it closes,
+// so when the current month has no posting yet the report opens on the latest posted month and says so.
 async function readBusinessExpenditure(db, grants, filters = {}) {
-  return summarizeBusinessLedger(db, grants, filters, await readDatabaseUtcDate(db), postedExpenditure);
+  const asOf = await readDatabaseUtcDate(db);
+  if (filters.month != null) return summarizeBusinessLedger(db, grants, filters, asOf, postedExpenditure);
+  const currentMonth = asOf.slice(0, 7);
+  const latest = await latestPostedMonth(db, grants, filters, currentMonth, postedExpenditure);
+  if (!latest || latest === currentMonth) return summarizeBusinessLedger(db, grants, filters, asOf, postedExpenditure);
+  const report = await summarizeBusinessLedger(db, grants, { ...filters, month: latest }, asOf, postedExpenditure);
+  return { ...report, periods: { ...report.periods, calendarMonth: currentMonth, latestPosted: true } };
+}
+
+// Active subscriptions whose approved posted cost is attributed to the caller's scope, including shared
+// organization-wide subscriptions that no single department owns.
+function postedSubscriptionIds(db, grants, { buhId, divisionId, departmentId } = {}) {
+  return restrictToOrganizationGrants(postedExpenditure(db, { buhId, divisionId, departmentId }), grants, ledgerOwnership)
+    .distinct('s.id');
 }
 
 // The DEMO / PROJECTED view of the BUH dashboard. Returns null outside the dedicated fixture database, so the main
@@ -317,10 +343,7 @@ async function readBusinessDemoExpenditure(db, grants, filters = {}) {
   if (!fixture && !sampleDataEnabled()) return null;
   const ledger = fixture ? buhDemoLedger : sampleLedger;
   const asOf = await readDatabaseUtcDate(db);
-  const latest = await restrictToOrganizationGrants(ledger(db, {}), grants,
-    { buh: 'l.buh_id', division: 'l.division_id', department: 'l.department_id' })
-    .max('l.period_month as month').first();
-  const latestMonth = latest?.month ? String(latest.month instanceof Date ? latest.month.toISOString() : latest.month).slice(0, 7) : null;
+  const latestMonth = await latestPostedMonth(db, grants, {}, null, ledger);
   // SAMPLE rows are shown only to a BUH whose organization has some.
   if (!fixture && !latestMonth) return null;
   const scoped = filters.month == null && latestMonth ? { ...filters, month: latestMonth } : filters;
@@ -372,4 +395,4 @@ async function summarizeBusinessLedger(db, grants, { buhId, divisionId, departme
 }
 
 module.exports = { isOrganizationExpenditureReport, readFinancialReport, readBusinessExpenditure, readBusinessDemoExpenditure,
-  readDashboardExpenditure, readPostedUnusedByCurrency };
+  readDashboardExpenditure, readPostedUnusedByCurrency, postedSubscriptionIds };

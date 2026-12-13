@@ -80,10 +80,14 @@ function readRows(sheet) {
         values[key] = value;
       }
     });
+    // The template's guidance rows are never imported, even when left in the file.
+    if (isExampleCode(values.employeeCode)) return;
     if (Object.keys(values).length || errors.length) rows.push({ rowNumber, ...values, errors });
     if (rows.length > MAX_ROWS) throw invalidFile('Import up to ' + MAX_ROWS + ' employees per file.');
   });
-  if (!rows.length) throw invalidFile('The file does not contain any employee rows.');
+  if (!rows.length) {
+    throw invalidFile('The file does not contain any employee rows. Add your employees below the EXAMPLE rows, which are never imported.');
+  }
   return rows;
 }
 
@@ -122,29 +126,80 @@ async function readEmployeeImport(bytes, contentType) {
   return { sha256: createHash('sha256').update(bytes).digest('hex'), rows: readRows(sheet) };
 }
 
+const EXAMPLE_PREFIX = 'EXAMPLE-';
+const isExampleCode = code => typeof code === 'string' && code.toUpperCase().startsWith(EXAMPLE_PREFIX);
+
+const guidance = {
+  employeeCode: ['Required', 'Unique company Employee ID. Must not already exist.'],
+  fullName: ['Required', 'Full name of the employee.'],
+  workEmail: ['Required', 'Unique official email address. Must not already exist.'],
+  departmentId: ['Required', 'Department ID from the Departments sheet (Excel) or the Organization page.'],
+  designation: ['Optional', 'Job title, for example Senior Engineer.'],
+  reportingManagerCode: ['Optional', 'Employee ID of an existing employee who is the reporting manager.'],
+  employmentStatus: ['Optional', 'Active (default) or Inactive. Record exits using Mark Exited.'],
+  divisionId: ['Optional', 'If entered, must be the division of the chosen department.'],
+  buhId: ['Optional', 'If entered, must be the BUH of the chosen department.'],
+};
+
+// Two filled rows that show the expected format, using real eligible departments. They are skipped on import.
+function exampleRows(departments) {
+  const names = [['Example Employee One', 'Senior Engineer'], ['Example Employee Two', 'Analyst']];
+  return names.map(([name, designation], index) => {
+    const department = departments[index] ?? departments[0];
+    return {
+      employeeCode: EXAMPLE_PREFIX + String(index + 1).padStart(3, '0'), fullName: name,
+      workEmail: 'example.employee' + (index + 1) + '@example.com', departmentId: department?.departmentId ?? '',
+      designation, reportingManagerCode: '', employmentStatus: 'Active',
+      divisionId: department?.divisionId ?? '', buhId: department?.buhId ?? '',
+    };
+  });
+}
+
+const csvCell = value => {
+  const text = value == null ? '' : String(value);
+  return /[",\r\n]/u.test(text) ? '"' + text.replace(/"/gu, '""') + '"' : text;
+};
+
 async function employeeImportTemplate(format, departments) {
   const headings = fields.map(([, label]) => label);
-  if (format === 'csv') return Buffer.from('\ufeff' + headings.join(',') + '\r\n');
+  const examples = exampleRows(departments).map(row => fields.map(([key]) => row[key]));
+  if (format === 'csv') {
+    return Buffer.from('\ufeff' + [headings, ...examples].map(line => line.map(csvCell).join(',')).join('\r\n') + '\r\n');
+  }
   const workbook = new Workbook();
-  const employees = workbook.addWorksheet('Employees', { views: [{ state: 'frozen', ySplit: 1 }] });
+  // Plain cells only: no cell notes (legacy drawings that some Excel views and web previews fail to render, leaving
+  // the sheet blank), fully defined fonts set per cell, and the standard Excel row metrics.
+  const sheetOptions = { properties: { defaultRowHeight: 15, dyDescent: 0.25 } };
+  const headerFont = { name: 'Calibri', size: 11, bold: true, color: { argb: 'FF000000' } };
+  const exampleFont = { name: 'Calibri', size: 11, italic: true, color: { argb: 'FF595959' } };
+  const styleRow = (row, font) => row.eachCell({ includeEmpty: true }, cell => { cell.font = font; });
+  const employees = workbook.addWorksheet('Employees', { ...sheetOptions, views: [{ state: 'frozen', ySplit: 1 }] });
   employees.columns = headings.map((header, index) => ({
     header,
     width: [16, 28, 32, 17, 24, 23, 21, 16, 16][index],
     ...([0, 5].includes(index) && { style: { numFmt: '@' } }),
   }));
-  employees.getRow(1).font = { bold: true };
-  employees.getCell('D1').note = 'Choose an eligible Department ID from the Departments worksheet.';
-  employees.getCell('F1').note = 'Optional. Enter the Employee ID of an existing reporting manager.';
-  employees.getCell('G1').note = 'Active (default) or Inactive. Record exits using Mark Exited.';
-  employees.getCell('H1').note = 'Optional. If entered, the ID must match the selected department.';
-  employees.getCell('I1').note = 'Optional. If entered, the ID must match the selected department.';
-  const lookup = workbook.addWorksheet('Departments', { views: [{ state: 'frozen', ySplit: 1 }] });
+  styleRow(employees.getRow(1), headerFont);
+  for (const row of examples) styleRow(employees.addRow(row), exampleFont);
+  const instructions = workbook.addWorksheet('Instructions', sheetOptions);
+  instructions.columns = [
+    { header: 'Column', width: 24 }, { header: 'Required?', width: 12 }, { header: 'What to enter', width: 80 },
+  ];
+  styleRow(instructions.getRow(1), headerFont);
+  instructions.addRows(fields.map(([key, label]) => [label, ...guidance[key]]));
+  instructions.addRow([]);
+  instructions.addRows([
+    ['How to use', '', '1. Fill one employee per row on the Employees sheet, below the grey EXAMPLE rows.'],
+    ['', '', '2. EXAMPLE- rows are skipped automatically; you may delete them.'],
+    ['', '', '3. Up to ' + MAX_ROWS + ' employees per file. Preview shows any row errors before you confirm.'],
+  ]);
+  const lookup = workbook.addWorksheet('Departments', { ...sheetOptions, views: [{ state: 'frozen', ySplit: 1 }] });
   lookup.columns = [
     ['Department ID', 'departmentId', 17], ['Department', 'departmentName', 31],
     ['Division ID', 'divisionId', 15], ['Division', 'divisionName', 30],
     ['BUH ID', 'buhId', 14], ['BUH', 'buhName', 29],
   ].map(([header, key, width]) => ({ header, key, width }));
-  lookup.getRow(1).font = { bold: true };
+  styleRow(lookup.getRow(1), headerFont);
   lookup.addRows(departments);
   return Buffer.from(await workbook.xlsx.writeBuffer());
 }

@@ -120,7 +120,9 @@ export function mapProcurement(row) {
     const lines = row.lines ?? [];
     return {
         id: row.id, reference: blank(row.reference), vendor: blank(row.vendorName), vendorId: idText(row.vendorId),
-        poNumber: blank(row.purchaseOrderNumber), invoiceNumber: blank(row.invoiceNumber), purchaseDate: blank(row.purchaseDate),
+        poNumber: blank(row.purchaseOrderNumber), invoiceNumber: blank(row.invoiceNumber), invoiceDate: blank(row.invoiceDate),
+        taxAmount: row.taxAmount ?? '0.00', subtotal: row.subtotalAmount ?? null, notes: blank(row.notes),
+        purchaseDate: blank(row.purchaseDate),
         currency: row.currency || 'INR', assetName: lines.map(lineItem).join(', '),
         category: lines.map(line => line.categoryName).filter(Boolean).join(', '),
         manufacturer: lines.map(line => line.manufacturerName).filter(Boolean).join(', '),
@@ -134,6 +136,8 @@ export function procurementPayload(values) {
     return {
         vendorId: values.vendorId, purchaseOrderNumber: values.poNumber.trim() || null,
         purchaseDate: values.purchaseDate || null, currency: values.currency, lines: values.lines,
+        invoiceNumber: values.invoiceNumber?.trim() || null, invoiceDate: values.invoiceDate || null,
+        taxAmount: values.taxAmount?.trim() || null, notes: values.notes?.trim() || null,
     };
 }
 

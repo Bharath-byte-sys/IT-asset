@@ -9,6 +9,7 @@ const warrantyPath = id => base + '/warranties/' + encodeURIComponent(id);
 const amcBase = base + '/amc';
 const amcPath = id => amcBase + '/' + encodeURIComponent(id);
 const warrantyDocumentPath = id => warrantyPath(id) + '/documents';
+const procurementDocumentPath = id => base + '/procurements/' + encodeURIComponent(id) + '/documents';
 const warrantyFileTypes = {
     pdf: 'application/pdf', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg',
     xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', csv: 'text/csv',
@@ -112,6 +113,21 @@ export const physicalAssetApi = {
     async downloadWarrantyDocument(id, documentId) {
         const path = warrantyDocumentPath(id) + '/' + encodeURIComponent(documentId) + '/download';
         const { data } = await apiClient.get(path, { responseType: 'blob' });
+        return data;
+    },
+    procurementDocuments: (id, signal) => read(procurementDocumentPath(id), signal),
+    async uploadProcurementDocument(id, file, documentType = 'invoice') {
+        const mimeType = warrantyFileTypes[file.name.split('.').pop().toLowerCase()];
+        if (!mimeType) throw new Error('Choose a PDF, PNG, JPEG, XLSX, or CSV file.');
+        return item(await write('post', procurementDocumentPath(id), file, {
+            'Content-Type': mimeType,
+            'X-Document-Filename': encodeURIComponent(file.name),
+            'X-Document-Type': documentType,
+        }), 'procurement document');
+    },
+    async downloadProcurementDocument(id, documentId) {
+        const { data } = await apiClient.get(procurementDocumentPath(id) + '/' + encodeURIComponent(documentId) + '/download',
+            { responseType: 'blob' });
         return data;
     },
     assignAsset: (id, payload) => write('post', assetPath(id) + '/assignments', payload),

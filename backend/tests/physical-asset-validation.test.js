@@ -254,3 +254,25 @@ test('database rule errors become clear conflicts', () => {
     'This serial number is already registered to LTP-0001.');
   assert.equal(translate(new AssetRuleError('PHYSICAL_ASSET_NOT_FOUND')).status, 404);
 });
+
+test('procurement drafts record optional invoice, tax and notes, and the total includes tax', () => {
+  const line = { modelId: 3, quantity: 2, unitCost: '1000.50' };
+  const plain = readProcurement({ vendorId: 1, currency: 'INR', lines: [line] });
+  assert.deepEqual([plain.procurement.invoice_number, plain.procurement.invoice_date, plain.procurement.tax_amount,
+    plain.procurement.total_amount, plain.procurement.notes], [null, null, '0.00', '2001.00', null]);
+  const full = readProcurement({ vendorId: 1, currency: 'INR', lines: [line], invoiceNumber: ' INV-42 ',
+    invoiceDate: '2026-12-01', taxAmount: '360.18', notes: 'GST 18%' });
+  assert.deepEqual([full.procurement.invoice_number, full.procurement.invoice_date, full.procurement.subtotal_amount,
+    full.procurement.tax_amount, full.procurement.total_amount, full.procurement.notes],
+  ['INV-42', '2026-12-01', '2001.00', '360.18', '2361.18', 'GST 18%']);
+  assert.throws(() => readProcurement({ vendorId: 1, currency: 'INR', lines: [line], taxAmount: '-5' }), /tax amount/u);
+  assert.throws(() => readProcurement({ vendorId: 1, currency: 'INR', lines: [line], invoiceDate: '2999-01-01' }), /invoice date/u);
+  const post = require('../src/modules/physical-assets/physical-asset.validation.js').readProcurementDecision('post', {});
+  assert.deepEqual([post.invoiceNumber, post.invoiceDate], [null, null]);
+});
+
+test('procurement drafts accept test-style supplier invoice numbers', () => {
+  const draft = { vendorId: 4, purchaseOrderNumber: 'PO-100', currency: 'INR', invoiceNumber: 'TEST-INV-001',
+    lines: [{ modelId: 7, quantity: 1, unitCost: '500' }] };
+  assert.equal(readProcurement(draft).procurement.invoice_number, 'TEST-INV-001');
+});

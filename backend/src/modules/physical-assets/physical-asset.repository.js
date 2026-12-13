@@ -611,7 +611,8 @@ async function readProcurements(db, id) {
   const linesByProcurement = Map.groupBy(lines, line => String(line.procurement_id));
   return procurements.map(row => ({
     id: Number(row.id), reference: row.procurement_reference, vendorId: row.vendor_id, vendorName: row.vendor_name,
-    purchaseOrderNumber: row.purchase_order_number, invoiceNumber: row.invoice_number, purchaseDate: isoDate(row.purchase_date),
+    purchaseOrderNumber: row.purchase_order_number, invoiceNumber: row.invoice_number, invoiceDate: isoDate(row.invoice_date),
+    notes: row.notes ?? null, purchaseDate: isoDate(row.purchase_date),
     currency: row.currency, subtotalAmount: procurementMoneyText(row.subtotal_amount), taxAmount: procurementMoneyText(row.tax_amount),
     totalAmount: procurementMoneyText(row.total_amount), status: row.status, createdByName: row.created_by_name ?? null,
     createdAt: isoInstant(row.created_at),
@@ -655,7 +656,8 @@ async function savedProcurementLines(trx, procurement, lines, excludedId) {
 function procurementSnapshot(saved) {
   return {
     procurement_reference: saved.reference, vendor_id: saved.vendorId, purchase_order_number: saved.purchaseOrderNumber,
-    purchase_date: saved.purchaseDate, currency: saved.currency, total_amount: saved.totalAmount,
+    purchase_date: saved.purchaseDate, currency: saved.currency, invoice_number: saved.invoiceNumber,
+    invoice_date: saved.invoiceDate, tax_amount: saved.taxAmount, total_amount: saved.totalAmount, notes: saved.notes,
     lines: saved.lines.map(line => ({ model_id: line.modelId, category_id: line.categoryId, quantity: line.quantity,
       unit_cost: line.unitCost, line_total: line.lineTotal })),
   };
@@ -665,13 +667,12 @@ async function lockEditableProcurement(trx, id, lines) {
   const current = await trx('asset_procurements').where({ id }).forUpdate().first();
   if (!current) fail('ASSET_PROCUREMENT_NOT_FOUND');
   if (isTestReference(current.purchase_order_number)) fail('ASSET_TEST_PROCUREMENT_LOCKED');
-  if (current.status !== 'draft' || current.posted_at != null || current.invoice_number != null || current.invoice_date != null
-      || current.purchased_by_user_id != null || Number(current.tax_amount) !== 0) fail('ASSET_PROCUREMENT_DRAFT_LOCKED');
+  // Invoice, tax, notes and supporting documents are part of the draft; posting or linked assets lock it.
+  if (current.status !== 'draft' || current.posted_at != null || current.purchased_by_user_id != null) fail('ASSET_PROCUREMENT_DRAFT_LOCKED');
 
   const existing = await trx('asset_purchase_lines').where('procurement_id', id).forUpdate().select('id', 'tax_amount');
   if (existing.some(line => Number(line.tax_amount) !== 0)
-      || await trx('physical_assets').where('procurement_id', id).first('id')
-      || await trx('asset_documents').where('procurement_id', id).first('id')) fail('ASSET_PROCUREMENT_DRAFT_LOCKED');
+      || await trx('physical_assets').where('procurement_id', id).first('id')) fail('ASSET_PROCUREMENT_DRAFT_LOCKED');
   const ids = new Set(existing.map(line => Number(line.id)));
   if (ids.size !== lines.length || lines.some(line => !ids.has(line.id))) fail('ASSET_PROCUREMENT_LINES_CHANGED');
 }
@@ -799,8 +800,12 @@ function createPhysicalAssetRepository(database = getDatabase) {
           if (isTestReference(current.purchase_order_number)) fail('ASSET_TEST_PROCUREMENT_LOCKED');
           if (current.purchase_date == null) fail('ASSET_PROCUREMENT_DATE_REQUIRED');
           await lockProcurementVendor(trx, current.vendor_id);
+          // Verification confirms the invoice recorded on the draft unless a new one is entered here.
+          const invoiceNumber = input.invoiceNumber ?? current.invoice_number;
+          const invoiceDate = input.invoiceDate ?? isoDate(current.invoice_date);
+          if (!invoiceNumber || !invoiceDate) fail('ASSET_PROCUREMENT_INVOICE_REQUIRED');
           await trx('asset_procurements').where({ id }).update({ status: 'posted', posted_at: trx.raw('UTC_TIMESTAMP(3)'),
-            invoice_number: input.invoiceNumber, invoice_date: input.invoiceDate, purchased_by_user_id: context.actorUserId,
+            invoice_number: invoiceNumber, invoice_date: invoiceDate, purchased_by_user_id: context.actorUserId,
             ...(input.notes != null && { notes: input.notes }) });
         } else {
           await trx('asset_procurements').where({ id }).update({ status: 'cancelled',

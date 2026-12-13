@@ -111,6 +111,24 @@ export function completeAssetTotals(rows, field) {
         .map(([currency, amount]) => ({ currency, amount: decimalAmount(amount) }));
 }
 
+// Sums only the rows that carry a value (for example posted book value); `counted` says how many rows the total covers.
+export function availableAssetTotals(rows, field) {
+    const totals = new Map();
+    let counted = 0;
+    for (const row of rows) {
+        const currency = assetFinancialCurrency(row);
+        const amount = minorUnits(row[field]);
+        if (!currency || amount == null || amount < 0n) continue;
+        counted += 1;
+        totals.set(currency, (totals.get(currency) ?? 0n) + amount);
+    }
+    return {
+        counted,
+        totals: [...totals].sort(([left], [right]) => left.localeCompare(right))
+            .map(([currency, amount]) => ({ currency, amount: decimalAmount(amount) })),
+    };
+}
+
 export function groupRows(rows, fields) {
     const groups = new Map();
     for (const row of rows) {

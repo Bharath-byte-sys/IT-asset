@@ -72,3 +72,33 @@
   gap: 12px;
   border-color: var(--ui-accent, var(--ui-border));
 }
+
+.asset-optional-details {
+  border: 1px dashed var(--ui-border);
+  border-radius: var(--ui-radius-sm);
+  padding: 10px 12px;
+}
+
+.asset-optional-details > summary {
+  cursor: pointer;
+  font-weight: 650;
+}
+
+.asset-optional-details > summary span {
+  font-weight: 400;
+  color: var(--ui-muted, #667085);
+}
+
+.asset-optional-details[open] > summary { margin-bottom: 12px; }
+.asset-optional-details[open] { display: grid; gap: 12px; }
+
+.asset-procurement-documents {
+  grid-column: 1 / -1;
+  display: grid;
+  gap: 6px;
+}
+
+.asset-procurement-documents ul {
+  margin: 0;
+  padding-left: 18px;
+}

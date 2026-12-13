@@ -591,7 +591,9 @@ test('approved allocation posts and closes in isolated MySQL', async ({ page }) 
     await expect(summary.getByText('Posted Cost', { exact: true })).toHaveCount(0);
     const rules = page.getByRole('table', { name: 'Allocation Rules', exact: true });
     const newRule = rules.getByRole('row', { name: /Fixed shared percentage.*2025-05-01/ });
-    await expect(newRule.getByRole('group', { name: 'Official posted', exact: true })).toContainText('INR 10,000.00');
+    await expect(rules.getByRole('columnheader', { name: 'Posted', exact: true })).toHaveCount(0);
+    await expect(newRule.locator('td')).toHaveCount(8);
+    await expect(newRule.getByRole('group', { name: 'Official posted', exact: true })).toHaveCount(0);
     await newRule.getByText('Rule record', { exact: true }).click();
     const creator = newRule.getByText('Created by', { exact: true }).locator('..');
     await expect(creator).toBeVisible();
@@ -612,7 +614,7 @@ test('admin versions a percentage rule and reads a reconciled preview without po
     await open.click();
     const dialog = page.getByRole('dialog', { name: /Add Allocation Rule/i });
     await expect(allocationCategory(dialog).getByRole('option')).toHaveText([
-        'Select a category', 'Dedicated Subscription', 'Shared Per Seat', 'Fixed Shared Subscription',
+        'Select a category', 'Dedicated Subscription', 'Shared Per Seat — only for per-seat pricing', 'Fixed Shared Subscription',
     ]);
     await expect(allocationCategory(dialog).locator('option[value="seat_based"]')).toBeDisabled();
     await chooseFixedSharedMethod(dialog, 'percentage');
@@ -906,7 +908,24 @@ test('shows rule overview, filters, department preview panel, rule versioning, a
     await expect(summaryCard(page, 'Unallocated Cost')).toContainText('Not available');
 
     const table = page.getByRole('table', { name: /^Allocation Rules$/i });
+    const expectedHeaders = ['Subscription', 'Owning Department', 'Owning Division', 'Financial Period Effective Date',
+        'Estimated Monthly', 'Method', 'Rule effective dates', 'Actions'];
+    await expect(table.getByRole('columnheader')).toHaveText(expectedHeaders);
+    await expect(table.getByRole('columnheader', { name: 'Posted', exact: true })).toHaveCount(0);
+    const ruleRows = table.locator('tbody tr');
+    expect(await ruleRows.count()).toBeGreaterThan(1);
     const row = table.getByRole('row', { name: /Fixture Fixed Subscription/ });
+    const seatRow = table.getByRole('row', { name: /Fixture Seat Subscription/ });
+    expect(await row.locator('td').count()).toBe(expectedHeaders.length);
+    expect(await seatRow.locator('td').count()).toBe(expectedHeaders.length);
+    await expect(table.locator('tbody')).not.toContainText(/posted/i);
+    await expect(table.getByText('No posting', { exact: true })).toHaveCount(0);
+    const actionCell = row.locator('td').last();
+    await expect(actionCell.getByRole('button', { name: 'Preview calculation for Fixture Fixed Subscription' })).toBeVisible();
+    const [actionsHeaderBounds, actionCellBounds] = await Promise.all([
+        table.getByRole('columnheader', { name: 'Actions', exact: true }).boundingBox(), actionCell.boundingBox(),
+    ]);
+    expect(Math.abs(actionsHeaderBounds.x - actionCellBounds.x)).toBeLessThan(1);
     for (const text of ['Fixed shared equal', '2026-09-01', 'INR 10,000.00']) {
         await expect(row).toContainText(text);
     }
@@ -958,6 +977,15 @@ test('shows rule overview, filters, department preview panel, rule versioning, a
         method: 'equal', effectiveFrom: '2026-12-01', effectiveTo: null, targets: [{ departmentId: 11 }], supersedeCurrent: true,
     } }]);
 
+    await page.setViewportSize({ width: 390, height: 850 });
+    const tableScroll = table.locator('xpath=..');
+    const scrollMetrics = await tableScroll.evaluate(element => ({ scrollWidth: element.scrollWidth, clientWidth: element.clientWidth }));
+    expect(scrollMetrics.scrollWidth).toBeGreaterThan(scrollMetrics.clientWidth);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    await tableScroll.evaluate(element => { element.scrollLeft = element.scrollWidth; });
+    const actionsHeader = table.getByRole('columnheader', { name: 'Actions', exact: true });
+    await actionsHeader.scrollIntoViewIfNeeded();
+    await expect(actionsHeader).toBeInViewport();
     const ledger = await openSelectedLedger(page);
     await expect(ledger.getByText(accountingApprovalReason, { exact: true })).toBeVisible();
     await expect(ledger.getByRole('button', { name: /Post Month|Close Month/ })).toHaveCount(0);
@@ -1075,22 +1103,22 @@ test('rule amounts respect effective periods, approved status, and one total per
     const fixture = await allocationFixture(page, { role: 'it_manager', includePlanningAndSample: true, includeRuleVersions: true });
     await page.goto(fixture.url + '?month=2026-11');
     const table = page.getByRole('table', { name: 'Allocation Rules', exact: true });
+    await expect(table.getByRole('columnheader', { name: 'Posted', exact: true })).toHaveCount(0);
     const rows = name => table.getByRole('row').filter({ hasText: name });
     const estimated = row => row.getByRole('cell').nth(4);
-    const posted = row => row.getByRole('cell').nth(7);
     const seat = rows('Fixture Seat Subscription');
     const latest = seat.filter({ hasText: '2026-11-20' });
     const earlier = seat.filter({ hasText: '2026-11-01' });
     for (const ruleRow of [latest, earlier]) {
         await expect(ruleRow.getByRole('cell', { name: '2026-11-03', exact: true })).toBeVisible();
+        await expect(ruleRow.locator('td')).toHaveCount(8);
+        await expect(ruleRow.getByRole('group', { name: 'Official posted', exact: true })).toHaveCount(0);
+        await expect(ruleRow.getByRole('group', { name: 'SAMPLE Posted', exact: true })).toHaveCount(0);
     }
     await expect(estimated(latest)).toHaveText('INR 4,000.00');
-    await expect(posted(latest).getByRole('group', { name: 'Official posted', exact: true })).toContainText('INR 3,920.00');
-    await expect(posted(latest).getByRole('group', { name: 'SAMPLE Posted', exact: true })).toContainText('USD 14.00');
     await expect(estimated(earlier)).toHaveText('See monthly total on rule #404');
-    await expect(posted(earlier)).toHaveText('See monthly total on rule #404');
-    await expect(seat.getByText('INR 3,920.00', { exact: true })).toHaveCount(1);
-    await expect(seat.getByText('USD 14.00', { exact: true })).toHaveCount(1);
+    await expect(seat.getByText('INR 3,920.00', { exact: true })).toHaveCount(0);
+    await expect(seat.getByText('USD 14.00', { exact: true })).toHaveCount(0);
     const unallocatedCost = summaryCard(page, 'Unallocated Cost');
     await expect(unallocatedCost.getByText('OFFICIAL', { exact: true })).toBeVisible();
     await expect(unallocatedCost.getByText('DEMO', { exact: true })).toHaveCount(0);
@@ -1098,31 +1126,28 @@ test('rule amounts respect effective periods, approved status, and one total per
 
     const sample = rows('Fixture Imported Domain');
     await expect(sample.getByText('No saved rule', { exact: true })).toBeVisible();
+    await expect(sample.locator('td')).toHaveCount(8);
     await expect(estimated(sample)).toContainText('INR 879.50');
     await expect(estimated(sample)).toContainText('UNVERIFIED');
-    await expect(posted(sample)).not.toContainText('No posting');
-    await expect(posted(sample).getByRole('group', { name: 'Official posted', exact: true })).toHaveCount(0);
-    await expect(posted(sample).getByRole('group', { name: 'SAMPLE Posted', exact: true })
-        .locator('.allocation-money-line')).toHaveText(['INR 100.00', 'USD 5.00']);
+    await expect(sample.getByRole('group', { name: 'Official posted', exact: true })).toHaveCount(0);
+    await expect(sample.getByRole('group', { name: 'SAMPLE Posted', exact: true })).toHaveCount(0);
+    await expect(sample.getByText('INR 100.00', { exact: true })).toHaveCount(0);
+    await expect(sample.getByText('USD 5.00', { exact: true })).toHaveCount(0);
     const demo = rows('Fixture Demo Subscription');
     await expect(estimated(demo)).toContainText('INR 2,500.00');
     await expect(estimated(demo)).toContainText('Illustrative estimate');
-    await expect(posted(demo)).toHaveText('Posted amount unavailable');
-    await expect(posted(demo)).not.toContainText('9,999.00');
+    await expect(demo.getByRole('group', { name: 'SAMPLE Posted', exact: true })).toHaveCount(0);
+    await expect(demo.getByText('9,999.00', { exact: true })).toHaveCount(0);
 
     const scheduled = rows('Fixture Unconfirmed Contract');
     await expect(estimated(scheduled)).toHaveText('Outside selected period');
-    await expect(posted(scheduled)).toHaveText('Outside selected period');
     await page.getByLabel('Allocation month').fill('2026-12');
     await expect(estimated(scheduled)).toHaveText('Missing price');
-    await expect(posted(scheduled).getByRole('group', { name: 'SAMPLE Posted', exact: true }))
-        .toContainText('Posted amount unavailable');
-    await expect(posted(sample)).toHaveText('No posting');
+    await expect(scheduled.getByRole('group', { name: 'SAMPLE Posted', exact: true })).toHaveCount(0);
     await page.getByLabel('Allocation month').fill('2026-11');
     await chooseRecordedSubscription(page, 'Fixture Imported Domain (Draft)');
     await expect(unallocatedCost.getByText('DEMO', { exact: true })).toBeVisible();
-    await expect(posted(sample).getByRole('group', { name: 'SAMPLE Posted', exact: true })
-        .locator('.allocation-money-line')).toHaveText(['INR 100.00', 'USD 5.00']);
+    await expect(sample.getByRole('group', { name: 'SAMPLE Posted', exact: true })).toHaveCount(0);
     expect(fixture.requests.writes).toHaveLength(0);
 });
 
@@ -1147,7 +1172,9 @@ test('keeps an open SAMPLE month read-only and refreshes a completed SAMPLE post
     await expect(unallocatedCost.locator('.allocation-money-line')).toHaveText('INR 30.00');
     const ruleRow = page.getByRole('table', { name: 'Allocation Rules', exact: true })
         .getByRole('row', { name: /Fixture Fixed Subscription/ });
-    await expect(ruleRow.getByRole('group', { name: 'SAMPLE Posted', exact: true })).toContainText('INR 100.00');
+    await expect(ruleRow.locator('td')).toHaveCount(8);
+    await expect(ruleRow.getByRole('group', { name: 'SAMPLE Posted', exact: true })).toHaveCount(0);
+    await expect(ruleRow.getByText('INR 100.00', { exact: true })).toHaveCount(0);
     const ledger = await openSelectedLedger(page);
     await expect(ledger.getByRole('region', { name: 'Sample ledger', exact: true })).toContainText('INR 70.00');
     await expect(page.getByRole('button', { name: 'Post SAMPLE Month' })).toHaveCount(0);
@@ -1176,7 +1203,9 @@ test('keeps archived history available while skipping months without a period or
     await expect(picker).toHaveValue(archivedLabel);
     const archivedRow = page.getByRole('table', { name: 'Allocation Rules', exact: true })
         .getByRole('row', { name: /Fixture Archived Subscription/ });
-    await expect(archivedRow.getByRole('group', { name: 'Official posted', exact: true })).toContainText('INR 12.34');
+    await expect(archivedRow.locator('td')).toHaveCount(8);
+    await expect(archivedRow.getByRole('group', { name: 'Official posted', exact: true })).toHaveCount(0);
+    await expect(archivedRow.getByText('INR 12.34', { exact: true })).toHaveCount(0);
 
     await chooseRecordedSubscription(page, 'Fixture Seat Subscription');
     await expect(page.getByText('Allocation rule not configured', { exact: true })).toBeVisible();
@@ -1195,7 +1224,7 @@ test('shows saved subscription ownership and the dates of financial periods cove
     const seatRow = table.getByRole('row').filter({ hasText: 'Fixture Seat Subscription' });
     await expect(table.getByRole('columnheader')).toHaveText([
         'Subscription', 'Owning Department', 'Owning Division', 'Financial Period Effective Date', 'Estimated Monthly',
-        'Method', 'Rule effective dates', 'Posted', 'Actions',
+        'Method', 'Rule effective dates', 'Actions',
     ]);
     const columns = await table.getByRole('columnheader').allTextContents();
     const cell = (row, name) => row.getByRole('cell').nth(columns.indexOf(name));

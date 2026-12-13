@@ -124,7 +124,6 @@ function createEmployeeImportService(database = getDatabase) {
   const repository = createOrganizationRepository(database);
   return {
     async template(format) {
-      if (format === 'csv') return employeeImportTemplate(format, []);
       const departments = await repository.listDepartments({ hideEmployeeBuhCodes: true });
       const eligible = departments.filter(department => department.employeeEligible);
       return employeeImportTemplate(format, eligible.map(departmentView));

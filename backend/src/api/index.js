@@ -23,6 +23,7 @@ const { createAccessGrantRoutes } = require('../modules/user-access/access-grant
 const { createPhysicalAssetRoutes } = require('../modules/physical-assets/physical-asset.routes.js');
 const { createEmployeeAssetClearanceRoutes } = require('../modules/physical-assets/employee-asset-clearance.routes.js');
 const { createAssetWarrantyDocumentRoutes } = require('../modules/physical-assets/asset-warranty-document.routes.js');
+const { createAssetProcurementDocumentRoutes } = require('../modules/physical-assets/asset-procurement-document.routes.js');
 const { createAssetAmcRoutes } = require('../modules/physical-assets/asset-amc.routes.js');
 const { createAssetDepreciationRoutes } = require('../modules/physical-assets/asset-depreciation.routes.js');
 
@@ -49,6 +50,7 @@ function createApiRoutes(auth, loadPermissions = listRolePermissions, organizati
     router.use('/reports', createReportsRoutes(auth, loadPermissions));
     router.use('/renewals', createRenewalRoutes(auth, loadPermissions));
     router.use(createAssetWarrantyDocumentRoutes(auth, loadPermissions));
+    router.use(createAssetProcurementDocumentRoutes(auth, loadPermissions));
     router.use(createEmployeeAssetClearanceRoutes(auth, loadPermissions));
     router.use(createAssetAmcRoutes(auth, loadPermissions));
     router.use(createAssetDepreciationRoutes(auth, loadPermissions));

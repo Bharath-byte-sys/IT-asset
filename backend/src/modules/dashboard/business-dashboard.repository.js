@@ -2,6 +2,7 @@
 
 const { demoCondition, subscriptionScope } = require('../finance/financial-read.service.js');
 const { restrictToOrganizationGrants } = require('./business-dashboard-scope.js');
+const { postedSubscriptionIds } = require('../reports/official-expenditure.repository.js');
 
 function scopedDivisions(db, grants) {
   return restrictToOrganizationGrants(db('divisions as v'), grants, { buh: 'v.buh_id', division: 'v.id' });
@@ -38,8 +39,10 @@ async function hasBusinessDashboardFilterScope(db, grants, { buhId, divisionId, 
   return Boolean(await division.first('v.id'));
 }
 
-// Department and division ownership are inherited from their currently saved hierarchy.
-function scopedSubscriptions(db, grants, { buhId, divisionId, departmentId }) {
+// Department and division ownership are inherited from their currently saved hierarchy. With includePosted, a
+// subscription also counts when approved posted cost is attributed to the scope (a shared organization-wide
+// subscription split across departments has no single owner).
+function scopedSubscriptions(db, grants, { buhId, divisionId, departmentId }, { includePosted = false } = {}) {
   const scoped = subscriptionScope(db, { includeDomains: true })
     .innerJoin('vendors as vnd', 'vnd.id', 's.vendor_id')
     .leftJoin('departments as d', 'd.id', 's.department_id')
@@ -48,15 +51,19 @@ function scopedSubscriptions(db, grants, { buhId, divisionId, departmentId }) {
     ))
     .whereRaw('NOT ??', [demoCondition(db)]);
   const ownerBuh = db.raw('CASE WHEN s.department_id IS NOT NULL OR s.division_id IS NOT NULL THEN v.buh_id ELSE s.buh_id END');
-  restrictToOrganizationGrants(scoped, grants, { buh: ownerBuh, division: 'v.id', department: 'd.id' });
-  if (buhId !== undefined) scoped.whereRaw('?? = ?', [ownerBuh, buhId]);
-  if (divisionId !== undefined) scoped.where('v.id', divisionId);
-  if (departmentId !== undefined) scoped.where('d.id', departmentId);
-  return scoped;
+  return scoped.where(visible => {
+    visible.where(owned => {
+      restrictToOrganizationGrants(owned, grants, { buh: ownerBuh, division: 'v.id', department: 'd.id' });
+      if (buhId !== undefined) owned.whereRaw('?? = ?', [ownerBuh, buhId]);
+      if (divisionId !== undefined) owned.where('v.id', divisionId);
+      if (departmentId !== undefined) owned.where('d.id', departmentId);
+    });
+    if (includePosted) visible.orWhereIn('s.id', postedSubscriptionIds(db, grants, { buhId, divisionId, departmentId }));
+  });
 }
 
 async function loadBusinessActiveSubscriptions(db, grants, filters = {}) {
-  const items = await scopedSubscriptions(db, grants, filters).where('s.status', 'active')
+  const items = await scopedSubscriptions(db, grants, filters, { includePosted: true }).where('s.status', 'active')
     .select('s.id', 's.subscription_name as subscriptionName', 's.status',
       'p.id as productId', 'p.product_name as productName', 'vnd.id as vendorId', 'vnd.vendor_name as vendorName',
       'pc.id as categoryId', 'pc.category_name as categoryName', 'd.id as departmentId', 'd.department_name as departmentName',

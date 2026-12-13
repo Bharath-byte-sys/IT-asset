@@ -79,7 +79,9 @@ function ActiveSubscriptions({ items }) {
             {items.map(item => <tr key={item.id}>
                 <td>{item.subscriptionName ?? notAvailable}</td><td>{item.productName ?? notAvailable}</td>
                 <td>{item.vendorName ?? notAvailable}</td><td>{item.categoryName ?? notAvailable}</td>
-                <td>{item.divisionName ?? notAvailable}</td><td>{item.departmentName ?? notAvailable}</td>
+                {item.divisionName == null && item.departmentName == null
+                    ? <td colSpan={2}>Shared (organization-wide)</td>
+                    : <><td>{item.divisionName ?? notAvailable}</td><td>{item.departmentName ?? notAvailable}</td></>}
             </tr>)}
         </AdminDataTable>
     </section>;
@@ -111,13 +113,17 @@ function ExpenditureReport({ report, showDivisionBreakdown, illustrative = false
                 </div>
                 : <p>Approved, posted ledger amounts in their recorded currencies{report.reporting?.basis === 'calendar'
                     ? ' using the calendar year' : ''}.</p>}
+            {!illustrative && expenditure.periods?.latestPosted && <p className="buh-read-only-note" role="note">
+                {monthName(expenditure.periods.calendarMonth)} is not posted yet; a month is posted after it closes.
+                Showing {monthName(periods.currentMonth)}, the latest posted month.</p>}
             <div className="buh-summary-grid">
                 {expenditureCards.map(([key, title]) => <ExpenditureCard key={key}
-                    title={illustrative && key === 'currentMonth' ? 'Month Expenditure' : title} period={periods[key]}
+                    title={(illustrative || expenditure.periods?.latestPosted) && key === 'currentMonth' ? 'Month Expenditure' : title}
+                    period={periods[key]}
                     amounts={expenditure[key]} comparison={key === 'monthChange'} unavailable={unavailable}/>)}
                 <div className="dashboard-card buh-metric">
                     <h3>Active Subscriptions</h3>
-                    <small>{illustrative ? 'With illustrative postings in ' + (periods.currentMonth ?? 'the period') : 'Current ownership and status'}</small>
+                    <small>{illustrative ? 'With illustrative postings in ' + (periods.currentMonth ?? 'the period') : 'Owned by or charged to your scope'}</small>
                     <p>{activeCount?.toLocaleString() ?? 'Unavailable'}</p>
                 </div>
             </div>
@@ -209,7 +215,7 @@ function SubscriptionReport({ scope, handleSessionError, loseAccess }) {
     return <>
         <ScopeFilterBar idPrefix="buh" scope={scope} filters={draftFilters} onChange={changeFilter}
             onApply={applyFilters} onReset={resetFilters} canApply={canApply} canReset={canReset}>
-            <DashboardFilter id="buh-month" label="Month" placeholder="Current month" value={draftFilters.month}
+            <DashboardFilter id="buh-month" label="Month" placeholder="Latest posted month" value={draftFilters.month}
                 options={monthOptions} onChange={value => changeFilter('month', value)}/>
         </ScopeFilterBar>
         {report.status === 'loading' && <DashboardNotice message="Loading report..."/>}

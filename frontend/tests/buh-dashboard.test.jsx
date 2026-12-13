@@ -64,7 +64,7 @@ it('applies and resets only server-provided scope choices', async () => {
     const apply = screen.getByRole('button', { name: 'Apply', exact: true });
     const reset = screen.getByRole('button', { name: 'Reset', exact: true });
     expect(screen.queryByLabelText('Financial Year')).not.toBeInTheDocument();
-    expect(within(month).getByRole('option', { name: 'Current month' })).toBeInTheDocument();
+    expect(within(month).getByRole('option', { name: 'Latest posted month' })).toBeInTheDocument();
     expect(apply).toBeDisabled();
     expect(reset).toBeDisabled();
     expect(within(department).getByRole('option', { name: 'Architecture' })).toBeInTheDocument();
@@ -354,4 +354,31 @@ it('rejects a demonstration payload that is not labelled as demo data', async ()
     }) });
     expect(await screen.findByText('The report could not be loaded.')).toBeVisible();
     expect(screen.queryByText('No approved expenditure posted')).not.toBeInTheDocument();
+});
+
+it('opens on the latest posted month when the current calendar month is not posted yet, and says so', async () => {
+    const latest = { ...emptyOfficial, status: 'ready',
+        periods: { currentMonth: '2026-11', previousMonth: '2026-10', yearStart: '2026-01', calendarMonth: '2026-12', latestPosted: true },
+        currentMonth: [{ currency: 'INR', amount: '26617.60' }], previousMonth: [{ currency: 'INR', amount: '22485.73' }],
+        yearToDate: [{ currency: 'INR', amount: '182017.71' }], monthChange: [{ currency: 'INR', amount: '4131.87', percentage: '18.38' }],
+        monthly: [{ currency: 'INR', month: '2026-10', amount: '22485.73' }, { currency: 'INR', month: '2026-11', amount: '26617.60' }],
+        departments: [{ id: 26, name: 'Fixture Department', currency: 'INR', amount: '26617.60' }] };
+    openDashboard({ getReport: reportWith(latest, illustrative) });
+    const note = await screen.findByRole('note');
+    expect(note).toHaveTextContent('December 2026 is not posted yet; a month is posted after it closes. Showing November 2026, the latest posted month.');
+    const month = screen.getByRole('heading', { name: 'Month Expenditure' }).closest('.buh-metric');
+    expect(month).toHaveTextContent('2026-11');
+    expect(month).toHaveTextContent('26,617.60');
+    expect(screen.getByRole('heading', { name: 'Monthly Cost Change' }).closest('.buh-metric')).toHaveTextContent('18.38%');
+    expect(screen.queryByText(/Illustrative data/u)).not.toBeInTheDocument();
+});
+
+it('lists shared organization-wide subscriptions charged to the scope', async () => {
+    openDashboard({ getReport: () => ({ ...reportWith(emptyOfficial)(), activeSubscriptions: { status: 'ready', draftCount: 0, items: [
+        { id: 45, subscriptionName: 'Shared Suite', productName: 'Suite', vendorName: 'Vendor', categoryName: 'Productivity',
+            divisionName: null, departmentName: null },
+    ] } }) });
+    const table = (await screen.findByRole('heading', { name: 'Active subscriptions in scope' })).closest('section');
+    expect(within(table).getByText('Shared (organization-wide)')).toBeVisible();
+    expect(screen.getByRole('heading', { name: 'Active Subscriptions' }).closest('.buh-metric')).toHaveTextContent('1');
 });

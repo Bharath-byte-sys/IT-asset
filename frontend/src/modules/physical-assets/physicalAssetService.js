@@ -79,6 +79,10 @@ export function createPhysicalAssetStore({ api = physicalAssetApi, vendors = ven
         warrantyDocuments: (id, signal) => api.warrantyDocuments(id, signal),
         uploadWarrantyDocument: (id, file) => api.uploadWarrantyDocument(id, file),
         downloadWarrantyDocument: (id, documentId) => api.downloadWarrantyDocument(id, documentId),
+        procurementDocuments: api.procurementDocuments ? (id, signal) => api.procurementDocuments(id, signal) : undefined,
+        uploadProcurementDocument: api.uploadProcurementDocument
+            ? (id, file, type) => api.uploadProcurementDocument(id, file, type) : undefined,
+        downloadProcurementDocument: (id, documentId) => api.downloadProcurementDocument(id, documentId),
         // New vendors go through the existing Vendor API; the reload brings them into the active vendor list.
         addVendor: async payload => afterWrite(await vendors.addVendor(payload)),
         assetHistory: async (recordId, signal) => (await api.getAsset(recordId, signal)).history,

@@ -393,9 +393,10 @@ function readReturn(input) {
   };
 }
 
-// Procurement Draft (PRD §5.5 Section C). Invoice, tax and notes columns stay for the later verified
-// procurement workflow; a draft records only what is known before the invoice arrives.
-const procurementFields = ['vendorId', 'purchaseOrderNumber', 'purchaseDate', 'currency', 'lines'];
+// Procurement Draft (PRD §5.5 Section C). Invoice number, invoice date, tax and notes are optional on the draft:
+// they can be recorded when the purchase is entered or later, and Post uses the saved invoice when none is sent.
+const procurementFields = ['vendorId', 'purchaseOrderNumber', 'purchaseDate', 'currency', 'lines',
+  'invoiceNumber', 'invoiceDate', 'taxAmount', 'notes'];
 const procurementLineFields = ['modelId', 'quantity', 'unitCost'];
 const MAX_PROCUREMENT_LINES = 50;
 const MAX_PROCUREMENT_QUANTITY = 100000;
@@ -427,6 +428,10 @@ function readProcurement(input, { editing = false } = {}) {
     };
   });
   if (editing && new Set(lines.map(line => line.id)).size !== lines.length) throw invalid('Use each saved purchase line once.');
+  const taxAmount = money(fields.taxAmount, 'the tax amount') ?? '0.00';
+  const total = subtotal + cents(taxAmount);
+  if (total > MAX_TOTAL_CENTS) throw invalid('The purchase total is too large.');
+  const invoiceNumber = text(fields.invoiceNumber, 'the supplier invoice number', { max: 60 });
   return {
     procurement: {
       vendor_id: id(fields.vendorId, 'a vendor', { required: true }),
@@ -435,7 +440,11 @@ function readProcurement(input, { editing = false } = {}) {
         'the purchase date', { notFuture: true }),
       currency: text(fields.currency, 'a currency', { max: 3, required: true, pattern: /^[A-Za-z]{3}$/u,
         message: 'Use a three-letter currency code.' }).toUpperCase(),
-      subtotal_amount: centsText(subtotal), tax_amount: '0.00', total_amount: centsText(subtotal),
+      subtotal_amount: centsText(subtotal), tax_amount: centsText(cents(taxAmount)), total_amount: centsText(total),
+      invoice_number: invoiceNumber,
+      invoice_date: date(typeof fields.invoiceDate === 'string' ? fields.invoiceDate.trim() : fields.invoiceDate,
+        'the invoice date', { notFuture: true }),
+      notes: longText(fields.notes, 'Notes', 2000),
     },
     lines,
   };
@@ -448,8 +457,9 @@ function readProcurementDecision(action, input) {
   }
   const fields = body(input, ['invoiceNumber', 'invoiceDate', 'notes']);
   return {
-    invoiceNumber: text(fields.invoiceNumber, 'the supplier invoice number', { max: 60, required: true }),
-    invoiceDate: date(fields.invoiceDate, 'the invoice date', { required: true, notFuture: true }),
+    // Optional when the draft already holds the invoice; the repository requires one of the two.
+    invoiceNumber: text(fields.invoiceNumber, 'the supplier invoice number', { max: 60 }),
+    invoiceDate: date(fields.invoiceDate, 'the invoice date', { notFuture: true }),
     notes: longText(fields.notes, 'Notes', 2000),
   };
 }

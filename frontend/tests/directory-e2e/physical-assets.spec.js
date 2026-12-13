@@ -27,7 +27,7 @@ async function openWithRole(page, role, tail, api = createFakePhysicalAssetApi({
             if (request.method() !== 'GET' && request.headers()['x-csrf-token'] !== 'fixture-token') {
                 return route.fulfill({ status: 403, json: { error: { code: 'CSRF', message: 'Missing CSRF token.' } } });
             }
-            const isWarrantyUpload = request.method() === 'POST' && /^\/physical-assets\/warranties\/\d+\/documents$/u.test(path);
+            const isWarrantyUpload = request.method() === 'POST' && /^\/physical-assets\/(warranties|procurements)\/\d+\/documents$/u.test(path);
             const body = isWarrantyUpload ? request.postDataBuffer() : request.postDataJSON();
             return route.fulfill(await api.handle(request.method(), path, body, request.headers(), role));
         }
@@ -85,8 +85,10 @@ test('Admin registers, assigns and returns an asset, and every change is still t
 
     await table.getByRole('button', { name: 'Assign LTP-0001' }).click();
     const assign = page.getByRole('dialog', { name: 'Assign Asset' });
-    await expect(assign.locator('select[name="employeeId"]').locator('option'))
-        .toHaveText(['Choose an employee', 'Fixture Analyst (FX001)', 'Fixture Engineer (FX002)', 'Fixture Unplaced (FX004)']);
+    await expect(assign.locator('select[name="employeeId"]').locator('option')).toHaveText(['Choose a department first']);
+    await assign.locator('select[name="employeeDivisionId"]').selectOption({ label: 'Fixture Operations' });
+    await assign.locator('select[name="employeeDepartmentId"]').selectOption({ label: 'Fixture Support' });
+    await expect(assign.locator('select[name="employeeId"]').locator('option')).toHaveText(['Choose an employee', 'Fixture Engineer']);
     await assign.locator('select[name="employeeId"]').selectOption('FX002');
     await expect(assign).toContainText('Fixture BUH West');
     await assign.getByRole('checkbox', { name: 'Charger' }).check();
@@ -207,6 +209,8 @@ test('Register and Edit keep Custodian separate from assignment and show dedicat
 
     await assignButton.click();
     const assign = page.getByRole('dialog', { name: 'Assign Asset' });
+    await assign.locator('select[name="employeeDivisionId"]').selectOption({ label: 'Fixture Operations' });
+    await assign.locator('select[name="employeeDepartmentId"]').selectOption({ label: 'Fixture Support' });
     await assign.locator('select[name="employeeId"]').selectOption('FX002');
     await assign.getByRole('button', { name: 'Assign Asset' }).click();
     await expect(assign).toHaveCount(0);
@@ -221,6 +225,8 @@ test('Register and Edit keep Custodian separate from assignment and show dedicat
     await expect(edit.getByLabel(/Current assigned employee/iu)).toHaveCount(0);
     await expect(edit.locator('select[name="custodianEmployeeId"]')).toHaveValue('101');
     await expect(edit.locator('select[name="locationId"]')).toBeDisabled();
+    await expect(edit.getByRole('textbox', { name: 'Asset status', exact: true })).toBeHidden();
+    await edit.locator('summary', { hasText: 'Additional details' }).click();
     await expect(edit.getByRole('textbox', { name: 'Asset status', exact: true })).toHaveValue('Assigned');
     await edit.getByRole('button', { name: 'Save Changes', exact: true }).click();
     await expect(edit).toHaveCount(0);
@@ -437,8 +443,9 @@ test('Procurement Draft validates inputs and saves, edits and reloads without re
     await main.getByRole('button', { name: 'New Procurement Draft' }).click();
     const form = page.getByRole('dialog', { name: 'New Procurement Draft' });
     await expect(form.getByText('PREVIEW', { exact: true })).toHaveCount(0);
-    // Invoice number, tax and notes are not part of a draft.
-    for (const removed of ['Invoice number', 'Tax total', 'Notes']) await expect(form.getByLabel(removed)).toHaveCount(0);
+    // Invoice, tax, notes and evidence can be recorded on the draft; the old "recorded during verification" note is gone.
+    for (const label of ['Invoice number', 'Invoice date', 'Tax amount', 'Notes']) await expect(form.getByLabel(label, { exact: true })).toHaveCount(1);
+    await expect(form.getByText('Invoice, tax and supporting evidence are recorded during purchase verification.')).toHaveCount(0);
 
     // The vendor dropdown lists active vendors and filters as you type.
     const vendor = form.getByRole('combobox', { name: 'Vendor', exact: true });
@@ -463,7 +470,7 @@ test('Procurement Draft validates inputs and saves, edits and reloads without re
     const vendorForm = form.getByRole('group', { name: 'Add New Vendor' });
     await expect(vendorForm.getByLabel('Vendor name')).toHaveValue('Orbit Fixture Supplies');
     await expect(vendorForm.getByLabel('Vendor code')).toHaveValue('ORBIT-FIXTURE-SUPPLIES');
-    await expect(form.getByRole('button', { name: 'Save Draft' })).toBeDisabled();
+    await expect(form.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
     await vendorForm.getByRole('button', { name: 'Save Vendor' }).click();
     await expect(vendorForm.getByRole('alert')).toHaveText('Enter the vendor name, vendor code and vendor category.');
     await vendorForm.getByLabel('Vendor name').fill('fixture hardware vendor');
@@ -490,22 +497,23 @@ test('Procurement Draft validates inputs and saves, edits and reloads without re
     const quantity = form.locator('input[name="quantity"]');
     await quantity.fill('100001');
     await form.locator('input[name="unitCost"]').fill('1250.50');
-    await form.getByRole('button', { name: 'Save Draft' }).click();
+    await form.getByRole('button', { name: 'Save', exact: true }).click();
     await expect(form).toBeVisible();
     expect(api.calls.filter(([name]) => name === 'createProcurement')).toHaveLength(0);
     await quantity.fill('1');
     await form.locator('input[name="unitCost"]').fill('90071992547409.91');
-    await expect(form.getByText('$9,00,71,99,25,47,409.91', { exact: true })).toBeVisible();
+    await expect(form.getByText('$9,00,71,99,25,47,409.91', { exact: true }).last()).toBeVisible();
     await quantity.fill('3');
     await form.locator('input[name="unitCost"]').fill('1250.50');
     await expect(form.getByText('Total purchase cost')).toBeVisible();
-    await expect(form.getByText('$3,751.50', { exact: true })).toBeVisible();
-    await form.getByRole('button', { name: 'Save Draft' }).click();
+    await expect(form.getByText('$3,751.50', { exact: true }).last()).toBeVisible();
+    await form.getByRole('button', { name: 'Save', exact: true }).click();
     await expect(form).toHaveCount(0);
     const vendorId = api.vendors.at(-1).id;
     const purchase = api.calls.find(([name]) => name === 'createProcurement')[1];
     expect(purchase).toEqual({ vendorId, purchaseOrderNumber: null, purchaseDate: null,
-        currency: 'USD', lines: [{ modelId: '3', quantity: 3, unitCost: '1250.50' }] });
+        currency: 'USD', lines: [{ modelId: '3', quantity: 3, unitCost: '1250.50' }],
+        invoiceNumber: null, invoiceDate: null, taxAmount: null, notes: null });
     const lineId = api.state.procurements[0].lines[0].id;
     const row = main.getByRole('row').filter({ hasText: 'PROC-000001' });
     await expect(row).toContainText('Orbit Fixture Supplies');
@@ -521,32 +529,43 @@ test('Procurement Draft validates inputs and saves, edits and reloads without re
     await expect(edit.locator('input[name="purchaseDate"]')).toHaveValue('');
     await expect(edit.locator('select[name="modelId"]')).toHaveValue('3');
     await expect(edit.locator('select[name="currency"]')).toHaveValue('USD');
-    await expect(edit.getByText('$3,751.50', { exact: true })).toBeVisible();
+    await expect(edit.getByText('$3,751.50', { exact: true }).last()).toBeVisible();
     await edit.locator('input[name="poNumber"]').fill('PO-FX-001');
     await edit.locator('input[name="purchaseDate"]').fill('2026-01-01');
     await edit.locator('select[name="currency"]').selectOption('EUR');
     await edit.locator('input[name="quantity"]').fill('4');
     await edit.locator('input[name="unitCost"]').fill('1250.55');
-    await expect(edit.getByText('\u20ac5,002.20', { exact: true })).toBeVisible();
-    await edit.getByRole('button', { name: /Save Draft|Save Changes/u }).click();
+    await expect(edit.getByText('\u20ac5,002.20', { exact: true }).last()).toBeVisible();
+    await edit.getByLabel('Invoice number', { exact: true }).fill('INV-FX-9');
+    await edit.getByLabel('Invoice date', { exact: true }).fill('2026-01-02');
+    await edit.getByLabel('Tax amount', { exact: true }).fill('100');
+    await edit.getByLabel('Notes', { exact: true }).fill('GST included');
+    await edit.locator('select[name="documentType"]').selectOption('invoice');
+    await edit.locator('input[type="file"]').setInputFiles({ name: 'invoice-fx-9.pdf', mimeType: 'application/pdf',
+        buffer: Buffer.from('%PDF-1.4 fixture') });
+    await expect(edit.getByText('\u20ac5,102.20', { exact: true })).toBeVisible();
+    await edit.getByRole('button', { name: /^(Save|Save Changes)$/u }).click();
     await expect(edit).toHaveCount(0);
     const [, savedId, update] = api.calls.find(([name]) => name === 'updateProcurement');
     expect(savedId).toBe(1);
     expect({ ...update, vendorId: Number(update.vendorId) }).toEqual({
         vendorId, purchaseOrderNumber: 'PO-FX-001', purchaseDate: '2026-01-01',
         currency: 'EUR', lines: [{ id: lineId, modelId: '3', quantity: 4, unitCost: '1250.55' }],
+        invoiceNumber: 'INV-FX-9', invoiceDate: '2026-01-02', taxAmount: '100', notes: 'GST included',
     });
     await page.reload();
     await expect(row).toContainText('PO-FX-001');
     await expect(row).toContainText('2026-01-01');
-    await expect(row).toContainText('\u20ac5,002.20');
+    await expect(row).toContainText('\u20ac5,102.20');
     await expect(row).toContainText('Draft');
     await row.getByRole('button', { name: 'View Northstar Fixture Fieldbook 14' }).click();
     const detail = page.getByRole('dialog', { name: 'Northstar Fixture Fieldbook 14' });
     await expect(detail.getByText('\u20ac1,250.55', { exact: true })).toBeVisible();
-    await expect(detail.getByText('Invoice number', { exact: true })).toHaveCount(0);
+    await expect(detail.getByText('INV-FX-9', { exact: true })).toBeVisible();
+    await expect(detail.getByText('\u20ac100.00', { exact: true })).toBeVisible();
+    await expect(detail.getByRole('button', { name: 'Invoice: invoice-fx-9.pdf' })).toBeVisible();
     expect(api.state.procurements).toMatchObject([{
-        status: 'draft', invoiceNumber: null, taxAmount: '0.00', totalAmount: '5002.20',
+        status: 'draft', invoiceNumber: 'INV-FX-9', invoiceDate: '2026-01-02', taxAmount: '100.00', totalAmount: '5102.20',
         lines: [{ id: lineId, categoryName: 'Laptop', manufacturerName: 'Northstar Fixture', quantity: 4, lineTotal: '5002.20' }],
     }]);
     expect(api.state.assets).toHaveLength(0);
@@ -554,6 +573,7 @@ test('Procurement Draft validates inputs and saves, edits and reloads without re
     expect(api.state.statusHistory).toHaveLength(0);
     expect(requests.filter(([method]) => method !== 'GET')).toEqual([
         ['POST', '/vendors'], ['POST', '/physical-assets/procurements'], ['PUT', '/physical-assets/procurements/1'],
+        ['POST', '/physical-assets/procurements/1/documents'],
     ]);
 });
 

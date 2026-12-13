@@ -221,7 +221,7 @@ export function createFakePhysicalAssetApi({ actions = { masters: true, register
 
     // Like the draft API: compute totals server-side and accept only pre-invoice fields.
     function saveProcurement(payload, id) {
-        const allowed = ['vendorId', 'purchaseOrderNumber', 'purchaseDate', 'currency', 'lines'];
+        const allowed = ['vendorId', 'purchaseOrderNumber', 'purchaseDate', 'currency', 'lines', 'invoiceNumber', 'invoiceDate', 'taxAmount', 'notes'];
         const unknown = Object.keys(payload).filter(key => !allowed.includes(key));
         if (unknown.length) throw new FakeApiError(400, 'INVALID_PHYSICAL_ASSET_INPUT', 'Remove unsupported fields: ' + unknown.join(', ') + '.');
         const vendor = vendors.find(item => item.id === Number(payload.vendorId));
@@ -248,11 +248,14 @@ export function createFakePhysicalAssetApi({ actions = { masters: true, register
                 modelName: model.name, modelNumber: model.modelNumber, manufacturerName: find(state.manufacturers, model.manufacturerId)?.name ?? null,
                 description: null, quantity: Number(line.quantity), unitCost: text(cents(line.unitCost)), lineTotal: text(lineTotal), cents: lineTotal };
         });
-        const total = text(lines.reduce((sum, line) => sum + line.cents, 0n));
+        const subtotal = lines.reduce((sum, line) => sum + line.cents, 0n);
+        const tax = cents(payload.taxAmount || '0');
+        const total = text(subtotal + tax);
         const recordId = previous?.id ?? state.procurements.length + 1;
         const row = { ...previous, id: recordId, reference: 'PROC-' + String(recordId).padStart(6, '0'), vendorId: vendor.id, vendorName: vendor.name,
-            purchaseOrderNumber: poNumber, invoiceNumber: null, purchaseDate: payload.purchaseDate || null, currency,
-            subtotalAmount: total, taxAmount: '0.00', totalAmount: total, status: 'draft', createdByName: 'Fixture Account',
+            purchaseOrderNumber: poNumber, invoiceNumber: String(payload.invoiceNumber ?? '').trim() || null,
+            invoiceDate: payload.invoiceDate || null, notes: payload.notes || null, purchaseDate: payload.purchaseDate || null, currency,
+            subtotalAmount: text(subtotal), taxAmount: text(tax), totalAmount: total, status: 'draft', createdByName: 'Fixture Account',
             createdAt: previous?.createdAt ?? new Date().toISOString(), lines: lines.map(({ cents: _cents, ...line }) => line) };
         if (previous) state.procurements.splice(state.procurements.indexOf(previous), 1, row);
         else state.procurements.push(row);
@@ -634,6 +637,19 @@ export function createFakePhysicalAssetApi({ actions = { masters: true, register
             if (parts.length === 2 && parts[1] === 'procurements' && method === 'POST') {
                 if (!actions.register) throw new FakeApiError(403, 'FORBIDDEN', 'This operation is not permitted.');
                 return { status: 201, json: { item: await api.createProcurement(body) } };
+            }
+            if (parts.length === 4 && parts[1] === 'procurements' && parts[3] === 'documents') {
+                state.procurementDocuments ??= [];
+                const procurementId = Number(parts[2]);
+                if (method === 'GET') return { status: 200, json: { items: state.procurementDocuments.filter(item => item.procurementId === procurementId) } };
+                if (method === 'POST') {
+                    if (!actions.register) throw new FakeApiError(403, 'FORBIDDEN', 'This operation is not permitted.');
+                    const item = { id: String(state.procurementDocuments.length + 1), procurementId,
+                        documentType: headers['x-document-type'] ?? 'invoice', originalFilename: decodeURIComponent(headers['x-document-filename'] ?? 'file'),
+                        mimeType: headers['content-type'], fileSize: 1 };
+                    state.procurementDocuments.push(item);
+                    return { status: 201, json: { item } };
+                }
             }
             if (parts.length === 2 && parts[1] === 'procurements' && method === 'GET') {
                 return { status: 200, json: { items: [...state.procurements].reverse() } };

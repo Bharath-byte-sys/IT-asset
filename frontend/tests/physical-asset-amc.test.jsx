@@ -36,7 +36,8 @@ it('creates, views, edits and activates AMC through its API, then reloads the sa
     await user.click(screen.getByRole('button', { name: 'AMC contracts', exact: true }));
     await user.click(await screen.findByRole('button', { name: 'Add AMC Contract', exact: true }));
     const form = within(screen.getByRole('dialog', { name: 'Add AMC Contract' }));
-    await user.selectOptions(form.getByRole('combobox', { name: 'AMC vendor' }), '5');
+    await user.click(form.getByRole('combobox', { name: 'AMC vendor' }));
+    await user.click(await form.findByRole('option', { name: 'Fixture vendor' }));
     await user.type(form.getByRole('textbox', { name: 'Contract reference' }), baseContract.contractReference);
     for (const [label, date] of [['Start date', baseContract.startDate], ['End date', baseContract.endDate], ['Renewal date', baseContract.renewalDate]]) {
         fireEvent.change(form.getByLabelText(label, { exact: true }), { target: { value: date } });
@@ -45,11 +46,16 @@ it('creates, views, edits and activates AMC through its API, then reloads the sa
     await user.type(form.getByRole('textbox', { name: 'Currency' }), 'inr');
     await user.type(form.getByRole('textbox', { name: 'Coverage details' }), baseContract.coverageDetails);
     await user.selectOptions(form.getByRole('combobox', { name: 'Service frequency' }), 'monthly');
-    await user.selectOptions(form.getByRole('listbox', { name: 'Covered assets' }), '43');
-    await user.click(form.getByRole('button', { name: 'Save draft' }));
+    await user.click(form.getByRole('combobox', { name: 'Covered assets' }));
+    await user.click(await form.findByRole('option', { name: 'LAP-01 · Fixture laptop' }));
+    expect(form.getByRole('list', { name: 'Selected covered assets' })).toHaveTextContent('LAP-01 · Fixture laptop');
+    await user.click(form.getByRole('combobox', { name: 'Covered assets' }));
+    expect(await form.findByText('No more assets to add.')).toBeVisible();
+    await user.keyboard('{Escape}');
+    await user.click(form.getByRole('button', { name: 'Save', exact: true }));
     expect(await form.findByRole('alert')).toHaveTextContent('already exists');
     deny = false;
-    await user.click(form.getByRole('button', { name: 'Save draft' }));
+    await user.click(form.getByRole('button', { name: 'Save', exact: true }));
     expect(api.createAmc).toHaveBeenLastCalledWith(expect.objectContaining({
         vendorId: 5, assetIds: [43], contractValue: '1250.00', currency: 'INR',
     }));
@@ -60,8 +66,11 @@ it('creates, views, edits and activates AMC through its API, then reloads the sa
     const edit = within(screen.getByRole('dialog', { name: 'Edit AMC Contract' }));
     await user.clear(edit.getByRole('textbox', { name: 'Coverage details' }));
     await user.type(edit.getByRole('textbox', { name: 'Coverage details' }), 'Updated fixture coverage');
+    expect(edit.getByRole('list', { name: 'Selected covered assets' })).toHaveTextContent('LAP-01');
     await user.click(edit.getByRole('button', { name: 'Save changes' }));
-    expect(api.updateAmc).toHaveBeenLastCalledWith(32, expect.objectContaining({ coverageDetails: 'Updated fixture coverage' }));
+    expect(api.updateAmc).toHaveBeenLastCalledWith(32, expect.objectContaining({
+        coverageDetails: 'Updated fixture coverage', vendorId: 5, assetIds: [43],
+    }));
     await user.selectOptions(detail.getByRole('combobox', { name: 'New status' }), 'active');
     await user.click(detail.getByRole('button', { name: 'Update status' }));
     expect(api.changeAmcStatus).toHaveBeenCalledWith(32, { status: 'active' });

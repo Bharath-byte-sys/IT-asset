@@ -424,7 +424,17 @@
   font-variant-numeric: tabular-nums;
 }
 
-.admin-data-table.allocation-rules-table { min-width: 30rem; }
+.admin-data-table.allocation-rules-table { min-width: 60rem; table-layout: fixed; }
+.allocation-rules-table :is(th, td):nth-child(1) { width: 15%; }
+.allocation-rules-table :is(th, td):nth-child(2) { width: 12%; }
+.allocation-rules-table :is(th, td):nth-child(3) { width: 10%; }
+.allocation-rules-table :is(th, td):nth-child(4) { width: 16%; }
+.allocation-rules-table :is(th, td):nth-child(5) { width: 12%; }
+.allocation-rules-table :is(th, td):nth-child(6) { width: 11%; }
+.allocation-rules-table :is(th, td):nth-child(7) { width: 14%; }
+.allocation-rules-table :is(th, td):nth-child(8) { width: 10%; }
+.allocation-rules-table :is(th, td):last-child { text-align: end; }
+.allocation-rules-table td:last-child { white-space: nowrap; }
 .admin-data-table.allocation-line-table { min-width: 48rem; }
 .admin-data-table.allocation-rollup-table { min-width: 27rem; }
 
@@ -438,8 +448,10 @@
   font-size: .8125rem;
 }
 
-.allocation-rules-table th {
+.admin-data-table.allocation-rules-table th {
   min-inline-size: 0;
+  white-space: normal !important;
+  overflow-wrap: anywhere;
 }
 
 .allocation-record-meta span,
@@ -573,7 +585,8 @@
 
 .allocation-row-actions {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  justify-content: flex-end;
   gap: 6px;
 }
 
@@ -651,4 +664,12 @@
 @media (max-width: 480px) {
   .allocation-rule-target-with-share { grid-template-columns: minmax(0, 1fr) auto; }
   .allocation-rule-target-with-share label:first-child { grid-column: 1 / -1; }
+}
+
+/* The category list is unavailable until a subscription is chosen: make that state visible. */
+.allocation-rule-dialog select:disabled {
+    background-color: var(--surface-muted, #f1f3f5);
+    color: var(--text-muted, #6b7280);
+    cursor: not-allowed;
+    opacity: 0.75;
 }

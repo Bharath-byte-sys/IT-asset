@@ -1,6 +1,8 @@
 import { Eye, Pencil, Plus } from 'lucide-react';
-import { useEffect, useId, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useState } from 'react';
 import { ActionIconButton } from '../../components/common/ActionIconButton.jsx';
+import { SearchableSelect } from '../../components/common/SearchableSelect.jsx';
+import { useVendorChoices } from './AssetOperations.jsx';
 import { AdminDataTable } from '../admin/records/AdminDataTable.jsx';
 import { AssetDialog, AssetFacts, AssetField, AssetFormActions, AssetFormSection } from './AssetRecordDialogs.jsx';
 import { formatReportCell } from './AssetReportingData.js';
@@ -16,34 +18,50 @@ const filters = [
 ];
 const money = item => formatReportCell(item.contractValue, 'money', item.currency);
 
+const vendorLabel = vendor => vendor.name + (vendor.code ? ' — ' + vendor.code : '');
+const assetLabel = asset => asset.code + ' · ' + asset.name;
+
 function AmcForm({ item, data, pending, onClose, save }) {
-    const vendors = new Map(data.vendors.map(vendor => [String(vendor.id), vendor]));
-    if (item && !vendors.has(String(item.vendorId))) {
-        vendors.set(String(item.vendorId), { id: item.vendorId, name: item.vendorName });
-    }
-    const linked = new Set((item?.assets ?? []).map(asset => String(asset.id)));
-    const assets = new Map(data.assets.filter(asset => asset.status !== 'Disposed' || linked.has(String(asset.recordId)))
-        .map(asset => [String(asset.recordId), asset.id + ' · ' + asset.name]));
-    for (const asset of item?.assets ?? []) {
-        if (!assets.has(String(asset.id))) assets.set(String(asset.id), asset.assetCode + ' · ' + asset.assetName);
-    }
+    const [vendor, setVendor] = useState(item ? data.vendors.find(entry => String(entry.id) === String(item.vendorId))
+        ?? { id: item.vendorId, name: item.vendorName } : null);
+    const linked = useMemo(() => new Set((item?.assets ?? []).map(asset => String(asset.id))), [item]);
+    // Every asset that can be covered: registered and not disposed, plus anything already on this contract.
+    const assetChoices = useMemo(() => {
+        const choices = new Map(data.assets.filter(asset => asset.status !== 'Disposed' || linked.has(String(asset.recordId)))
+            .map(asset => [String(asset.recordId), { id: asset.recordId, code: asset.id, name: asset.name }]));
+        for (const asset of item?.assets ?? []) {
+            if (!choices.has(String(asset.id))) choices.set(String(asset.id), { id: asset.id, code: asset.assetCode, name: asset.assetName });
+        }
+        return choices;
+    }, [data.assets, item, linked]);
+    const [covered, setCovered] = useState(() => [...linked].map(id => assetChoices.get(id)).filter(Boolean));
+    const loadVendors = useVendorChoices(data.vendors);
+    const loadAssets = useCallback(async (_signal, { q, page }) => {
+        const term = q.trim().toLowerCase();
+        const taken = new Set(covered.map(asset => String(asset.id)));
+        const matches = [...assetChoices.values()].filter(asset => !taken.has(String(asset.id))
+            && (!term || assetLabel(asset).toLowerCase().includes(term)));
+        const start = (page - 1) * 25;
+        return { items: matches.slice(start, start + 25), pagination: { hasNext: matches.length > start + 25 } };
+    }, [assetChoices, covered]);
 
     function submit(event) {
         event.preventDefault();
-        const form = new FormData(event.currentTarget);
-        const fields = Object.fromEntries(form);
+        if (!vendor) return;
+        const fields = Object.fromEntries(new FormData(event.currentTarget));
         void save({
-            vendorId: Number(fields.vendorId), contractReference: fields.contractReference.trim(),
+            vendorId: Number(vendor.id), contractReference: fields.contractReference.trim(),
             startDate: fields.startDate, endDate: fields.endDate, renewalDate: fields.renewalDate,
             contractValue: fields.contractValue.trim(), currency: fields.currency.trim().toUpperCase(),
             coverageDetails: fields.coverageDetails.trim(), serviceFrequency: fields.serviceFrequency,
-            assetIds: form.getAll('assetIds').map(Number),
+            assetIds: covered.map(asset => Number(asset.id)),
         });
     }
 
     return <form className="asset-ops-form" onSubmit={submit}>
         <AssetFormSection title="Contract details">
-            <AssetField label="AMC vendor" name="vendorId" choices={[...vendors.values()]} defaultValue={item?.vendorId ?? ''} required disabled={pending}/>
+            <SearchableSelect label="AMC vendor" placeholder="Search active vendors" load={loadVendors} selected={vendor}
+                onChange={setVendor} optionLabel={vendorLabel} required disabled={pending} emptyMessage="No matching active vendor."/>
             <AssetField label="Contract reference" name="contractReference" defaultValue={item?.contractReference} maxLength={100} required disabled={pending}/>
             <AssetField label="Start date" name="startDate" type="date" defaultValue={item?.startDate} required disabled={pending}/>
             <AssetField label="End date" name="endDate" type="date" defaultValue={item?.endDate} required disabled={pending}/>
@@ -53,14 +71,20 @@ function AmcForm({ item, data, pending, onClose, save }) {
             <AssetField label="Currency" name="currency" pattern="[A-Za-z]{3}" maxLength={3} defaultValue={item?.currency} required disabled={pending}/>
             <AssetField label="Service frequency" name="serviceFrequency" choices={frequencies} defaultValue={item?.serviceFrequency ?? ''} required disabled={pending}/>
             <AssetField label="Coverage details" name="coverageDetails" as="textarea" defaultValue={item?.coverageDetails} maxLength={2000} required disabled={pending}/>
-            <label className="asset-field">
-                Covered assets
-                <select name="assetIds" multiple size={5} defaultValue={[...linked]} disabled={pending}>
-                    {[...assets].map(([id, label]) => <option key={id} value={id}>{label}</option>)}
-                </select>
-            </label>
+            <div>
+                <SearchableSelect label="Covered assets" placeholder="Search and add an asset" load={loadAssets} selected={null}
+                    onChange={asset => asset && setCovered(current => [...current, asset])} optionLabel={assetLabel}
+                    disabled={pending} emptyMessage="No more assets to add."/>
+                {covered.length > 0 ? <ul aria-label="Selected covered assets">
+                    {covered.map(asset => <li key={asset.id}>
+                        {assetLabel(asset)}{' '}
+                        <button type="button" className="asset-button" disabled={pending} aria-label={'Remove ' + asset.code}
+                            onClick={() => setCovered(current => current.filter(entry => entry.id !== asset.id))}>Remove</button>
+                    </li>)}
+                </ul> : <p>No covered assets selected.</p>}
+            </div>
         </AssetFormSection>
-        <AssetFormActions action={item ? 'Save changes' : 'Save draft'} onClose={onClose} pending={pending}/>
+        <AssetFormActions action={item ? 'Save changes' : 'Save'} onClose={onClose} pending={pending}/>
     </form>;
 }
 
@@ -195,7 +219,7 @@ export function AmcDirectory({ api, data }) {
                 </select>
             </label>
         </div>
-        {loading && <p role="status">Loading AMC contracts?</p>}
+        {loading && <p role="status">Loading AMC contracts…</p>}
         {current && resource.error && <div role="alert">
             <p>{resource.error}</p>
             <button type="button" className="asset-button" onClick={() => setRevision(value => value + 1)}>Retry</button>
@@ -206,7 +230,7 @@ export function AmcDirectory({ api, data }) {
             columns={['Reference', 'AMC vendor', 'Start date', 'End date', 'Renewal date', 'Contract value', 'Coverage status', 'Actions']}>
             {items.map(item => <tr key={item.id}>
                 <td>{item.contractReference}</td><td>{item.vendorName}</td><td>{item.startDate}</td><td>{item.endDate}</td>
-                <td>{item.renewalDate || '?'}</td><td>{money(item)}</td>
+                <td>{item.renewalDate || '—'}</td><td>{money(item)}</td>
                 <td><span className="asset-badge">{titleLabel(item.coverageStatus)}</span>
                     {item.renewalDue && <span className="asset-badge">Renewal due</span>}</td>
                 <td><div className="admin-records-actions">

@@ -1,5 +1,5 @@
 import { ClipboardCheck, Eye, FilePlus2, PackageCheck, Pencil, UserPlus } from 'lucide-react';
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { SearchableSelect } from '../../components/common/SearchableSelect.jsx';
 import { suggestVendorCode, vendorCategories } from '../admin/vendors/vendorValues.js';
 import { ActionIconButton } from '../../components/common/ActionIconButton.jsx';
@@ -46,10 +46,38 @@ function AssetOperationForm({ title, action, onClose, onSubmit, disabled, previe
     </AssetDialog>;
 }
 
-function EmployeeField({ employees, ...props }) {
-    return <AssetField label="Employee" name="employeeId" choices={employees.map(employee => ({
-        id: employee.id, name: employeeDisplay(employee.name, employee.id),
-    }))} placeholder="Choose an employee" {...props}/>;
+// Unique {id, name} choices sorted by name, built from the employees that can be assigned.
+function organizationChoices(employees, idKey, nameKey) {
+    const choices = new Map();
+    for (const employee of employees) {
+        if (employee[idKey] != null && !choices.has(String(employee[idKey]))) {
+            choices.set(String(employee[idKey]), { id: String(employee[idKey]), name: employee[nameKey] || 'Unnamed' });
+        }
+    }
+    return [...choices.values()].sort((first, second) => first.name.localeCompare(second.name));
+}
+
+// Division → Department → Employee: only the employees of the chosen department are listed, by name.
+function EmployeeByDepartmentFields({ employees, value, onChange }) {
+    const [divisionId, setDivisionId] = useState('');
+    const [departmentId, setDepartmentId] = useState('');
+    const divisions = organizationChoices(employees, 'divisionId', 'division');
+    const departments = organizationChoices(employees.filter(employee => String(employee.divisionId) === divisionId),
+        'departmentId', 'department');
+    const members = employees.filter(employee => String(employee.divisionId) === divisionId
+        && String(employee.departmentId) === departmentId)
+        .map(employee => ({ id: String(employee.id), name: employee.name }))
+        .sort((first, second) => first.name.localeCompare(second.name));
+    return <>
+        <AssetField label="Division" name="employeeDivisionId" choices={divisions} required value={divisionId} placeholder="Choose a division"
+            onChange={event => { setDivisionId(event.target.value); setDepartmentId(''); onChange(''); }}/>
+        <AssetField label="Department" name="employeeDepartmentId" choices={departments} required value={departmentId} disabled={!divisionId}
+            placeholder={divisionId ? 'Choose a department' : 'Choose a division first'}
+            onChange={event => { setDepartmentId(event.target.value); onChange(''); }}/>
+        <AssetField label="Employee" name="employeeId" choices={members} required value={value} disabled={!departmentId}
+            placeholder={!departmentId ? 'Choose a department first' : members.length ? 'Choose an employee' : 'No active employees in this department'}
+            onChange={event => onChange(event.target.value)}/>
+    </>;
 }
 
 function AccessoryFields({ options, name, legend, defaultChecked = false }) {
@@ -64,7 +92,9 @@ function AccessoryFields({ options, name, legend, defaultChecked = false }) {
 
 export function AssetAssignmentDialog({ asset: preselected, data, actions, onClose }) {
     const assets = data.assets.filter(asset => asset.status === 'Available' && !asset.assignmentId);
-    const employees = data.employees.filter(employee => employee.active !== false && !employee.exitDate);
+    // Only employees with a division and department in the employee master can receive an asset.
+    const employees = data.employees.filter(employee => employee.active !== false && !employee.exitDate
+        && employee.divisionId != null && employee.departmentId != null);
     const [employeeId, setEmployeeId] = useState('');
     const [assetId, setAssetId] = useState(preselected?.id ?? '');
     const employee = employees.find(item => String(item.id) === employeeId);
@@ -91,7 +121,7 @@ export function AssetAssignmentDialog({ asset: preselected, data, actions, onClo
         <AssetFormSection title="Assignment">
             <AssetField label="Asset" name="assetId" choices={assetChoices(assets)} required value={assetId}
                 onChange={event => setAssetId(event.target.value)}/>
-            <EmployeeField employees={employees} required value={employeeId} onChange={event => setEmployeeId(event.target.value)}/>
+            <EmployeeByDepartmentFields employees={employees} value={employeeId} onChange={setEmployeeId}/>
             <AssetField label="Assignment date" name="date" type="date" defaultValue={today} max={today} required/>
             <AssetField label="Expected return date" name="expectedReturnDate" type="date"/>
             <AssetField label="Assignment type" name="assignmentType" choices={assignmentTypes} defaultValue="Permanent" required/>
@@ -186,7 +216,59 @@ function NewVendorPanel({ initialName, vendors, onSaved, onCancel, addVendor }) 
     </fieldset>;
 }
 
+const procurementDocumentTypes = [{ id: 'invoice', name: 'Invoice' }, { id: 'purchase_order', name: 'Purchase order' },
+    { id: 'other', name: 'Other evidence (tax, delivery, quotation)' }];
+const procurementDocumentLabel = type => procurementDocumentTypes.find(item => item.id === type)?.name.split(' (')[0] ?? type;
+const taxPattern = /^\d{1,16}(\.\d{1,2})?$/u;
+
+async function downloadBlob(blob, filename) {
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    try { link.click(); } finally {
+        link.remove();
+        window.setTimeout(() => URL.revokeObjectURL(url), 0);
+    }
+}
+
+// Saved supporting evidence of a procurement, with downloads.
+function ProcurementDocuments({ id, actions }) {
+    const [documents, setDocuments] = useState(null);
+    const [error, setError] = useState('');
+    useEffect(() => {
+        if (!actions.procurementDocuments || id == null) return undefined;
+        const controller = new AbortController();
+        actions.procurementDocuments(id, controller.signal)
+            .then(({ items }) => { if (!controller.signal.aborted) setDocuments(items); })
+            .catch(failure => { if (!controller.signal.aborted) setError(failure.message); });
+        return () => controller.abort();
+    }, [actions, id]);
+    if (!actions.procurementDocuments || id == null) return null;
+    async function download(item) {
+        setError('');
+        try { await downloadBlob(await actions.downloadProcurementDocument(id, item.id), item.originalFilename); }
+        catch (failure) { setError(failure.message || 'Could not download the document.'); }
+    }
+    return <div className="asset-procurement-documents">
+        <strong>Saved evidence</strong>
+        {error && <p role="alert" className="asset-ops-error">{error}</p>}
+        {documents ? documents.length ? <ul>{documents.map(item => <li key={item.id}>
+            <button type="button" className="asset-button" onClick={() => download(item)}>
+                {procurementDocumentLabel(item.documentType)}: {item.originalFilename}
+            </button>
+        </li>)}</ul> : <p>No supporting documents attached.</p> : !error && <p role="status">Loading supporting documents…</p>}
+    </div>;
+}
+
 function ProcurementDialog({ record, data, onClose, actions, canAddVendor = false }) {
+    const [taxAmount, setTaxAmount] = useState(record && Number(record.taxAmount) ? String(record.taxAmount) : '');
+    const [files, setFiles] = useState([]);
+    const [documentType, setDocumentType] = useState('invoice');
+    // After a new draft is saved its id is kept, so a failed upload can be retried without creating a second draft.
+    const savedId = useRef(record?.id ?? null);
+    const uploaded = useRef(new Set());
     const [vendor, setVendor] = useState(() => record
         ? data.vendors.find(item => String(item.id) === record.vendorId) ?? { id: record.vendorId, name: record.vendor }
         : null);
@@ -202,7 +284,11 @@ function ProcurementDialog({ record, data, onClose, actions, canAddVendor = fals
         ? [...procurementCurrencies, record.currency] : procurementCurrencies;
     const amounts = lines.map(procurementLineCents);
     const amountsValid = amounts.every(amount => amount != null);
-    const total = amountsValid ? amounts.reduce((sum, amount) => sum + amount, 0n) : null;
+    const taxText = taxAmount.trim();
+    const taxValid = !taxText || taxPattern.test(taxText);
+    const taxCents = taxValid && taxText ? BigInt(taxText.split('.')[0] + (taxText.split('.')[1] ?? '').padEnd(2, '0')) : 0n;
+    const subtotal = amountsValid ? amounts.reduce((sum, amount) => sum + amount, 0n) : null;
+    const total = subtotal != null && taxValid ? subtotal + taxCents : null;
     const totalValid = total != null && total <= maxProcurementCents;
     const currencyValid = currencies.includes(currency);
 
@@ -216,15 +302,36 @@ function ProcurementDialog({ record, data, onClose, actions, canAddVendor = fals
         if (!currencyValid) throw new Error('Choose a currency.');
         if (lines.some(line => modelById.get(line.modelId)?.status !== 'Active')) throw new Error('Choose an active asset model for each line.');
         if (!amountsValid) throw new Error('Enter a whole quantity from 1 to 100,000 and a unit cost with up to two decimals.');
+        if (!taxValid) throw new Error('Enter the tax amount as a positive amount with up to two decimals.');
         if (!totalValid) throw new Error('The purchase total is too large.');
-        await actions.saveProcurement({
-            vendorId: vendor.id, poNumber: String(form.get('poNumber')).trim(), purchaseDate: form.get('purchaseDate'), currency,
-            lines: lines.map(line => ({ ...(line.id != null && { id: line.id }), modelId: line.modelId,
-                quantity: Number(line.quantity), unitCost: line.unitCost.trim() })),
-        }, record?.id);
+        const invoiceDate = form.get('invoiceDate');
+        if (invoiceDate && form.get('purchaseDate') && invoiceDate < form.get('purchaseDate')) {
+            throw new Error('Invoice date cannot be before the purchase date.');
+        }
+        if (savedId.current == null || record) {
+            const saved = await actions.saveProcurement({
+                vendorId: vendor.id, poNumber: String(form.get('poNumber')).trim(), purchaseDate: form.get('purchaseDate'), currency,
+                invoiceNumber: String(form.get('invoiceNumber') ?? ''), invoiceDate, taxAmount: taxText,
+                notes: String(form.get('notes') ?? ''),
+                lines: lines.map(line => ({ ...(line.id != null && { id: line.id }), modelId: line.modelId,
+                    quantity: Number(line.quantity), unitCost: line.unitCost.trim() })),
+            }, record?.id);
+            savedId.current = record?.id ?? saved?.id ?? null;
+        }
+        for (const file of files) {
+            const key = file.name + ':' + file.size + ':' + file.lastModified;
+            if (uploaded.current.has(key)) continue;
+            try {
+                await actions.uploadProcurementDocument(savedId.current, file, documentType);
+                uploaded.current.add(key);
+            } catch (failure) {
+                throw new Error('The procurement draft was saved, but ' + file.name + ' could not be uploaded: '
+                    + (failure.message || 'upload failed') + ' Fix the file and press Save again to retry the upload.');
+            }
+        }
     }
 
-    return <AssetOperationForm title={record ? 'Edit Procurement Draft' : 'New Procurement Draft'} action="Save Draft"
+    return <AssetOperationForm title={record ? 'Edit Procurement Draft' : 'New Procurement Draft'} action="Save"
         onClose={onClose} onSubmit={submit} disabled={newVendor !== null}>
         <AssetFormSection title="Purchase details">
             <SearchableSelect label="Vendor" placeholder="Search active vendors" load={loadVendors} selected={vendor}
@@ -255,10 +362,30 @@ function ProcurementDialog({ record, data, onClose, actions, canAddVendor = fals
                     onChange={event => updateLine(index, 'unitCost', event.target.value)}/>
             </AssetFormSection>;
         })}
-        <AssetFacts entries={[['Total purchase cost', totalValid && currencyValid ? assetMoney(procurementAmount(total), currency)
-            : total != null && !totalValid ? 'Purchase total is too large' : 'Enter quantity, unit cost and currency']]}/>
+        <AssetFormSection title="Invoice, tax and supporting evidence">
+            <AssetField label="Invoice number" name="invoiceNumber" defaultValue={record?.invoiceNumber ?? ''} maxLength={60}/>
+            <AssetField label="Invoice date" name="invoiceDate" type="date" defaultValue={record?.invoiceDate ?? ''} max={assetDate()}/>
+            <AssetField label="Tax amount" name="taxAmount" type="number" min={0} step="0.01" value={taxAmount}
+                placeholder="0.00" onChange={event => setTaxAmount(event.target.value)}/>
+            <AssetField label="Notes" name="notes" as="textarea" maxLength={2000} defaultValue={record?.notes ?? ''}/>
+            {actions.uploadProcurementDocument && <>
+                <AssetField label="Document type" name="documentType" choices={procurementDocumentTypes} value={documentType} required
+                    onChange={event => setDocumentType(event.target.value)}/>
+                <label className="asset-field">Supporting documents
+                    <input type="file" multiple accept=".pdf,.png,.jpg,.jpeg,.xlsx,.csv"
+                        onChange={event => { setFiles([...event.target.files]); uploaded.current = new Set(); }}/>
+                    <small>PDF, PNG, JPEG, XLSX or CSV. Uploaded documents are kept as permanent evidence.</small>
+                </label>
+            </>}
+            {record && <ProcurementDocuments id={record.id} actions={actions}/>}
+        </AssetFormSection>
+        <AssetFacts entries={[
+            ['Subtotal', subtotal != null && subtotal <= maxProcurementCents && currencyValid ? assetMoney(procurementAmount(subtotal), currency) : '—'],
+            ['Tax', taxValid && currencyValid ? assetMoney(procurementAmount(taxCents), currency) : 'Enter a valid tax amount'],
+            ['Total purchase cost', totalValid && currencyValid ? assetMoney(procurementAmount(total), currency)
+                : total != null && !totalValid ? 'Purchase total is too large' : 'Enter quantity, unit cost and currency']]}/>
         {!canAddVendor && <p className="asset-ops-hint">Only administrators can add vendors. Ask one to add a missing vendor.</p>}
-        <p className="asset-ops-hint">Invoice, tax and supporting evidence are recorded during purchase verification.</p>
+        <p className="asset-ops-hint">Invoice, tax and evidence are optional on the draft; Post confirms the invoice during purchase verification.</p>
     </AssetOperationForm>;
 }
 
@@ -423,8 +550,11 @@ function ProcurementDecisionDialog({ record, action, actions, onClose }) {
     return <AssetDialog title={(action === 'post' ? 'Post ' : 'Cancel ') + record.reference} onClose={() => { if (!pending) onClose(); }}>
         <form className="asset-ops-form" onSubmit={submit}>
             {action === 'post' ? <AssetFormSection title="Supplier invoice">
-                <AssetField label="Invoice number" name="invoiceNumber" maxLength={60} required disabled={pending}/>
-                <AssetField label="Invoice date" name="invoiceDate" type="date" required disabled={pending}/>
+                <AssetField label="Invoice number" name="invoiceNumber" maxLength={60} required disabled={pending}
+                    defaultValue={record.invoiceNumber ?? ''}/>
+                <AssetField label="Invoice date" name="invoiceDate" type="date" required disabled={pending}
+                    defaultValue={record.invoiceDate ?? ''} max={assetDate()}/>
+                <ProcurementDocuments id={record.id} actions={actions}/>
             </AssetFormSection> : <AssetFormSection title="Cancellation">
                 <AssetField label="Cancellation reason" name="reason" maxLength={255} required disabled={pending}/>
             </AssetFormSection>}
@@ -444,7 +574,9 @@ const operationPages = {
             ['Purchase date', 'purchaseDate'], ['Quantity', 'quantity'],
             ['Total purchase cost', record => assetMoney(record.purchaseValue, record.currency)], ['Status', 'status']],
         details: [['Category', 'category'], ['Manufacturer', 'manufacturer'],
-            ['Unit cost', record => record.unitCost == null ? '' : assetMoney(record.unitCost, record.currency)], ['Created by', 'createdBy']],
+            ['Unit cost', record => record.unitCost == null ? '' : assetMoney(record.unitCost, record.currency)],
+            ['Invoice number', 'invoiceNumber'], ['Invoice date', 'invoiceDate'],
+            ['Tax amount', record => assetMoney(record.taxAmount, record.currency)], ['Notes', 'notes'], ['Created by', 'createdBy']],
         empty: 'No procurement drafts have been saved.',
     },
     assignments: {
@@ -527,6 +659,7 @@ function OperationPanel({ config, data, actions, canEdit, canAddVendor = false }
         {open?.mode === 'view' && <AssetDialog title={open.record.assetName ?? open.record.employee ?? config.title} preview={!config.live}
             onClose={() => setOpen(null)}>
             <AssetFacts entries={[...config.columns, ...config.details].map(([label, field]) => [label, readValue(open.record, field)])}/>
+            {config.kind === 'procurement' && <ProcurementDocuments id={open.record.id} actions={actions}/>}
             <button className="asset-button" type="button" onClick={() => setOpen(null)}>Close</button>
         </AssetDialog>}
     </section>;

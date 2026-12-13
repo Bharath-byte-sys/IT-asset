@@ -137,7 +137,10 @@ it('shows authorized hardware together and displays posted book values without c
     await api.createAsset({ ...base, name: 'Laptop Without Posting', serialNumber: 'REAL-2', purchaseCost: '500' });
     await user.click(screen.getByRole('button', { name: 'Refresh', exact: true }));
     await waitFor(() => expect(card('Total Registered Assets')).toHaveTextContent('3'));
-    expect(card('Current Book Value')).toHaveTextContent(/^N\/A$/u);
+    // An asset without posted depreciation is left out of the total instead of hiding it.
+    expect(card('Current Book Value')).toHaveTextContent(/INR\s*725\.25/u);
+    expect(card('Current Book Value')).toHaveTextContent(/USD\s*0/u);
+    expect(screen.getByText(/Posted depreciation for 2 of 3 selected assets/u)).toBeVisible();
     expect(card('Total Purchase Value')).toHaveTextContent(/INR\s*1,500/u);
     expect(card('Total Purchase Value')).toHaveTextContent(/USD\s*68,000/u);
     Object.assign(api.state.assets[2], { netBookValue: '500.00', accumulatedDepreciation: '0.00' });
@@ -145,7 +148,9 @@ it('shows authorized hardware together and displays posted book values without c
     await waitFor(() => expect(card('Current Book Value')).toHaveTextContent(/INR\s*1,225\.25/u));
     api.state.assets[2].currency = null;
     await user.click(screen.getByRole('button', { name: 'Refresh', exact: true }));
-    await waitFor(() => expect(card('Current Book Value')).toHaveTextContent(/^N\/A$/u));
+    // Without a currency the posted value cannot be added to any currency total.
+    await waitFor(() => expect(screen.getByText(/Posted depreciation for 2 of 3 selected assets/u)).toBeVisible());
+    expect(card('Current Book Value')).toHaveTextContent(/INR\s*725\.25/u);
     expect(screen.queryByText('Sample / Test Assets', { exact: true })).toBeNull();
     dashboard.unmount();
     workspace(api, 'register', 'admin');

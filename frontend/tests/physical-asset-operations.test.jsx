@@ -89,6 +89,8 @@ it('assigns and returns through the API without touching ownership, and the hist
     const asset = store.getSnapshot().assets[0];
     const first = render(<AssetAssignmentDialog asset={asset} data={store.getSnapshot()} actions={store.actions} onClose={() => {}}/>);
     const assignment = within(screen.getByRole('dialog', { name: 'Assign Asset' }));
+    await user.selectOptions(assignment.getByLabelText('Division', { exact: true }), '12');
+    await user.selectOptions(assignment.getByLabelText('Department', { exact: true }), '22');
     await user.selectOptions(assignment.getByLabelText('Employee', { exact: true }), 'FX002');
     await user.click(assignment.getByRole('checkbox', { name: 'Charger' }));
     await user.click(assignment.getByRole('checkbox', { name: 'Laptop bag' }));
@@ -138,19 +140,27 @@ it('assigns and returns through the API without touching ownership, and the hist
     expect(reloaded.getSnapshot().assets[0]).toMatchObject({ id: 'LTP-0001', status: 'Under Repair', employee: '', ...ownership });
 });
 
-it('blocks a second assignment and an employee with no Department, showing the server message', async () => {
+it('lists employees by division and department only, and shows the server message for a second assignment', async () => {
     const user = userEvent.setup();
     const { api, store } = await apiStore([laptop]);
     const asset = store.getSnapshot().assets[0];
     render(<AssetAssignmentDialog asset={asset} data={store.getSnapshot()} actions={store.actions} onClose={() => {}}/>);
     const dialog = within(screen.getByRole('dialog', { name: 'Assign Asset' }));
+    const options = label => within(dialog.getByLabelText(label, { exact: true })).getAllByRole('option').map(option => option.textContent);
     const employee = dialog.getByLabelText('Employee', { exact: true });
-    expect(within(employee).getAllByRole('option').map(option => option.textContent)).toEqual([
-        'Choose an employee', 'Fixture Analyst (FX001)', 'Fixture Engineer (FX002)', 'Fixture Unplaced (FX004)',
-    ]);
-    await user.selectOptions(employee, 'FX004');
-    await user.click(dialog.getByRole('button', { name: 'Assign Asset' }));
-    expect(dialog.getByRole('alert')).toHaveTextContent('no active Department in the employee master');
+    // No full employee list: Department and Employee wait for the previous choice; the employee without a department is never offered.
+    expect(options('Division')).toEqual(['Choose a division', 'Fixture Operations', 'Fixture Platform']);
+    expect(dialog.getByLabelText('Department', { exact: true })).toBeDisabled();
+    expect(employee).toBeDisabled();
+    expect(options('Employee')).toEqual(['Choose a department first']);
+    await user.selectOptions(dialog.getByLabelText('Division', { exact: true }), '11');
+    expect(options('Department')).toEqual(['Choose a department', 'Fixture Engineering']);
+    await user.selectOptions(dialog.getByLabelText('Department', { exact: true }), '21');
+    expect(options('Employee')).toEqual(['Choose an employee', 'Fixture Analyst']);
+    await user.selectOptions(dialog.getByLabelText('Division', { exact: true }), '12');
+    expect(employee).toBeDisabled();
+    await user.selectOptions(dialog.getByLabelText('Department', { exact: true }), '22');
+    expect(options('Employee')).toEqual(['Choose an employee', 'Fixture Engineer']);
     expect(api.calls.some(([name]) => name === 'assignAsset')).toBe(false);
 
     // Another user assigned the asset after this dialog opened: the API refuses the second assignment.
@@ -246,6 +256,8 @@ it('keeps internal test custody while displaying all authorized assignments and 
     const first = render(<AssetAssignmentDialog asset={sample} data={store.getSnapshot()} actions={store.actions} onClose={() => {}}/>);
     const dialog = within(screen.getByRole('dialog', { name: 'Assign Asset' }));
     expect(dialog.queryByText(/TEST assignment/u)).toBeNull();
+    await user.selectOptions(dialog.getByLabelText('Division', { exact: true }), '12');
+    await user.selectOptions(dialog.getByLabelText('Department', { exact: true }), '22');
     await user.selectOptions(dialog.getByLabelText('Employee', { exact: true }), 'FX002');
     await user.click(dialog.getByRole('button', { name: 'Assign Asset' }));
     await waitFor(() => expect(store.getSnapshot().assets[0].status).toBe('Assigned'));

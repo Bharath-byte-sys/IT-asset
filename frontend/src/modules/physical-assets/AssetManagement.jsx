@@ -1,4 +1,4 @@
-import { Download, Eye, Pencil, Plus, Search, X } from 'lucide-react';
+import { Download, Eye, Pencil, Plus, Power, PowerOff, Search, X } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
 import { ActionIconButton } from '../../components/common/ActionIconButton.jsx';
 import { AdminDataTable } from '../admin/records/AdminDataTable.jsx';
@@ -501,12 +501,71 @@ function ManagementDialog({ group, data, actions, selection, onClose }) {
     </dialog>;
 }
 
+// Where an inactive master stops being offered; existing records keep their saved value.
+const statusEffects = {
+    categories: 'new assets, models, subcategories and specification attributes',
+    manufacturers: 'new assets and models',
+    models: 'asset registration and procurement',
+    locations: 'asset registration, transfers and physical verification',
+    accessories: 'asset assignments',
+    specificationAttributes: 'model and asset specification forms',
+};
+
+// Confirms and saves a master status change through the same update API as Edit.
+function MasterStatusDialog({ group, record, actions, onClose }) {
+    const config = sections[group];
+    const heading = useId();
+    const dialog = useRef(null);
+    const [pending, setPending] = useState(false);
+    const [error, setError] = useState('');
+    const deactivating = masterIsActive(record);
+    const action = deactivating ? 'Deactivate' : 'Reactivate';
+    const name = record.name || record.label || String(record.id);
+    useEffect(() => {
+        const element = dialog.current;
+        if (element.showModal) element.showModal();
+        else element.setAttribute('open', '');
+        return () => { if (element.open) element.close?.(); };
+    }, []);
+    async function confirm() {
+        setPending(true);
+        setError('');
+        try {
+            // Specifications are left out so a status change never rewrites model specification values.
+            await actions.saveMaster(group, { ...record, specifications: undefined, status: deactivating ? 'Inactive' : 'Active' }, record.id);
+            onClose(action === 'Deactivate' ? 'deactivated' : 'reactivated');
+        } catch (cause) {
+            setError(cause?.response?.data?.error?.message || cause?.message || 'Could not change the status.');
+            setPending(false);
+        }
+    }
+    return <dialog ref={dialog} className="admin-records-dialog" aria-labelledby={heading}
+        onCancel={event => { event.preventDefault(); if (!pending) onClose(null); }}>
+        <div className="admin-records-dialog-content">
+            <button type="button" className="admin-records-dialog-dismiss" aria-label="Close dialog"
+                onClick={() => onClose(null)} disabled={pending}><X size={20} aria-hidden="true"/></button>
+            <h2 id={heading}>{action} {config.item.toLowerCase()}?</h2>
+            <p>{deactivating
+                ? <><strong>{name}</strong> will no longer be offered in {statusEffects[group]}. Records that already use it keep it, and you can reactivate it at any time.</>
+                : <><strong>{name}</strong> will be offered again in {statusEffects[group]}.</>}</p>
+            {error && <p role="alert" className="organization-form-error">{error}</p>}
+            <div className="admin-records-actions">
+                <button type="button" className={'asset-button ' + (deactivating ? 'asset-button--danger' : 'asset-button--primary')}
+                    onClick={confirm} disabled={pending}>{pending ? 'Saving…' : action}</button>
+                <button type="button" className="asset-button" onClick={() => onClose(null)} disabled={pending}>Cancel</button>
+            </div>
+        </div>
+    </dialog>;
+}
+
 function ManagementDirectory({ group, data, actions, canEdit }) {
     const config = sections[group];
     const [query, setQuery] = useState('');
     const [filter, setFilter] = useState('All');
     const [selection, setSelection] = useState(null);
     const [saved, setSaved] = useState(false);
+    const [statusRecord, setStatusRecord] = useState(null);
+    const [statusChanged, setStatusChanged] = useState('');
     const heading = useId();
     const columns = fieldsFor(config, config.columns);
     const searchFields = masterSections.includes(group) ? config.fields : columns;
@@ -521,6 +580,7 @@ function ManagementDirectory({ group, data, actions, canEdit }) {
 
     function open(selection) {
         setSaved(false);
+        setStatusChanged('');
         setSelection(selection);
     }
 
@@ -556,6 +616,7 @@ function ManagementDirectory({ group, data, actions, canEdit }) {
                 </select>
             </label>}
         </div>
+        {statusChanged && <p role="status">{statusChanged}</p>}
         {saved && <p role="status">{persisted ? config.item + ' saved.' : 'Preview entry saved for this session.'}</p>}
         {visible.length ? <AdminDataTable headingId={heading} columns={[...columns.map(field => config.columnLabels?.[field.key] ?? field.label), 'Actions']}
             paginationKey={[group, query, filter].join('/')}>
@@ -573,10 +634,19 @@ function ManagementDirectory({ group, data, actions, canEdit }) {
                             onClick={() => open({ mode: 'view', record })}/>}
                     {canEdit && !record.readOnly && <ActionIconButton icon={Pencil} label="Edit" aria-label={'Edit ' + rowName(record, data.assets)}
                         onClick={() => open({ mode: 'edit', record })}/>}
+                    {canEdit && masterSections.includes(group) && (masterIsActive(record)
+                        ? <ActionIconButton icon={PowerOff} label="Deactivate" tone="danger" aria-label={'Deactivate ' + rowName(record, data.assets)}
+                            onClick={() => { setSaved(false); setStatusChanged(''); setStatusRecord(record); }}/>
+                        : <ActionIconButton icon={Power} label="Reactivate" aria-label={'Reactivate ' + rowName(record, data.assets)}
+                            onClick={() => { setSaved(false); setStatusChanged(''); setStatusRecord(record); }}/>)}
                 </div></td>
             </tr>)}
         </AdminDataTable> : <p className="asset-empty">{query || filter !== 'All' ? 'No records match your filters.'
             : persisted ? 'No ' + config.title.toLowerCase() + ' yet.' : 'No preview entries in this session.'}</p>}
+        {statusRecord && <MasterStatusDialog group={group} record={statusRecord} actions={actions} onClose={result => {
+            if (result) setStatusChanged(config.item + ' ' + (statusRecord.name || statusRecord.label || '') + ' ' + result + '.');
+            setStatusRecord(null);
+        }}/>}
         {selection && <ManagementDialog group={group} data={data} actions={actions} selection={selection} onClose={close}/>}
     </section>;
 }

@@ -212,3 +212,35 @@ it('keeps disposal requests in draft and excludes assigned assets from selection
     expect(store.getSnapshot().records.disposal).toEqual([expect.objectContaining({ assetId: asset.id, currency: 'GBP', netProceeds: 500, status: 'Draft' })]);
     expect(store.getSnapshot().assets.find(item => item.id === asset.id).status).toBe('Retired');
 });
+
+it('deactivates and reactivates asset masters after confirmation', async () => {
+    const api = createFakePhysicalAssetApi({ masters: fixtureMasters });
+    const store = createPhysicalAssetStore({ api });
+    await store.actions.load();
+    renderManagement(store, 'masters');
+    const user = userEvent.setup();
+
+    await user.click(screen.getByRole('button', { name: 'Accessories' }));
+    await user.click(screen.getByRole('button', { name: 'Deactivate Charger' }));
+    let dialog = within(screen.getByRole('dialog', { name: 'Deactivate accessory?' }));
+    await user.click(dialog.getByRole('button', { name: 'Cancel' }));
+    expect(api.calls.some(call => call[0] === 'updateMaster')).toBe(false);
+
+    await user.click(screen.getByRole('button', { name: 'Deactivate Charger' }));
+    dialog = within(screen.getByRole('dialog', { name: 'Deactivate accessory?' }));
+    await user.click(dialog.getByRole('button', { name: 'Deactivate' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(api.calls.at(-1)).toEqual(['updateMaster', 'accessories', expect.anything(),
+        expect.objectContaining({ code: 'CHG', name: 'Charger', status: 'inactive' })]);
+    expect(screen.getByRole('status')).toHaveTextContent('Accessory Charger deactivated.');
+    expect(screen.getByRole('row', { name: /Charger CHG Inactive/ })).toBeInTheDocument();
+    expect(store.getSnapshot().masters.accessories.find(item => item.name === 'Charger').status).toBe('Inactive');
+
+    await user.click(screen.getByRole('button', { name: 'Reactivate Charger' }));
+    dialog = within(screen.getByRole('dialog', { name: 'Reactivate accessory?' }));
+    await user.click(dialog.getByRole('button', { name: 'Reactivate' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(api.calls.at(-1)[3]).toEqual(expect.objectContaining({ status: 'active' }));
+    expect(screen.getByRole('row', { name: /Charger CHG Active/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Deactivate Charger' })).toBeInTheDocument();
+});

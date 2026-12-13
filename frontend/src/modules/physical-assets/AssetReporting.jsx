@@ -3,7 +3,7 @@ import { Archive, Boxes, CalendarClock, CircleCheck, Download, Package, Printer,
 import { AdminDataTable } from '../admin/records/AdminDataTable.jsx';
 import { DashboardStatCard } from '../admin/overview/AdminOverview.jsx';
 import {
-    assetFinancialCurrency, assetFilterFields, assetReports, compareMoneyRows, completeAssetTotals, countStatus, daysUntil, filterAssetRows,
+    assetFinancialCurrency, assetFilterFields, assetReports, availableAssetTotals, compareMoneyRows, completeAssetTotals, countStatus, daysUntil, filterAssetRows,
     financialYear, formatReportCell, groupRows, maintenanceCostRows, today, totalByCurrency, totalValue, withWarranty,
 } from './AssetReportingData.js';
 import './asset-reporting.css';
@@ -103,6 +103,17 @@ function totalsLabel(rows, field) {
     return completeAssetTotals(rows, field).map(({ currency, amount }) => formatReportCell(amount, 'money', currency)).join(' · ') || 'N/A';
 }
 
+// Book value covers only assets with posted depreciation; the description says how many of the selected assets that is.
+function bookValueCard(rows) {
+    const { counted, totals } = availableAssetTotals(rows, 'bookValue');
+    const value = totals.map(({ currency, amount }) => formatReportCell(amount, 'money', currency)).join(' · ') || 'N/A';
+    const description = !rows.length ? 'No assets selected.'
+        : counted === rows.length ? 'Posted depreciation for all ' + rows.length + ' selected assets.'
+            : 'Posted depreciation for ' + counted + ' of ' + rows.length
+                + ' selected assets. Assets not capitalized or not yet depreciated are excluded.';
+    return { value, description };
+}
+
 function expiringWarranties(warranties, now, windowDays) {
     return warranties.filter(asset => {
         const remaining = daysUntil(asset.warrantyEnd, now);
@@ -119,13 +130,14 @@ function AssetDashboard({ assets, records, business }) {
     const maintenanceCosts = maintenanceCostRows(records, selected);
     const active = selected.filter(asset => !['Retired', 'Disposed'].includes(asset.status)).length;
     const maintenanceCount = countStatus(selected, 'Under Maintenance');
+    const bookValue = bookValueCard(selected);
     const stats = [
         ['Total Registered Assets', Boxes, selected.length], ['Assigned Assets', UserRound, countStatus(selected, 'Assigned')],
         ['Available Assets', CircleCheck, countStatus(selected, 'Available')], ['Assets Under Repair', Wrench, countStatus(selected, 'Under Repair')],
         ['Warranty Expiring in 30 Days', CalendarClock, expiringWarranties(warranties, now, 30)],
         ['Warranty Expiring in 60 Days', CalendarClock, expiringWarranties(warranties, now, 60)],
         ['Total Purchase Value', Wallet, totalsLabel(selected, 'purchaseValue'), 'text', 'Recorded inventory costs by currency.'],
-        ['Current Book Value', Wallet, totalsLabel(selected, 'bookValue'), 'text', 'Requires posted depreciation for every selected asset.'],
+        ['Current Book Value', Wallet, bookValue.value, 'text', bookValue.description],
     ];
     if (!business) stats.push(['Active Assets', Package, active], ['Assets Under Maintenance', Wrench, maintenanceCount],
         ['Retired Assets', Archive, countStatus(selected, 'Retired')]);

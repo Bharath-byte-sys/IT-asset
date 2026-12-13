@@ -230,6 +230,7 @@ export function AssetForm({ asset, data, onSave, onClose }) {
     });
     const [error, setError] = useState('');
     const [pending, setPending] = useState(false);
+    const additional = useRef(null);
     const models = data.masters.models.filter(item => item.manufacturerId === manufacturerId && item.categoryId === categoryId);
     const title = asset ? 'Edit Asset' : 'Register Asset';
     const specifications = specificationContext(data, categoryId, modelId, asset);
@@ -256,9 +257,14 @@ export function AssetForm({ asset, data, onSave, onClose }) {
     const input = (name, label, { source, ...options } = {}) =>
         <AssetField name={name} label={label} defaultValue={asset?.[source ?? name] ?? ''} {...options}/>;
 
+    // A required specification inside the closed Additional details must be visible for the browser to report it.
+    const openAdditional = event => { if (additional.current?.contains(event.target)) additional.current.open = true; };
+
     async function submit(event) {
         event.preventDefault();
         const values = Object.fromEntries(new FormData(event.currentTarget));
+        // Service tag, internal tag and barcode are no longer on the form; keep any value already saved.
+        for (const key of ['serviceTag', 'internalTag', 'barcode']) values[key] = asset?.[key] ?? '';
         if (!String(values.name ?? '').trim() || !String(values.serialNumber ?? '').trim()) {
             setError('Enter an asset name and serial number.');
             return;
@@ -278,7 +284,7 @@ export function AssetForm({ asset, data, onSave, onClose }) {
     }
 
     return <AssetDialog title={title} onClose={onClose}>
-        <form className="asset-ops-form" onSubmit={submit}>
+        <form className="asset-ops-form" onSubmit={submit} onInvalidCapture={openAdditional}>
             <AssetFormSection title="Identification">
                 <AssetField label="Asset ID" value={asset?.id ?? 'Generated on registration'} readOnly/>
                 {input('name', 'Asset name', { required: true, maxLength: 200 })}
@@ -291,18 +297,7 @@ export function AssetForm({ asset, data, onSave, onClose }) {
                         ? 'No model for this manufacturer and category' : 'Select a model'}
                     onChange={event => changeModel(event.target.value)}/>
                 {input('serialNumber', 'Serial number', { required: true, maxLength: 100 })}
-                {input('serviceTag', 'Service tag', { maxLength: 100 })}
-                {input('internalTag', 'Internal tag', { maxLength: 60 })}
-                {input('barcode', 'Barcode or QR code', { maxLength: 120 })}
                 {input('description', 'Asset description', { as: 'textarea', maxLength: 2000 })}
-            </AssetFormSection>
-            <AssetFormSection title="Technical details">
-                {input('macAddress', 'MAC address', { maxLength: 17, placeholder: '00:1A:2B:3C:4D:5E' })}
-                {input('ipAddress', 'IP address', { maxLength: 45 })}
-                {modelId && <AssetSpecificationFields specifications={specifications} drafts={specificationDrafts}
-                    update={updateSpecification} pending={pending} validateRequired={validateSpecifications}/>}
-                {input('configuration', 'Configuration and specifications', { as: 'textarea', maxLength: 4000,
-                    placeholder: 'Additional technical notes' })}
             </AssetFormSection>
             <AssetFormSection title="Procurement">
                 {input('purchaseDate', 'Purchase date', { type: 'date', max: assetDate() })}
@@ -325,21 +320,32 @@ export function AssetForm({ asset, data, onSave, onClose }) {
                 {asset?.employee && <p>Use Transfers &amp; Returns to change who holds this asset.</p>}
                 {locationLocked && <p>Ownership is separate from the assigned employee. Use Transfers & Returns to change the location of an assigned asset.</p>}
             </AssetFormSection>
-            <AssetFormSection title="Lifecycle">
-                {asset ? <AssetField label="Asset status" readOnly value={asset.status}/>
-                    : <AssetField label="Asset status" name="status" choices={registrationStatuses} required
-                        defaultValue={registrationStatuses[0]}/>}
-                <AssetField label="Condition" name="condition" choices={assetConditions} required defaultValue={asset?.condition || 'Good'}/>
-                <AssetField label="Capitalization" name="capitalization" required
-                    choices={[capitalizationLabels.pending, capitalizationLabels.not_capitalized]}
-                    defaultValue={asset?.capitalization === capitalizationLabels.not_capitalized ? capitalizationLabels.not_capitalized : capitalizationLabels.pending}/>
-                <AssetField label="Depreciation method" name="depreciationMethod" choices={Object.values(depreciationLabels)}
-                    defaultValue={asset?.depreciationMethod ?? ''} placeholder="Not set"/>
-                {input('usefulLifeMonths', 'Useful life (months)', { type: 'number', min: 1, max: 600, step: 1, source: 'usefulLife' })}
-                {input('residualValue', 'Expected residual value', { type: 'number', min: 0, step: '0.01' })}
-                <AssetField label="Disposal date" value={asset?.disposalDate ?? ''} readOnly/>
-                {input('notes', 'Notes', { as: 'textarea', maxLength: 4000 })}
-            </AssetFormSection>
+            <details className="asset-optional-details" ref={additional}>
+                <summary>Additional details <span>(optional: technical details and lifecycle)</span></summary>
+                <AssetFormSection title="Technical details">
+                    {input('macAddress', 'MAC address', { maxLength: 17, placeholder: '00:1A:2B:3C:4D:5E' })}
+                    {input('ipAddress', 'IP address', { maxLength: 45 })}
+                    {modelId && <AssetSpecificationFields specifications={specifications} drafts={specificationDrafts}
+                        update={updateSpecification} pending={pending} validateRequired={validateSpecifications}/>}
+                    {input('configuration', 'Configuration and specifications', { as: 'textarea', maxLength: 4000,
+                        placeholder: 'Additional technical notes' })}
+                </AssetFormSection>
+                <AssetFormSection title="Lifecycle">
+                    {asset ? <AssetField label="Asset status" readOnly value={asset.status}/>
+                        : <AssetField label="Asset status" name="status" choices={registrationStatuses} required
+                            defaultValue={registrationStatuses[0]}/>}
+                    <AssetField label="Condition" name="condition" choices={assetConditions} required defaultValue={asset?.condition || 'Good'}/>
+                    <AssetField label="Capitalization" name="capitalization" required
+                        choices={[capitalizationLabels.pending, capitalizationLabels.not_capitalized]}
+                        defaultValue={asset?.capitalization === capitalizationLabels.not_capitalized ? capitalizationLabels.not_capitalized : capitalizationLabels.pending}/>
+                    <AssetField label="Depreciation method" name="depreciationMethod" choices={Object.values(depreciationLabels)}
+                        defaultValue={asset?.depreciationMethod ?? ''} placeholder="Not set"/>
+                    {input('usefulLifeMonths', 'Useful life (months)', { type: 'number', min: 1, max: 600, step: 1, source: 'usefulLife' })}
+                    {input('residualValue', 'Expected residual value', { type: 'number', min: 0, step: '0.01' })}
+                    <AssetField label="Disposal date" value={asset?.disposalDate ?? ''} readOnly/>
+                    {input('notes', 'Notes', { as: 'textarea', maxLength: 4000 })}
+                </AssetFormSection>
+            </details>
             {error && <p className="asset-ops-error" role="alert">{error}</p>}
             <AssetFormActions action={asset ? 'Save Changes' : 'Register Asset'} onClose={onClose} pending={pending}/>
         </form>
@@ -380,7 +386,8 @@ export function AssetDetail({ asset, data, actions, onClose }) {
     const groups = [
         ['Identification', [['Asset ID', asset.id], ['Status', asset.status], ['Category', asset.category],
             ['Manufacturer', asset.manufacturer], ['Model', asset.model], ['Serial number', asset.serialNumber],
-            ['Service tag', asset.serviceTag], ['Internal tag', asset.internalTag], ['Barcode or QR code', asset.barcode],
+            ...[['Service tag', asset.serviceTag], ['Internal tag', asset.internalTag], ['Barcode or QR code', asset.barcode]]
+                .filter(([, value]) => value),
             ['Description', asset.description]]],
         ['Technical details', [['MAC address', asset.macAddress], ['IP address', asset.ipAddress],
             ...technicalSpecificationDetails(data, asset), ['Configuration and specifications', asset.configuration]]],

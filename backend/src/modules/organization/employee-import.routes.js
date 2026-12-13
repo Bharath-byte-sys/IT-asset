@@ -54,7 +54,7 @@ function createEmployeeImportRoutes(auth, loadPermissions = listRolePermissions,
     if (!['csv', 'xlsx'].includes(format) || Object.keys(request.query).some(key => key !== 'format')) {
       throw new AuthError(400, 'INVALID_EMPLOYEE_IMPORT_FORMAT', 'Choose a CSV or XLSX template.');
     }
-    response.attachment('employee-import-template.' + format)
+    response.attachment('employee-import-template.' + format).set('Cache-Control', 'no-store')
       .type(format === 'csv' ? CSV : XLSX).send(await service.template(format));
   });
   router.post('/preview', ...upload, async (request, response) => {

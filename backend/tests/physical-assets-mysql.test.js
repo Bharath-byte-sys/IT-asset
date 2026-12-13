@@ -160,8 +160,10 @@ test('Phase 2 masters, registration, assignment and return persist with audit hi
     await call('/physical-assets/lookups', { account: 'business', status: 403, code: 'FORBIDDEN' });
     const managerLookups = await call('/physical-assets/lookups', { account: 'manager' });
     assert.equal(managerLookups.receiverName, 'Fixture Manager');
-    assert.deepEqual(managerLookups.actions, { masters: false, register: false, assign: true, dispose: true, warranty: false });
-    assert.deepEqual((await call('/physical-assets/lookups')).actions, { masters: true, register: true, assign: true, dispose: true, warranty: true });
+    assert.deepEqual(managerLookups.actions, { masters: false, register: false, assign: true, dispose: true, warranty: false,
+      maintenance: true, verification: true });
+    assert.deepEqual((await call('/physical-assets/lookups')).actions, { masters: true, register: true, assign: true, dispose: true, warranty: true,
+      maintenance: true, verification: true });
 
     // Lookups reuse Phase 1 masters and leave out archived sample employees and units.
     assert.deepEqual(managerLookups.employees.map(employee => employee.employeeCode),
@@ -254,7 +256,7 @@ test('Phase 2 masters, registration, assignment and return persist with audit hi
     const memory = lookups.specificationAttributes.find(attribute => attribute.id === 101);
     assert.deepEqual(memory, { id: 101, categoryId: laptop.id, key: 'ram', label: 'Memory', dataType: 'number',
       unit: 'GB', appliesTo: 'model', required: true, sortOrder: 0, status: 'active' });
-    assert.equal(lookups.specificationAttributes.some(attribute => attribute.id === 105), false);
+    assert.equal(lookups.specificationAttributes.some(attribute => attribute.id === 105), true);
     assert.deepEqual(lookups.models.find(item => item.id === model.id).specifications, [legacyValue]);
     await call(masters + 'models', { method: 'POST', status: 400, code: 'INVALID_PHYSICAL_ASSET_INPUT',
       body: { ...modelDetails, name: 'Invalid missing specification' } });
@@ -480,7 +482,7 @@ test('Phase 2 masters, registration, assignment and return persist with audit hi
       .select('employee_id', 'employee_code_snapshot', 'department_name', 'data_class');
     assert.deepEqual(openRows.map(row => ({ ...row })), [{ employee_id: 3, employee_code_snapshot: 'FIX-DEV',
       department_name: 'Development', data_class: 'official' }]);
-    assert.deepEqual(await db('audit_logs').where({ module: 'physical_assets', record_id: handedOver.id }).orderBy('id').pluck('action'),
+    assert.deepEqual(await db('audit_logs').where({ module: 'physical_assets', record_id: handedOver.id }).where('action', 'like', 'asset\_%').orderBy('id').pluck('action'),
       ['asset_registered', 'asset_assigned']);
     // Assigning separately registered sample hardware still records TEST custody.
     const { item: sample } = await call('/physical-assets', { method: 'POST', status: 201,

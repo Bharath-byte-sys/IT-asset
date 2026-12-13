@@ -181,7 +181,7 @@ export function AllocationConfigurationStatus({ rows, month }) {
 }
 
 const ruleColumns = ['Subscription', 'Owning Department', 'Owning Division', 'Financial Period Effective Date',
-    'Estimated Monthly', 'Method', 'Rule effective dates', 'Posted', 'Actions'];
+    'Estimated Monthly', 'Method', 'Rule effective dates', 'Actions'];
 
 function RuleEstimate({ item }) {
     const planning = item?.unverifiedEstimate;
@@ -212,22 +212,6 @@ export function savedMonthPostings(item, month) {
     return { illustrative, officialRecord };
 }
 
-function PostedAmounts({ label, totals }) {
-    return <div role="group" aria-label={label}>
-        <small className="allocation-sample-tag">{label}</small>
-        <MoneyLines totals={totals} empty="Posted amount unavailable"/>
-    </div>;
-}
-
-function RulePosting({ official, sample, illustrative, officialRecord }) {
-    if (!illustrative && !officialRecord) return 'No posting';
-    return <>
-        {official.length > 0 ? <PostedAmounts label="Posted" totals={official}/>
-            : officialRecord && <span>Posted amount unavailable</span>}
-        {illustrative && <PostedAmounts label="Posted" totals={sample}/>}
-    </>;
-}
-
 export function AllocationRulesTable({ headingId, rows, month, onPreview, onEdit, canEdit, emptyMessage, emptyAction }) {
     // Rows arrive in newest-first rule order for each subscription. A month total belongs to the subscription once.
     const monthlyRows = new Map();
@@ -247,10 +231,6 @@ export function AllocationRulesTable({ headingId, rows, month, onPreview, onEdit
             const outside = rule && status !== 'active';
             const totalsNote = outside ? 'Outside selected period'
                 : monthly !== row ? 'See monthly total on rule #' + monthly.rule.id : null;
-            const isDemo = subscription.isDemo || item?.isDemo;
-            const posted = item?.isOfficial && !isDemo ? item.posted ?? [] : [];
-            const { illustrative, officialRecord } = savedMonthPostings(item, month);
-            const sample = sumByCurrency(illustrative?.amounts ?? []);
             const name = subscriptionLabel(subscription);
             return <tr key={rule ? 'rule-' + rule.id : 'subscription-' + subscription.id}>
                 <td>{name}</td>
@@ -274,8 +254,6 @@ export function AllocationRulesTable({ headingId, rows, month, onPreview, onEdit
                 </td>
                 <td>{rule ? <><span className="allocation-nowrap">{rule.effectiveFrom}</span> to{' '}
                     <span className="allocation-nowrap">{rule.effectiveTo ?? 'Open'}</span></> : dash}</td>
-                <td>{totalsNote ?? <RulePosting official={posted} sample={sample}
-                    illustrative={illustrative} officialRecord={officialRecord}/>}</td>
                 <td><div className="allocation-row-actions">
                     <ActionIconButton icon={Calculator} label="Preview calculation" aria-label={'Preview calculation for ' + name}
                         onClick={() => onPreview(subscription)}/>

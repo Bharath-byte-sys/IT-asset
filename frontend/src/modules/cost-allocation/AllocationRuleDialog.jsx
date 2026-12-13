@@ -13,6 +13,12 @@ const allocationCategories = [
     ['seat_based', 'Shared Per Seat'],
     ['fixed_shared', 'Fixed Shared Subscription'],
 ];
+// Shown beside a category the chosen subscription cannot use, so a greyed-out option explains itself.
+const categoryReasons = {
+    dedicated: 'needs an owning department',
+    seat_based: 'only for per-seat pricing',
+    fixed_shared: 'only for fixed-price subscriptions',
+};
 const fixedSharedLabels = {
     equal: 'Equal Distribution',
     license_based: 'License Based',
@@ -212,10 +218,15 @@ export function AllocationRuleDialog({ subscription: fixedSubscription, choices 
                     </p>}
                     <label>Allocation category
                         <select value={category} onChange={event => changeMethod(event.target.value)} autoFocus={Boolean(fixedSubscription)}
-                            required disabled={!methods.length}>
-                            <option value="">Select a category</option>
-                            {allocationCategories.map(([value, label]) => <option key={value} value={value}
-                                disabled={value === 'fixed_shared' ? !fixedMethods.length : !methods.includes(value)}>{label}</option>)}
+                            required disabled={!methods.length} className="allocation-category-select">
+                            <option value="">{subscription ? 'Select a category' : 'Select a subscription first'}</option>
+                            {allocationCategories.map(([value, label]) => {
+                                const unavailableCategory = value === 'fixed_shared' ? !fixedMethods.length : !methods.includes(value);
+                                const reason = subscription && unavailableCategory ? categoryReasons[value] : null;
+                                return <option key={value} value={value} disabled={unavailableCategory}>
+                                    {reason ? label + ' — ' + reason : label}
+                                </option>;
+                            })}
                         </select>
                     </label>
                     {category === 'fixed_shared' && <label>Fixed shared method
