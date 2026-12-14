@@ -175,11 +175,19 @@ function ExpenditureChart({ label, rows }) {
     </section>;
 }
 
-function ExpenditureCharts({ rollups }) {
-    return <div className="allocation-charts" role="group" aria-label="Organizational Expenditure">
-        {organizationLevels.slice(0, 3).map(([key, label]) =>
-            <ExpenditureChart key={key} label={label} rows={rollups?.[key] ?? []}/>)}
-    </div>;
+// For the month in progress the charts show the full month at today's seats (projection), so a seat assigned
+// today counts for the whole month. Posting still uses the seats actually held each day.
+function ExpenditureCharts({ rollups, projection }) {
+    const shown = projection?.rollups ?? rollups;
+    return <>
+        {projection?.rollups && <p className="allocation-card-body allocation-muted">
+            Expenditure charts show the full month at today&apos;s seats (projection).
+        </p>}
+        <div className="allocation-charts" role="group" aria-label="Organizational Expenditure">
+            {organizationLevels.slice(0, 3).map(([key, label]) =>
+                <ExpenditureChart key={key} label={label} rows={shown?.[key] ?? []}/>)}
+        </div>
+    </>;
 }
 
 function CostSummary({ total }) {
@@ -324,7 +332,7 @@ function AllocationPreviewContent({ data, subscription, headingId }) {
                 </li>)}</ul>
             </>}
         </div>}
-        <ExpenditureCharts rollups={data.rollups}/>
+        <ExpenditureCharts rollups={data.rollups} projection={data.projection}/>
         <details className="admin-records-card allocation-rollups">
             <summary id={linesId}>Allocation breakdown</summary>
             <p className="allocation-card-body allocation-muted">

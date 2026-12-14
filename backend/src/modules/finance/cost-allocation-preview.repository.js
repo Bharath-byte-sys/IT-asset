@@ -214,10 +214,12 @@ async function loadCostAllocationPreview(db, subscriptionId, month, rules, { pro
   ]);
   const { asOf } = current;
   // Without a saved rule, a real subscription follows its assigned seats (Licenses > Allocations). Before any seat is
-  // assigned, the users already recorded on the subscription are used. Demo and SAMPLE records keep their saved rules.
+  // assigned, the users already recorded on the subscription are used; with neither, the owning department carries the
+  // cost until the first seat is assigned. Demo and SAMPLE records keep their saved rules.
   const hasSeats = Number(seatRecords.n) > 0;
   const defaultBasis = subscription.isDemo ? null
-    : hasSeats ? 'seats' : recordedUsers ? 'users' : pools.length ? 'seats' : null;
+    : hasSeats ? 'seats' : recordedUsers ? 'users' : subscription.owningDepartmentId != null ? 'owner'
+      : pools.length ? 'seats' : null;
   const userAllocation = defaultBasis === 'users' ? recordedUsers : null;
   const departmentIds = new Set(rules.flatMap(rule => (rule.targets ?? []).map(target => target.departmentId)));
   if (subscription.owningDepartmentId != null) departmentIds.add(subscription.owningDepartmentId);

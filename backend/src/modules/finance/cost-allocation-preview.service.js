@@ -319,9 +319,13 @@ function calculateCostAllocationPreview({
     perSeat: { id: 'assigned-seats', method: 'seat_based', targets: [], automatic: true, from: -Infinity, to: Infinity },
     fixed: { id: 'assigned-seats', method: 'license_based', targets: [], automatic: true, from: -Infinity, to: Infinity },
   } : null;
+  // No seat assigned and no recorded users yet: the owning department carries the whole cost.
+  const ownerRule = defaultBasis === 'owner' && subscription.owningDepartmentId != null
+    ? { id: 'owning-department', method: 'dedicated', targets: [], automatic: true, from: -Infinity, to: Infinity }
+    : null;
   const fallbackFor = period => seatRules
     ? (period.pricingModel ?? subscription.pricingModel) === 'per_seat' ? seatRules.perSeat : seatRules.fixed
-    : userRule;
+    : userRule ?? ownerRule;
   setSnapshot(segments.find(segment => segment.from <= snapshotDay && segment.to >= snapshotDay)?.period);
   function readUsage(day, period, perSeat) {
     if (snapshotUsage) return { usage: snapshotUsage, attributionDay: asOfDay };

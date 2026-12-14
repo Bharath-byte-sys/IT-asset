@@ -247,6 +247,16 @@ test('without a saved rule, assigned seats allocate the cost; only the live prev
   assert.deepEqual(live.issues.map(issue => issue.code), ['PROJECTED_FROM_TODAY']);
 });
 
+test('without a rule, seats or recorded users, the owning department carries the whole cost', () => {
+  const result = calculateCostAllocationPreview({ subscription, month, organizations, periods: [period], rules: [],
+    defaultBasis: 'owner', asOf: '2026-12-10', ...datedPool(100, rows([])) });
+  assert.deepEqual(allocated(result), [['Engineering', '10000.00']]);
+  assert.equal(result.lines[0].method, 'dedicated');
+  assert.equal(result.totals[0].unusedAmount, '0.00');
+  assert.ok(result.totals[0].reconciled);
+  assert.deepEqual(result.issues, []);
+});
+
 test('overlapping rules and missing or invalid configurations flag issues while keeping recognized cost reconciled', () => {
   const fixed = { ...period, pricingModel: 'fixed' };
   const rule = book('percentage', { targets: [{ departmentId: 1, percentage: '99' }] });

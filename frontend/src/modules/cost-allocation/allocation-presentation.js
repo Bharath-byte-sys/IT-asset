@@ -17,13 +17,18 @@ export function hasUserAllocation(subscription) {
 }
 
 // Without a saved rule, a real subscription's cost follows the seats assigned in Licenses > Allocations.
+// Until the first seat is assigned, its owning department carries the cost ('owner').
 export function hasSeatAllocation(subscription) {
-    return subscription?.allocationBasis === 'seats';
+    return subscription?.allocationBasis === 'seats' || subscription?.allocationBasis === 'owner';
 }
 
 export function seatAllocationSummary(subscription) {
     const assigned = Number(subscription.assignedSeats ?? 0);
     const purchased = subscription.purchasedSeats;
+    if (subscription.allocationBasis === 'owner') {
+        return 'No seats assigned yet, so the owning department'
+            + (subscription.departmentName ? ' (' + subscription.departmentName + ')' : '') + ' carries the cost';
+    }
     if (!assigned) return 'No seats assigned yet';
     return assigned + (purchased != null ? ' of ' + purchased : '') + (assigned === 1 && purchased == null ? ' seat' : ' seats') + ' assigned';
 }

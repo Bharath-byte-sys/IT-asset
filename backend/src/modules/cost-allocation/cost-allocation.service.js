@@ -136,8 +136,9 @@ async function readCatalog(db) {
     const userAllocation = publicUserAllocation(users.get(id));
     const seat = seatsById.get(id);
     const hasSeats = Number(seat?.everAssigned ?? 0) > 0;
-    // Without a saved rule: assigned seats, else the users recorded on the subscription, else nothing yet.
-    const allocationBasis = demo ? null : hasSeats ? 'seats' : userAllocation ? 'users' : poolById.has(id) ? 'seats' : null;
+    // Without a saved rule: assigned seats, else the users recorded on the subscription, else the owning department.
+    const allocationBasis = demo ? null : hasSeats ? 'seats' : userAllocation ? 'users'
+      : row.departmentId != null ? 'owner' : poolById.has(id) ? 'seats' : null;
     return { ...purchaseEvidence(row), historical: row.status === 'archived', ...(userAllocation && { userAllocation }),
       allocationBasis, purchasedSeats: poolById.get(id) ?? null, assignedSeats: Number(seat?.openSeats ?? 0) };
   }), departments };
