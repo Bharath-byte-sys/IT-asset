@@ -125,7 +125,8 @@ function sameBasis(asset, schedule, metadata) {
 function assetView(row) {
   return { id: Number(row.id), assetCode: row.asset_code, assetName: row.asset_name, categoryId: row.category_id,
     currency: row.currency, capitalizedCost: row.capitalization_status === 'capitalized' ? row.capitalized_cost : null,
-    capitalizationStatus: row.capitalization_status, depreciationStartDate: dateText(row.depreciation_start_date) };
+    capitalizationStatus: row.capitalization_status, depreciationStartDate: dateText(row.depreciation_start_date),
+    purchaseCost: row.purchase_cost, purchaseDate: dateText(row.purchase_date) };
 }
 
 async function audit(db, actor, action, id, previousValues, newValues, remarks) {
@@ -251,10 +252,13 @@ async function schedulePlan(db, input, persist) {
     throw conflict('DEPRECIATION_ASSET_POLICY_CHANGED', 'The asset already specifies a different depreciation policy.');
   }
   if (persist && !genuine(asset)) throw conflict('DEPRECIATION_ASSET_CLASS', 'Depreciation schedules require a verified company asset.');
-  const cost = moneyUnits(asset.capitalized_cost);
+  // A preview may estimate from the purchase cost. Saving a schedule still requires the Finance-confirmed capitalized cost.
+  const capitalized = asset.capitalization_status === 'capitalized';
+  const cost = moneyUnits(capitalized || persist ? asset.capitalized_cost : asset.purchase_cost);
   const percent = moneyUnits(policy.residualValuePercent);
-  if (asset.capitalization_status !== 'capitalized' || cost == null || !validCurrency(asset.currency)) {
-    throw conflict('DEPRECIATION_CAPITALIZATION_REQUIRED', 'A confirmed capitalized cost and currency are required.');
+  if ((persist && !capitalized) || cost == null || !validCurrency(asset.currency)) {
+    throw conflict('DEPRECIATION_CAPITALIZATION_REQUIRED', persist ? 'A confirmed capitalized cost and currency are required.'
+      : 'Record the purchase cost and currency of this asset first.');
   }
   if (percent == null || percent > 10000n) throw conflict('DEPRECIATION_POLICY_INVALID', 'The approved residual percentage is invalid.');
   const recordedStart = dateText(asset.depreciation_start_date);

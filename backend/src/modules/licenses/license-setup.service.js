@@ -4,7 +4,7 @@ const { getDatabase } = require('../../config/database.js');
 const { writeAuditEvent } = require('../audit/audit.service.js');
 const { AuthError } = require('../auth/auth.service.js');
 const { filterDashboardSubscriptions } = require('../dashboard/it-dashboard-scope.js');
-const { subscriptionScope } = require('../finance/financial-read.service.js');
+const { demoCondition, subscriptionScope } = require('../finance/financial-read.service.js');
 const { draftRevision, isDemoLicenseReference, readSubscriptionId } = require('../subscriptions/subscription-draft.validation.js');
 const { operationalSubscriptions } = require('../subscriptions/subscription-demo.repository.js');
 const { statuses: subscriptionStatuses } = require('../reports/reports.definition.js');
@@ -14,6 +14,7 @@ const { reviewSubscription } = require('./license-setup-candidates.js');
 const { poolStatuses } = require('./license-pool-register.validation.js');
 const { calculateLicenseSeatMetrics, occupiedLicenseSeats, readOperationalLicenseMetrics } = require('./license-operational-metrics.js');
 const { preferBuhNameSql } = require('../organization/buh-name.js');
+const { entriesOf } = require('../cost-allocation/subscription-user-allocation.js');
 
 const setupStatuses = ['draft', 'active'];
 const maxInteger = 4294967295;
@@ -151,6 +152,22 @@ function searchPoolRows(query, q, names, ids) {
     for (const name of names) match.orWhereRaw("?? LIKE ? ESCAPE '!'", [name, pattern]);
     if (numericId !== null) for (const id of ids) match.orWhere(id, numericId);
   });
+}
+
+// The allocation picker offers free seats only for subscriptions without existing data. A subscription that already
+// records its users (source entries), and a demonstration subscription, is treated as already allocated.
+async function alreadyAllocatedSubscriptions(db, subscriptionIds) {
+  if (!subscriptionIds.length) return new Set();
+  const rows = await db('subscriptions as s').whereIn('s.id', subscriptionIds)
+    .select('s.id', 's.internal_notes as internalNotes', db.raw('?? AS isDemo', [demoCondition(db)]));
+  return new Set(rows.filter(row => Number(row.isDemo) || entriesOf(row.internalNotes).length > 0).map(row => Number(row.id)));
+}
+
+function pickerPoolView(row, allocated) {
+  const view = { ...poolView(row), name: row.subscriptionName + ' / ' + row.licenseTypeName };
+  if (!allocated.has(Number(row.subscriptionId))) return view;
+  return { ...view, availableQuantity: 0,
+    eligibility: { code: 'pool_full', message: 'This subscription is already allocated from its saved records.' } };
 }
 
 const optionSize = 25;
@@ -544,7 +561,8 @@ function createLicenseSetupService(database = getDatabase) {
             .orderByRaw("s.status = 'active' AND pool.status = 'active' AND lt.status = 'active' DESC")
             .orderBy('s.subscription_name').orderBy('lt.name').orderBy('pool.id')
             .limit(pageSize + 1).offset((page - 1) * pageSize);
-          return paged(pools.map(row => ({ ...poolView(row), name: row.subscriptionName + ' / ' + row.licenseTypeName })));
+          const allocated = await alreadyAllocatedSubscriptions(db, pools.map(row => Number(row.subscriptionId)));
+          return paged(pools.map(row => pickerPoolView(row, allocated)));
         }
         const employeeRows = db('employees as e')
           .leftJoin('departments as d', 'd.id', 'e.department_id')

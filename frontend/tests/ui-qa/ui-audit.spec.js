@@ -233,7 +233,6 @@ test('every admin destination, sidebar, and admin UI controls', async ({ page })
                 if (item.key === 'settings') {
                     await expect(page.getByRole('heading', { name: 'Notification policy and schedules' })).toBeVisible();
                     await expect(page.getByRole('button', { name: 'Save notification policy' })).toBeVisible();
-                    await expect(page.getByText('Additional settings', { exact: true })).toBeVisible();
                 }
                 await page.reload();
                 await expect(page).toHaveURL(adminHome + (item.segment ? '/' + item.segment : ''));

@@ -9,6 +9,7 @@ const { calculateCostAllocationPreview } = require('./cost-allocation-preview.se
 const { buildDailySeatUsage, buildDatedPoolStates } = require('./cost-allocation-seat-history.js');
 const { dateColumn, demoCondition, periodRows, subscriptionScope } = require('./financial-read.service.js');
 const { preferBuhNameSql } = require('../organization/buh-name.js');
+const { loadUserAllocation } = require('../cost-allocation/subscription-user-allocation.js');
 
 const revisionActions = ['seat_capacity_revised', 'price_and_capacity_revised', 'price_revised', 'financial_terms_revised'];
 
@@ -44,6 +45,9 @@ function loadAllocations(db, subscriptionId, firstDate, exclusiveEndDate) {
     .where(group => group.whereNull('a.revoked_at').orWhere('a.revoked_at', '>=', firstDate + ' 00:00:00.000'))
     .where(group => group.whereNull('a.expiry_date').orWhere('a.expiry_date', '>=', firstDate))
     .select('a.id', 'a.license_pool_id as poolId', 'a.seat_number as seatNumber', 'a.employee_id as employeeId', 'a.status as currentStatus',
+      // A recorded holder (no employee) keeps the organization saved on the seat.
+      'a.department_id as departmentId', 'a.department_name as departmentName', 'a.division_id as divisionId',
+      'a.division_name as divisionName', 'a.buh_id as buhId', 'a.buh_name as buhName',
       dateColumn(db, 'a.allocated_at', 'allocatedDate'), dateColumn(db, 'a.effective_date', 'effectiveDate'),
       dateColumn(db, 'a.expiry_date', 'expiryDate'), dateColumn(db, 'a.revoked_at', 'revokedDate'));
 }
@@ -193,21 +197,31 @@ async function loadUsage(db, subscriptionId, month, asOf, periods, pools) {
   const allocations = await loadAllocations(db, subscriptionId, firstDate, exclusiveEndDate);
   const [events, memberships] = await Promise.all([
     loadEvents(db, allocations.map(item => item.id)),
-    loadMemberships(db, [...new Set(allocations.map(item => item.employeeId))], firstDate, monthEnd),
+    loadMemberships(db, [...new Set(allocations.map(item => item.employeeId).filter(id => id != null))], firstDate, monthEnd),
   ]);
   return { ...result, usageByDay: buildDailySeatUsage({ first, last, allocations, events, memberships, asOfDay }) };
 }
 
-async function loadCostAllocationPreview(db, subscriptionId, month, rules) {
-  const [subscription, periods, pools, current] = await Promise.all([
+// projectRemainingDays: for the month in progress, show the remaining days with today's seats (live preview only).
+async function loadCostAllocationPreview(db, subscriptionId, month, rules, { projectRemainingDays = false } = {}) {
+  const [subscription, periods, pools, current, recordedUsers, seatRecords] = await Promise.all([
     readSubscription(db, subscriptionId),
     periodRows(db, [subscriptionId]),
     loadPools(db, subscriptionId),
     db.select(db.raw("DATE_FORMAT(UTC_DATE(), '%Y-%m-%d') AS asOf")).first(),
+    loadUserAllocation(db, subscriptionId),
+    db('license_allocations').where('subscription_id', subscriptionId).count('* as n').first(),
   ]);
   const { asOf } = current;
+  // Without a saved rule, a real subscription follows its assigned seats (Licenses > Allocations). Before any seat is
+  // assigned, the users already recorded on the subscription are used. Demo and SAMPLE records keep their saved rules.
+  const hasSeats = Number(seatRecords.n) > 0;
+  const defaultBasis = subscription.isDemo ? null
+    : hasSeats ? 'seats' : recordedUsers ? 'users' : pools.length ? 'seats' : null;
+  const userAllocation = defaultBasis === 'users' ? recordedUsers : null;
   const departmentIds = new Set(rules.flatMap(rule => (rule.targets ?? []).map(target => target.departmentId)));
   if (subscription.owningDepartmentId != null) departmentIds.add(subscription.owningDepartmentId);
+  for (const row of userAllocation?.departments ?? []) departmentIds.add(row.departmentId);
   const [organizations, seatHistory] = await Promise.all([
     readDepartments(db, [...departmentIds]),
     loadUsage(db, subscriptionId, month, asOf, periods, pools),
@@ -215,7 +229,7 @@ async function loadCostAllocationPreview(db, subscriptionId, month, rules) {
   const fixture = subscription.isDemo && month === fixtureMonth && await hasDashboardFixturePrice(db, subscriptionId);
   const preview = calculateCostAllocationPreview({
     subscription: fixture ? { ...subscription, isDemo: false } : subscription,
-    month, periods, rules, organizations, ...seatHistory, asOf,
+    month, periods, rules, organizations, ...seatHistory, asOf, userAllocation, defaultBasis, projectRemainingDays,
   });
   const noFinancialPeriod = preview.issues.find(issue => issue.code === 'NO_FINANCIAL_PERIOD');
   if (noFinancialPeriod) {

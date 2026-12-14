@@ -80,10 +80,17 @@ export function MaintenanceRequestForm({ record, data, actions, onClose, pending
         record?.reportedByEmployeeId, record?.reportedBy);
     const technicians = retainSavedChoice(data.maintenanceTechnicians ?? [], record?.technicianUserId, record?.technician);
     const vendors = retainSavedChoice(data.vendors, record?.serviceProviderVendorId, record?.serviceProvider);
-    const applicableWarranties = (data.records.warranties ?? []).filter(item => item.assetId === values.assetId
-        && item.status === 'Active' && item.startDate <= values.reportedDate && item.endDate >= values.reportedDate)
+    const assetWarranties = (data.records.warranties ?? []).filter(item => item.assetId === values.assetId
+        && item.status === 'Active');
+    const applicableWarranties = assetWarranties
+        .filter(item => item.startDate <= values.reportedDate && item.endDate >= values.reportedDate)
         .map(item => ({ id: item.id, name: item.reference || item.provider + ' · ' + item.endDate }));
     const warrantyChoices = retainSavedChoice(applicableWarranties, record?.warrantyId, 'Warranty #' + record?.warrantyId);
+    const warrantyHelp = !values.assetId ? 'Select an asset first.'
+        : !assetWarranties.length ? 'This asset has no active warranty. Add one under Warranty, or untick Warranty claim to save.'
+            : 'No warranty covers the reported date. Recorded cover: '
+                + assetWarranties.map(item => item.startDate + ' to ' + item.endDate).join(', ')
+                + '. Change the reported date, or untick Warranty claim to save.';
     const recordedCost = maintenanceCostLabel(record?.costs ?? []);
 
     function change(key, value) {
@@ -92,6 +99,8 @@ export function MaintenanceRequestForm({ record, data, actions, onClose, pending
             ...previous,
             [key]: value,
             ...(key === 'assetId' && { warrantyId: '', repairCost: '' }),
+            // A warranty chosen for another date may not cover the new one.
+            ...(key === 'reportedDate' && { warrantyId: '' }),
         }));
     }
     const field = key => ({
@@ -109,8 +118,10 @@ export function MaintenanceRequestForm({ record, data, actions, onClose, pending
         const repairCost = values.repairCost.trim().replace(/^\./u, '0.');
         const parts = readParts(values.newParts);
         const reopening = currentStatus === 'resolved' && values.status === 'in_progress';
-        const repairCompletionDate = reopening ? null : values.repairCompletionDate || null;
-        const reason = repairError({ ...values, repairCompletionDate }, repairCost, parts);
+        // Dates typed before switching back to a status without repair work are hidden, so they are not sent.
+        const repairStartDate = showWork ? values.repairStartDate || null : null;
+        const repairCompletionDate = showCompletion && !reopening ? values.repairCompletionDate || null : null;
+        const reason = repairError({ ...values, repairStartDate, repairCompletionDate }, repairCost, parts);
         if (reason) {
             details.current.open = true;
             setError(reason);
@@ -127,7 +138,7 @@ export function MaintenanceRequestForm({ record, data, actions, onClose, pending
             serviceProviderVendorId: values.serviceProviderVendorId || null,
             isWarrantyClaim: values.isWarrantyClaim,
             warrantyId: values.isWarrantyClaim ? values.warrantyId : null,
-            repairStartDate: values.repairStartDate || null,
+            repairStartDate,
             repairCompletionDate,
             resolutionRemarks: values.resolutionRemarks.trim() || null,
         };
@@ -170,7 +181,9 @@ export function MaintenanceRequestForm({ record, data, actions, onClose, pending
             <AssetField label="Warranty claim" type="checkbox" checked={values.isWarrantyClaim} disabled={pending}
                 onChange={event => change('isWarrantyClaim', event.currentTarget.checked)}/>
             {values.isWarrantyClaim && <AssetField label="Warranty" choices={warrantyChoices} {...field('warrantyId')} required
-                placeholder={warrantyChoices.length ? 'Select warranty' : 'No applicable warranty for this asset and date'}/>}
+                placeholder={warrantyChoices.length ? 'Select warranty' : 'No applicable warranty for this asset and date'}>
+                {!warrantyChoices.length && <small role="status">{warrantyHelp}</small>}
+            </AssetField>}
         </div>
         <details ref={details} className="asset-category-advanced"
             onInvalid={event => { event.currentTarget.open = true; }}>

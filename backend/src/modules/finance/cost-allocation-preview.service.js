@@ -20,13 +20,14 @@ function organizationKey(org) {
   return [org.departmentId, org.divisionId, org.buhId].join(':');
 }
 
-function ruleSlices(segment, rules, issue) {
+// fallback: the subscription's recorded users, used only on days that no saved rule covers.
+function ruleSlices(segment, rules, issue, fallback = null) {
   const { from, to } = segment;
   const result = [];
   for (let day = from; day <= to; day++) {
     const matches = rules.filter(rule => rule.from <= day && day <= rule.to);
     if (matches.length > 1) issue('OVERLAPPING_RULES', 'Allocation rules overlap on one or more service days.');
-    const rule = matches.length === 1 ? matches[0] : null;
+    const rule = matches.length === 1 ? matches[0] : matches.length === 0 ? fallback : null;
     const previous = result.at(-1);
     if (previous && previous.rule === rule) previous.to = day;
     else result.push({ ...segment, rule, from: day, to: day });
@@ -98,7 +99,22 @@ function usageWeights(slice, readUsage, restrictDepartments, issue, hasLicensePo
   return [...weights.entries()].sort(([a], [b]) => compareText(a, b)).map(([, row]) => row);
 }
 
+function userWeights(allocation, organizations, issue) {
+  const weights = allocation.departments.flatMap(row => {
+    const organization = organizations.get(row.departmentId);
+    return organization ? [{ bucket: 'allocated', organization, weight: BigInt(row.users) }] : [];
+  });
+  const missing = allocation.totalUsers - weights.reduce((sum, row) => sum + Number(row.weight), 0);
+  if (missing > 0) {
+    issue('SOURCE_USERS_UNATTRIBUTED', missing + ' of ' + allocation.totalUsers
+      + ' recorded subscription users have no matching department.');
+    weights.push({ bucket: 'unattributed', weight: BigInt(missing) });
+  }
+  return weights;
+}
+
 function targetWeights(rule, organizations, subscription, issue) {
+  if (rule.method === 'source_users') return userWeights(rule.allocation, organizations, issue);
   if (rule.method === 'dedicated') {
     const org = organizations.get(subscription.owningDepartmentId);
     if (org && (!rule.targets.length || (rule.targets.length === 1 && rule.targets[0].departmentId === org.departmentId))) {
@@ -158,7 +174,7 @@ function manualAmounts(rule, slices, organizations, issue) {
 }
 
 function compatible(rule, period, subscription) {
-  if (!rule || rule.method === 'dedicated') return true;
+  if (!rule || rule.method === 'dedicated' || rule.method === 'source_users') return true;
   if (rule.method === 'seat_based') return period.pricingModel === 'per_seat';
   return fixedMethods.has(rule.method) && (period.pricingModel ?? subscription.pricingModel) === 'fixed';
 }
@@ -249,7 +265,7 @@ function createSeatSnapshot({ asOf, pools, dailyUsage, period, pricedPools = [],
 
 function calculateCostAllocationPreview({
   subscription, month, periods, rules, organizations = new Map(), usageByDay, snapshotUsage, hasLicensePools, asOf,
-  poolStatesByDay, periodLinks,
+  poolStatesByDay, periodLinks, userAllocation = null, defaultBasis = userAllocation ? 'users' : null, projectRemainingDays = false,
 }) {
   const source = periods.map(period => ({
     ...period, currency: period.currency.trim().toUpperCase(),
@@ -294,19 +310,36 @@ function calculateCostAllocationPreview({
     ...rule, targets: rule.targets ?? [],
     from: dayIndex(rule.effectiveFrom), to: rule.effectiveTo == null ? Infinity : dayIndex(rule.effectiveTo),
   }));
+  const userRule = defaultBasis === 'users' && userAllocation?.departments?.length
+    ? { id: 'subscription-users', method: 'source_users', targets: [], allocation: userAllocation, from: -Infinity, to: Infinity }
+    : null;
+  // Assigned seats: per-seat pricing charges each department for its seats and keeps unused seats visible;
+  // fixed pricing divides the cost by assigned seats (license-based).
+  const seatRules = defaultBasis === 'seats' ? {
+    perSeat: { id: 'assigned-seats', method: 'seat_based', targets: [], automatic: true, from: -Infinity, to: Infinity },
+    fixed: { id: 'assigned-seats', method: 'license_based', targets: [], automatic: true, from: -Infinity, to: Infinity },
+  } : null;
+  const fallbackFor = period => seatRules
+    ? (period.pricingModel ?? subscription.pricingModel) === 'per_seat' ? seatRules.perSeat : seatRules.fixed
+    : userRule;
   setSnapshot(segments.find(segment => segment.from <= snapshotDay && segment.to >= snapshotDay)?.period);
   function readUsage(day, period, perSeat) {
     if (snapshotUsage) return { usage: snapshotUsage, attributionDay: asOfDay };
-    const usage = day <= asOfDay ? usageByDay?.get(day) : null;
-    if (!usage || !poolStatesByDay) return { usage, attributionDay: day };
+    // In the month in progress, the remaining days assume today's assigned seats. A month is posted only after it
+    // ends (from its full recorded history), so this projection is shown in the preview only.
+    const projected = projectRemainingDays && day > asOfDay && asOfDay >= window.first && asOfDay <= window.last;
+    const usageDay = projected ? asOfDay : day;
+    const usage = day <= asOfDay || projected ? usageByDay?.get(usageDay) : null;
+    if (usage && projected) issue('PROJECTED_FROM_TODAY', "Days after today assume today's assigned seats until the month ends.");
+    if (!usage || !poolStatesByDay) return { usage, attributionDay: usageDay };
 
-    const pools = poolStatesByDay.get(day) ?? [];
-    if (!pools.length) return { usage: null, attributionDay: day };
+    const pools = poolStatesByDay.get(usageDay) ?? [];
+    if (!pools.length) return { usage: null, attributionDay: usageDay };
     const scope = perSeat ? pricedPoolScope(period, pools, periodLinks) : pools;
-    if (!scope) return { usage: null, attributionDay: day, scopeUnavailable: true };
-    if (scope.some(pool => pool.status !== 'active')) return { usage: null, attributionDay: day };
+    if (!scope) return { usage: null, attributionDay: usageDay, scopeUnavailable: true };
+    if (scope.some(pool => pool.status !== 'active')) return { usage: null, attributionDay: usageDay };
     const selected = combineSeatUsage(scope.map(pool => usage.byPool.get(pool.poolId)));
-    return { usage: selected, attributionDay: day };
+    return { usage: selected, attributionDay: usageDay };
   }
   const aggregates = new Map();
   function append(slice, bucket, amount, org) {
@@ -352,7 +385,7 @@ function calculateCostAllocationPreview({
     const periodWeights = matching.map(segment => readMoney(segment.period.monthlyEquivalent) * BigInt(segment.to - segment.from + 1));
     const periodAmounts = splitCents(readMoney(recognized.amount), periodWeights);
     matching.forEach((segment, index) => {
-      const slices = ruleSlices(segment, datedRules, issue);
+      const slices = ruleSlices(segment, datedRules, issue, fallbackFor(segment.period));
       const sliceAmounts = splitCents(periodAmounts[index], slices.map(slice => BigInt(slice.to - slice.from + 1)));
       slices.forEach((slice, sliceIndex) => {
         slice.amount = sliceAmounts[sliceIndex];
@@ -375,7 +408,7 @@ function calculateCostAllocationPreview({
           const targetSet = rule.targets.length ? new Set(rule.targets.map(target => target.departmentId)) : null;
           return distribute(slice, usageWeights(slice, readUsage, targetSet, issue, hasLicensePools));
         }
-        if (rule.method === 'equal' || rule.method === 'percentage') {
+        if (rule.method === 'equal' || rule.method === 'percentage' || rule.method === 'source_users') {
           const list = fixedShares.get(rule) ?? [];
           list.push(slice);
           fixedShares.set(rule, list);
@@ -423,6 +456,11 @@ function calculateCostAllocationPreview({
   });
   result.financialPeriodIds = segments.map(segment => segment.period.id);
   result.issues = [...issues.values()];
+  if (userRule) {
+    const { unattributed, ...summary } = userAllocation;
+    result.userAllocation = { ...summary, applied: lines.some(line => line.method === 'source_users') };
+  }
+  result.defaultBasis = defaultBasis;
   return result;
 }
 

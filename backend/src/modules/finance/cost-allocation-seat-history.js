@@ -55,7 +55,15 @@ function buildDailySeatUsage({ first, last, allocations, events, memberships, as
     const timeline = classifyHistory(allocation, eventsByAllocation.get(allocation.id) ?? []);
     const start = Math.max(first, timeline.occupiedFrom);
     const end = Math.min(last, timeline.occupiedUntil - 1);
-    const employee = historyByEmployee.get(allocation.employeeId) ?? [];
+    // A recorded holder (a user saved on the subscription without an employee record) keeps the seat's own
+    // department for every day it holds the seat.
+    const holder = allocation.employeeId == null;
+    const holderOrganization = holder && allocation.departmentId != null ? {
+      departmentId: allocation.departmentId, departmentName: allocation.departmentName ?? null,
+      divisionId: allocation.divisionId ?? null, divisionName: allocation.divisionName ?? null,
+      buhId: allocation.buhId ?? null, buhName: allocation.buhName ?? null,
+    } : null;
+    const employee = holder ? [] : historyByEmployee.get(allocation.employeeId) ?? [];
     for (let day = start; day <= end; day++) {
       const seats = dailySeats.get(day);
       const key = [allocation.poolId, allocation.seatNumber].join(':');
@@ -68,7 +76,8 @@ function buildDailySeatUsage({ first, last, allocations, events, memberships, as
       if (day === asOfDay && occupancy.has(allocation.currentStatus)) status = allocation.currentStatus;
       if (status === 'allocated' && day < timeline.assignedFrom) status = 'unknown';
       const matches = status === 'allocated' ? employee.filter(period => period.from <= day && day < period.until) : [];
-      const organization = matches.length === 1 ? matches[0] : null;
+      const organization = holder ? (status === 'allocated' ? holderOrganization : null)
+        : matches.length === 1 ? matches[0] : null;
       seats.set(key, { status, organization, poolId: allocation.poolId });
     }
   }

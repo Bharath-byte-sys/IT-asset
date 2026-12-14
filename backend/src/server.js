@@ -10,6 +10,7 @@ const { getAuthHttpOptions } = require('./modules/auth/auth.runtime.js');
 const { startLicenseAllocationLifecycle } = require('./modules/licenses/license-allocation-lifecycle.js');
 const { startNotificationScheduler } = require('./modules/notifications/notification-jobs.js');
 const { detectFinancialDataClass } = require('./modules/finance/financial-data-class.js');
+const { detectRecordedHolders } = require('./modules/licenses/license-holder-schema.js');
 
 const host = '127.0.0.1';
 const mainDatabase = 'it_asset_management';
@@ -21,8 +22,11 @@ function startServer({ sendRecoveryEmail, checkHealth, healthService, cookieName
     const auth = getAuthHttpOptions(environment, host, { sendRecoveryEmail, cookieNamespace });
     // Fail closed: until the check succeeds no request or job runs, and a failed check is retried.
     let detection = null;
-    const ready = () => (detection ??= detectFinancialDataClass(getDatabase()).then(enabled => {
+    const ready = () => (detection ??= Promise.all([
+        detectFinancialDataClass(getDatabase()), detectRecordedHolders(getDatabase()),
+    ]).then(([enabled, holders]) => {
         console.info('SAMPLE financial classification ' + (enabled ? 'enabled.' : 'not migrated; all financial rows are official.'));
+        console.info('Recorded license holders ' + (holders ? 'enabled.' : 'not migrated; allocations require employees.'));
     }, error => { detection = null; throw error; }));
     const server = createApp(auth, { checkHealth, healthService, ready }).listen(port, host);
     server.once('listening', () => {

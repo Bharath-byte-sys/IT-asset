@@ -5,7 +5,41 @@ export const allocationMethods = {
     license_based: 'Fixed shared license-based',
     percentage: 'Fixed shared percentage',
     manual: 'Fixed shared manual',
+    source_users: 'Subscription users',
+    assigned_seats: 'Assigned seats (automatic)',
 };
+
+// A real subscription whose recorded users already name their departments, and no seat is assigned yet:
+// its cost is split by those users, so it needs no separate allocation rule.
+export function hasUserAllocation(subscription) {
+    return Boolean(subscription?.userAllocation?.departments?.length)
+        && (subscription.allocationBasis == null || subscription.allocationBasis === 'users');
+}
+
+// Without a saved rule, a real subscription's cost follows the seats assigned in Licenses > Allocations.
+export function hasSeatAllocation(subscription) {
+    return subscription?.allocationBasis === 'seats';
+}
+
+export function seatAllocationSummary(subscription) {
+    const assigned = Number(subscription.assignedSeats ?? 0);
+    const purchased = subscription.purchasedSeats;
+    if (!assigned) return 'No seats assigned yet';
+    return assigned + (purchased != null ? ' of ' + purchased : '') + (assigned === 1 && purchased == null ? ' seat' : ' seats') + ' assigned';
+}
+
+// Label for a subscription that is allocated without a saved rule, or null.
+export function automaticAllocationLabel(subscription) {
+    if (hasSeatAllocation(subscription)) return allocationMethods.assigned_seats;
+    if (hasUserAllocation(subscription)) return allocationMethods.source_users;
+    return null;
+}
+
+export function userAllocationSummary(allocation) {
+    const users = allocation.totalUsers;
+    const departments = allocation.departments.length;
+    return users + (users === 1 ? ' user' : ' users') + ' in ' + departments + (departments === 1 ? ' department' : ' departments');
+}
 
 export const targetMethods = new Set(['equal', 'license_based', 'percentage', 'manual']);
 

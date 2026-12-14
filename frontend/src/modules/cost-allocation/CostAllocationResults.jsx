@@ -49,11 +49,13 @@ const issueGuidance = {
     INVALID_PRICED_QUANTITY: 'Review the confirmed purchased quantity for the saved financial period.',
     PRICED_POOL_SCOPE_UNVERIFIED: 'Compare the recorded priced quantity with the applicable pools in License Pools.',
     SEAT_HISTORY_UNAVAILABLE: 'Review the dated records in License Pools and Allocations.',
-    ORGANIZATION_HISTORY_UNAVAILABLE: 'Review the effective department, division and BUH for the assigned employees.',
+    ORGANIZATION_HISTORY_UNAVAILABLE: 'Review the department, division and BUH of the assigned employees and recorded holders in Licenses > Allocations.',
     DEDICATED_DEPARTMENT_UNAVAILABLE: 'Assign the owning department in All Subscriptions before using a dedicated rule.',
     INVALID_RULE_DEPARTMENTS: 'Review the saved rule targets and their department records.',
     INVALID_RULE_PERCENTAGES: 'Review the department percentages in Saved allocation rules.',
     MANUAL_ALLOCATION_MISMATCH: 'Compare the saved rule amounts with the recognized cost in the recorded source currency.',
+    PROJECTED_FROM_TODAY: 'The month is still in progress. The final split uses the seats actually held each day and can be posted after the month ends.',
+    SOURCE_USERS_UNATTRIBUTED: 'Their share stays unattributed. Correct their division and department in the subscription’s Source entries.',
 };
 const unavailable = '\u2014';
 const countFormat = new Intl.NumberFormat('en-IN');
@@ -269,6 +271,31 @@ function PoolBreakdown({ snapshot }) {
     </section>;
 }
 
+// Month in progress: the full month if today's assigned seats stay as they are. Never posted.
+function ProjectedMonth({ projection }) {
+    const heading = useId();
+    const rows = projection.rollups?.departments ?? [];
+    return <section className="admin-records-card allocation-panel" aria-labelledby={heading}>
+        <div className="admin-records-header"><h3 id={heading}>Full month at today&apos;s seats</h3>
+            <span className="admin-records-status-badge">Projection</span></div>
+        <p className="allocation-card-body allocation-muted">
+            The figures above count only the days up to {projection.asOf ?? 'today'}. If the seats assigned today stay
+            as they are, the whole month divides as follows. The month is posted from the seats actually held each day.
+        </p>
+        {rows.length ? <AdminDataTable headingId={heading} columns={['Department', 'Expected cost']} className="allocation-rollup-table"
+            paginationKey={projection}>
+            {rows.map(({ id, name, currency, amount }) => <tr key={id + '-' + currency}>
+                <td>{optionalName(name, id, 'Department')}</td><td>{money(currency, amount)}</td>
+            </tr>)}
+        </AdminDataTable> : <p className="allocation-card-body">No seats are assigned yet.</p>}
+        {(projection.totals ?? []).filter(total => /[1-9]/u.test(total.unattributedAmount ?? '')).map(total =>
+            <p key={total.currency} className="allocation-card-body allocation-muted">
+                Unattributed: {money(total.currency, total.unattributedAmount)} (days before the license pool existed,
+                or seats without a department).
+            </p>)}
+    </section>;
+}
+
 function AllocationPreviewContent({ data, subscription, headingId }) {
     const linesId = useId();
     const { month } = data;
@@ -285,6 +312,7 @@ function AllocationPreviewContent({ data, subscription, headingId }) {
         <SeatSummary snapshot={snapshot}/>
         {costTotals.map(total => <CostSummary key={total.currency ?? 'unavailable'} total={total}/>)}
         {!data.totals.length && <p className="allocation-status">No recognized cost is available for this month.</p>}
+        {data.projection && <ProjectedMonth projection={data.projection}/>}
         <PoolBreakdown snapshot={snapshot}/>
         {(snapshot?.unattributed > 0 || snapshot?.unverified > 0 || data.issues.length > 0) && <div className="allocation-issues">
             {snapshot?.unattributed > 0 && <p>Assigned seats without verified organization: {seatNumber(snapshot.unattributed)}.</p>}

@@ -9,20 +9,26 @@ const { confirmedBulkRows, readBulkPreview, readBulkSources } = require('./licen
 const { readOperationalLicenseMetrics } = require('./license-operational-metrics.js');
 const { eligibleRecipientIds, writeNotifications } = require('../notifications/notification.repository.js');
 const { writeAuditEvent } = require('../audit/audit.service.js');
+const { holderNameSql, recordedHoldersEnabled } = require('./license-holder-schema.js');
 
-const searchColumns = [
+const baseSearchColumns = [
   's.subscription_name', 'v.vendor_name', 'p.product_name', 'lt.name', 'e.full_name', 'e.work_email',
   'a.buh_name', 'a.division_name', 'a.department_name', 'actor_employee.full_name',
 ];
-const itemFields = [
-  'a.id', 'pool.id as licensePoolId', 'a.seat_number as seatNumber',
-  's.id as subscriptionId', 's.subscription_name as subscriptionName', 'v.vendor_name as vendorName',
-  'p.product_name as productName', 'lt.name as licenseTypeName',
-  'a.employee_id as employeeId', 'e.full_name as employeeName', 'e.work_email as emailAddress',
-  'a.buh_name as buhName', 'a.division_name as divisionName', 'a.department_name as departmentName',
-  'a.allocated_at as allocatedAt', 'a.revoked_at as revokedAt', 'a.status',
-  'a.notes', 'a.pending_deallocation as pendingDeallocation',
-];
+const searchColumns = () => recordedHoldersEnabled() ? [...baseSearchColumns, 'a.holder_label'] : baseSearchColumns;
+// A seat belongs to an employee or, for users already recorded on the subscription, to a recorded holder.
+function itemFields(db) {
+  return [
+    'a.id', 'pool.id as licensePoolId', 'a.seat_number as seatNumber',
+    's.id as subscriptionId', 's.subscription_name as subscriptionName', 'v.vendor_name as vendorName',
+    'p.product_name as productName', 'lt.name as licenseTypeName',
+    'a.employee_id as employeeId', db.raw(holderNameSql() + ' AS employeeName'), 'e.work_email as emailAddress',
+    ...(recordedHoldersEnabled() ? ['a.holder_label as holderLabel', 'a.source_entry_key as sourceEntryKey'] : []),
+    'a.buh_name as buhName', 'a.division_name as divisionName', 'a.department_name as departmentName',
+    'a.allocated_at as allocatedAt', 'a.revoked_at as revokedAt', 'a.status',
+    'a.notes', 'a.pending_deallocation as pendingDeallocation',
+  ];
+}
 const readSnapshot = { readOnly: true };
 
 function linkedAllocations(db, { includeActor = true } = {}) {
@@ -33,7 +39,8 @@ function linkedAllocations(db, { includeActor = true } = {}) {
     .innerJoin('vendors as v', 'v.id', 's.vendor_id')
     .innerJoin('products as p', join => join.on('p.id', 's.product_id').andOn('p.vendor_id', 's.vendor_id'))
     .innerJoin('license_types as lt', 'lt.id', 'pool.license_type_id')
-    .innerJoin('employees as e', 'e.id', 'a.employee_id');
+    // Recorded holders have no employee record.
+    [recordedHoldersEnabled() ? 'leftJoin' : 'innerJoin']('employees as e', 'e.id', 'a.employee_id');
   if (includeActor) allocations.leftJoin('users as actor', 'actor.id', 'a.allocated_by_user_id')
     .leftJoin('employees as actor_employee', 'actor_employee.id', 'actor.employee_id');
   return allocations;
@@ -47,7 +54,7 @@ function filterAllocations(query, { q, status, licenseTypeId, poolId }) {
     const pattern = '%' + q.replace(/[!%_]/g, '!$&') + '%';
     const numericId = /^[1-9][0-9]*$/u.test(q) && Number(q) <= 4294967295 ? Number(q) : null;
     query.where(matches => {
-      for (const column of searchColumns) matches.orWhereRaw("?? LIKE ? ESCAPE '!'", [column, pattern]);
+      for (const column of searchColumns()) matches.orWhereRaw("?? LIKE ? ESCAPE '!'", [column, pattern]);
       if (numericId !== null) matches.orWhere('a.id', numericId).orWhere('a.employee_id', numericId);
     });
   }
@@ -84,7 +91,7 @@ async function readAllocationHistory(db, id) {
 
 function allocationFields(db) {
   return [
-    ...itemFields,
+    ...itemFields(db),
     db.raw("CASE WHEN a.allocated_by_user_id IS NULL THEN 'Demo seed' ELSE actor_employee.full_name END AS allocatedBy"),
     db.raw("DATE_FORMAT(a.allocated_at, '%Y-%m-%d') AS allocationDate"),
     db.raw("DATE_FORMAT(a.effective_date, '%Y-%m-%d') AS effectiveDate"),

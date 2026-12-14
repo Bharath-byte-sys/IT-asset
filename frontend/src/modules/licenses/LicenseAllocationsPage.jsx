@@ -35,7 +35,7 @@ function allocationDate(value) {
 function allocationValues(item) {
     return [
         item.id, item.subscriptionName, item.vendorName, item.productName, item.licenseTypeName,
-        item.employeeId, item.employeeName, item.emailAddress, item.buhName, item.divisionName,
+        item.employeeId ?? (item.holderLabel ? 'Recorded holder' : null), item.employeeName, item.emailAddress, item.buhName, item.divisionName,
         item.departmentName, allocationDate(item.allocationDate ?? item.allocatedAt), allocationDate(item.revokedAt),
         statusLabel(item.status), item.allocatedBy,
     ];

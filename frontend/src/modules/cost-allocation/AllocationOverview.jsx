@@ -5,7 +5,7 @@ import { AdminDataTable } from '../admin/records/AdminDataTable.jsx';
 import { formatFinanceMoney } from '../finance/finance-presentation.js';
 import { RecordedAt } from '../subscription-contract/ContractResource.jsx';
 import { ruleStatuses } from './AllocationFilters.jsx';
-import { allocationMethods, departmentLabel, subscriptionLabel } from './allocation-presentation.js';
+import { allocationMethods, departmentLabel, hasSeatAllocation, hasUserAllocation, seatAllocationSummary, subscriptionLabel, userAllocationSummary } from './allocation-presentation.js';
 
 const dash = '—';
 const estimateIssues = {
@@ -172,12 +172,40 @@ export function FinancialPeriodEffectiveDates({ periods, loading = false }) {
 }
 
 export function AllocationConfigurationStatus({ rows, month }) {
-    const statuses = [...new Set(rows.map(({ rule }) => rule ? ruleStatus(rule, month) : null))];
+    const statuses = [...new Set(rows.map(({ rule, automatic }) => rule ? ruleStatus(rule, month) : automatic ? 'automatic' : null))];
     if (!statuses.length) return null;
+    const label = status => status === 'automatic' ? 'Allocated automatically' : status ? ruleStatuses[status] : 'Not configured';
     return <div className="admin-records-actions" role="group" aria-label="Allocation configuration status">
         {statuses.map(status => <span key={status ?? 'unconfigured'} className="admin-records-status-badge"
-            data-rule-status={status ?? undefined}>{status ? ruleStatuses[status] : 'Not configured'}</span>)}
+            data-rule-status={status ?? undefined}>{label(status)}</span>)}
     </div>;
+}
+
+// The split recorded on the subscription itself (its users' departments). No separate rule is needed.
+export function SubscriptionUserAllocation({ allocation }) {
+    const heading = useId();
+    const unattributed = allocation.unattributedUsers;
+    return <section className="allocation-card-body allocation-user-allocation" aria-labelledby={heading}
+        data-testid="subscription-user-allocation">
+        <h3 id={heading}>Already allocated from the subscription</h3>
+        <p className="allocation-muted">
+            The subscription records {userAllocationSummary(allocation)}. Its cost is split by these users, so no separate
+            allocation rule is needed. To change the split, correct the users&apos; division and department in the
+            subscription&apos;s Source entries.
+        </p>
+        <AdminDataTable headingId={heading} columns={['Department', 'Division', 'BUH', 'Users']}
+            className="allocation-line-table" paginationKey={allocation}>
+            {allocation.departments.map(row => <tr key={row.departmentId}>
+                <td>{row.departmentName ?? 'Department #' + row.departmentId}</td>
+                <td>{row.divisionName ?? dash}</td>
+                <td>{row.buhName ?? (row.buhId != null ? 'BUH #' + row.buhId : dash)}</td>
+                <td>{row.users}</td>
+            </tr>)}
+        </AdminDataTable>
+        {unattributed > 0 && <p className="allocation-status">
+            {unattributed} of {allocation.totalUsers} users have no matching department, so their share stays unattributed.
+        </p>}
+    </section>;
 }
 
 const ruleColumns = ['Subscription', 'Owning Department', 'Owning Division', 'Financial Period Effective Date',
@@ -240,6 +268,10 @@ export function AllocationRulesTable({ headingId, rows, month, onPreview, onEdit
                 <td>{totalsNote ?? <RuleEstimate item={item}/>}</td>
                 <td>
                     {rule ? allocationMethods[rule.method] ?? 'Unavailable' : ruleLabel}
+                    {!rule && row.automatic && hasSeatAllocation(subscription) &&
+                        <small className="allocation-money-line">{seatAllocationSummary(subscription)}</small>}
+                    {!rule && row.automatic && hasUserAllocation(subscription) &&
+                        <small className="allocation-money-line">{userAllocationSummary(subscription.userAllocation)}</small>}
                     {rule && (rule.createdAt || rule.createdBy != null || rule.financeClassification) && <details className="allocation-rule-record">
                         <summary>Rule record</summary>
                         <dl className="admin-records-details">

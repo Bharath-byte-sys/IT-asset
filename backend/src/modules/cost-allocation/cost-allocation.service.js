@@ -18,6 +18,7 @@ const { currentFinancialRecord } = require('../subscriptions/subscription-financ
 const { createCostAllocationRepository, requireCompletedMonth } = require('./cost-allocation.repository.js');
 const { readMonthBody, readMonthQuery, readRule } = require('./cost-allocation.validation.js');
 const { buildSamplePreview } = require('./cost-allocation-sample.js');
+const { loadUserAllocations, publicUserAllocation } = require('./subscription-user-allocation.js');
 
 const fixtureApprovalPrefix = 'DASHBOARD-FIXTURE-NOT-ACTUAL-';
 
@@ -120,7 +121,26 @@ async function readCatalog(db) {
     buhName: department.buh?.displayLabel ?? department.buh?.buhName ?? department.buh?.buhCode
       ?? (department.buh ? 'BUH ' + department.buh.id : null),
   }));
-  return { subscriptions: rows.map(row => ({ ...purchaseEvidence(row), historical: row.status === 'archived' })), departments };
+  const [users, pools, seats] = await Promise.all([
+    loadUserAllocations(db, rows.filter(row => !Number(row.isDemo))),
+    db('subscription_license_pools').where('status', 'active').groupBy('subscription_id')
+      .select('subscription_id as id').sum('purchased_quantity as purchased'),
+    db('license_allocations').groupBy('subscription_id').select('subscription_id as id', db.raw('COUNT(*) AS everAssigned'),
+      db.raw("SUM(status IN ('allocated', 'pending')) AS openSeats")),
+  ]);
+  const poolById = new Map(pools.map(row => [Number(row.id), Number(row.purchased)]));
+  const seatsById = new Map(seats.map(row => [Number(row.id), row]));
+  return { subscriptions: rows.map(row => {
+    const id = Number(row.id);
+    const demo = Boolean(Number(row.isDemo));
+    const userAllocation = publicUserAllocation(users.get(id));
+    const seat = seatsById.get(id);
+    const hasSeats = Number(seat?.everAssigned ?? 0) > 0;
+    // Without a saved rule: assigned seats, else the users recorded on the subscription, else nothing yet.
+    const allocationBasis = demo ? null : hasSeats ? 'seats' : userAllocation ? 'users' : poolById.has(id) ? 'seats' : null;
+    return { ...purchaseEvidence(row), historical: row.status === 'archived', ...(userAllocation && { userAllocation }),
+      allocationBasis, purchasedSeats: poolById.get(id) ?? null, assignedSeats: Number(seat?.openSeats ?? 0) };
+  }), departments };
 }
 
 async function ensureConfigurable(db, subscription) {
@@ -498,9 +518,15 @@ function createCostAllocationService({
         const { importedEstimate, unverifiedEstimate, isDemo, departmentId } = await readSubscription(trx, id, { includeEstimate: true });
         const rules = await rulesFor(trx, id);
         const preview = await calculator(trx, id, month, rules);
+        // For the month in progress, a separate full-month view that assumes today's seats for the remaining days.
+        // The recorded preview above, posting and reports never use it.
+        const projected = await calculator(trx, id, month, rules, { projectRemainingDays: true });
+        const projection = projected.issues?.some(issue => issue.code === 'PROJECTED_FROM_TODAY')
+          ? { totals: projected.totals, rollups: attributionRollups(projected.lines), asOf: projected.seatSnapshot?.asOf ?? null }
+          : null;
         const shown = displayedPlanningEstimate({ importedEstimate, unverifiedEstimate });
         const estimatePreview = shown && await unverifiedEstimatePreview(trx, shown, { month, rules, owningDepartmentId: departmentId });
-        return { ...preview, isDemo, ...(importedEstimate && { importedEstimate }),
+        return { ...preview, isDemo, ...(projection && { projection }), ...(importedEstimate && { importedEstimate }),
           ...(estimatePreview && { unverifiedEstimate: estimatePreview }), assumptions: previewAssumptions,
           rollups: attributionRollups(preview.lines), postingStatus: 'approval_required' };
       }, { readOnly: true }));

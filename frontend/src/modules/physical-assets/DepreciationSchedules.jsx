@@ -25,10 +25,10 @@ function SchedulePeriods({ schedule, preview }) {
     </section>;
 }
 
-function ScheduleFacts({ schedule, preview }) {
+function ScheduleFacts({ schedule, preview, estimate }) {
     return <AssetFacts entries={[
         ['Asset', [schedule.assetCode, schedule.assetName].filter(Boolean).join(' · ')], ['Policy', schedule.policyName],
-        ['Capitalized cost', money(schedule.depreciableCost, schedule.currency)], ['Residual value', money(schedule.residualValue, schedule.currency)],
+        [estimate ? 'Purchase cost (estimate)' : 'Capitalized cost', money(schedule.depreciableCost, schedule.currency)], ['Residual value', money(schedule.residualValue, schedule.currency)],
         ['Useful life', schedule.usefulLifeMonths + ' months'], ['Frequency', titleLabel(schedule.frequency)],
         ['Start date', schedule.startDate], ['End date', schedule.endDate],
         ...(!preview ? [
@@ -48,7 +48,10 @@ function ScheduleDraft({ api, report, onClose, onSaved }) {
         && (policy.categoryId == null || String(policy.categoryId) === String(asset?.categoryId)));
     const selectedPolicy = policies.find(policy => String(policy.id) === fields.policyId);
     const assets = report.assets.map(row => ({ id: row.id, name: [row.assetCode, row.assetName].filter(Boolean).join(' · ') }));
-    const hasBasis = asset?.capitalizationStatus === 'capitalized' && asset.capitalizedCost != null && asset.currency;
+    const capitalized = asset?.capitalizationStatus === 'capitalized';
+    // Assets not yet capitalized can still be previewed from the purchase cost; only capitalized assets can be saved.
+    const basis = capitalized ? asset.capitalizedCost : asset?.purchaseCost;
+    const hasBasis = basis != null && Boolean(asset?.currency);
     const canCalculate = hasBasis && fields.policyId && fields.startDate;
     const input = { assetId: Number(fields.assetId), policyId: Number(fields.policyId), startDate: fields.startDate };
 
@@ -58,6 +61,11 @@ function ScheduleDraft({ api, report, onClose, onSaved }) {
         if (name === 'assetId') {
             const selected = report.assets.find(row => String(row.id) === value);
             setFields({ assetId: value, policyId: '', startDate: selected?.depreciationStartDate ?? '' });
+        } else if (name === 'policyId' && !asset?.depreciationStartDate) {
+            // Default to the earliest date the policy and the purchase date both allow.
+            const effective = report.policies.find(policy => String(policy.id) === value)?.effectiveDate;
+            const earliest = [asset?.purchaseDate, effective].filter(Boolean).sort().at(-1);
+            setFields({ ...fields, policyId: value, startDate: fields.startDate || (earliest ?? '') });
         } else setFields({ ...fields, [name]: value });
     }
 
@@ -78,16 +86,19 @@ function ScheduleDraft({ api, report, onClose, onSaved }) {
                     readOnly={Boolean(asset?.depreciationStartDate)} disabled={action.pending}
                     onChange={event => change('startDate', event.currentTarget.value)}/>
             </AssetFormSection>
-            {asset && <AssetFacts entries={[[ 'Capitalized cost', money(asset.capitalizedCost, asset.currency) ]]}/>}
-            {asset && !hasBasis && <p role="status">This asset needs a validated capitalized cost and currency.</p>}
-            {asset && !policies.length && <p role="status">No depreciation policy applies to this asset category.</p>}
+            {asset && <AssetFacts entries={[[ capitalized ? 'Capitalized cost' : 'Purchase cost', money(basis, asset.currency) ]]}/>}
+            {asset && !hasBasis && <p role="status">Record the purchase cost and currency of this asset first.</p>}
+            {asset && hasBasis && !capitalized && <p role="status">{asset.capitalizationStatus === 'pending'
+                ? 'Estimate from the purchase cost. To save a schedule, first capitalize this asset under Asset capitalization.'
+                : 'Estimate from the purchase cost. This asset is not capitalized, so its schedule cannot be saved.'}</p>}
+            {asset && !policies.length && <p role="status">No depreciation policy applies to this asset category. Add one under Depreciation policies.</p>}
             {preview && selectedPolicy?.status === 'draft' && <p role="status">Approve the policy before saving a schedule.</p>}
             {action.error && <p role="alert" className="asset-ops-error">{action.error}</p>}
             <div className="admin-records-actions">
                 <button type="submit" className="asset-button" disabled={!canCalculate || action.pending}>
                     {action.pending ? 'Working…' : 'Calculate preview'}
                 </button>
-                {preview && selectedPolicy?.status === 'approved' && report.actions?.manage && <button type="button"
+                {preview && capitalized && selectedPolicy?.status === 'approved' && report.actions?.manage && <button type="button"
                     className="asset-button asset-button--primary" disabled={action.pending}
                     onClick={() => void action.run(() => api.createSchedule(input), onSaved)}>Save schedule</button>}
                 <button type="button" className="asset-button" onClick={close} disabled={action.pending}>Cancel</button>
@@ -95,7 +106,7 @@ function ScheduleDraft({ api, report, onClose, onSaved }) {
         </form>
         {preview && <>
             <p>Estimated values for review.</p>
-            <ScheduleFacts schedule={preview} preview/>
+            <ScheduleFacts schedule={preview} preview estimate={!capitalized}/>
             <SchedulePeriods schedule={preview} preview/>
         </>}
     </AssetDialog>;

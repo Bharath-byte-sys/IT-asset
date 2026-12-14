@@ -12,6 +12,7 @@ const { currentFinancialRecord } = require('../subscriptions/subscription-financ
 const { sortReportRows } = require('./report-sort.js');
 const { labelCollation } = require('../organization/buh-name.js');
 const { endOfDay, historicalPoolQuery, withPricingOn } = require('./license-report-history.js');
+const { holderNameSql } = require('../licenses/license-holder-schema.js');
 
 const commonFields = [
   's.id as subscriptionId', 's.subscription_name as subscriptionName', 's.status as subscriptionStatus',
@@ -253,7 +254,7 @@ function matchingAllocations(db, filters, event) {
 
 function allocationRows(db, query, event, safeBuh) {
   const rows = query.select(...commonFields, 'a.id as allocationId', 'pool.id as poolId', 'a.seat_number as seatNumber',
-    'e.id as employeeId', 'e.full_name as employeeName', 'a.buh_id as buhId', 'a.division_id as divisionId',
+    'e.id as employeeId', db.raw(holderNameSql() + ' AS employeeName'), 'a.buh_id as buhId', 'a.division_id as divisionId',
     'a.department_id as departmentId', 'a.division_name as divisionName', 'a.department_name as departmentName',
     db.raw('?? AS buhName', [safeBuh('a.buh_id', 'a.buh_name')]),
     db.raw('?? AS isDemo', [demoCondition(db, { indexBySubscription: true })]));

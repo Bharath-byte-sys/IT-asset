@@ -230,6 +230,23 @@ test('the preview preserves organization-history gaps and future seat days witho
   assert.deepEqual(result.issues.map(issue => issue.code), ['ORGANIZATION_HISTORY_UNAVAILABLE', 'SEAT_HISTORY_UNAVAILABLE']);
 });
 
+test('without a saved rule, assigned seats allocate the cost; only the live preview projects today\'s seats to month end', () => {
+  const fixed = { ...period, pricingModel: 'fixed', quantity: 5 };
+  const options = { periods: [fixed], rules: [], defaultBasis: 'seats', asOf: '2026-12-10',
+    ...datedPool(5, rows([[engineering, 2], [it, 1]])) };
+  const recorded = calculateCostAllocationPreview({ subscription, month, organizations, ...options });
+  assert.deepEqual(recorded.lines.filter(line => line.bucket === 'allocated').map(line => line.method), ['license_based', 'license_based']);
+  assert.equal(recorded.totals[0].allocatedAmount, '3225.81');
+  assert.equal(recorded.totals[0].unattributedAmount, '6774.19');
+  assert.ok(!recorded.issues.some(issue => issue.code === 'PROJECTED_FROM_TODAY'));
+
+  const live = calculateCostAllocationPreview({ subscription, month, organizations, ...options, projectRemainingDays: true });
+  assert.deepEqual(allocated(live), [['Engineering', '6666.67'], ['IT', '3333.33']]);
+  assert.equal(live.totals[0].unattributedAmount, '0.00');
+  assert.ok(live.totals[0].reconciled);
+  assert.deepEqual(live.issues.map(issue => issue.code), ['PROJECTED_FROM_TODAY']);
+});
+
 test('overlapping rules and missing or invalid configurations flag issues while keeping recognized cost reconciled', () => {
   const fixed = { ...period, pricingModel: 'fixed' };
   const rule = book('percentage', { targets: [{ departmentId: 1, percentage: '99' }] });

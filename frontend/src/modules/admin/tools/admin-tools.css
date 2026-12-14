@@ -31,8 +31,7 @@
   letter-spacing: -.015em;
 }
 
-.admin-tools__panel-header p,
-.admin-tools__settings-notice p {
+.admin-tools__panel-header p {
   margin: 4px 0 0;
   color: var(--ui-muted);
   font-size: .875rem;
@@ -160,63 +159,10 @@
   flex: none;
 }
 
-.admin-tools__settings-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 205px), 1fr));
-  gap: 14px;
-}
-
 .admin-tools__table code {
   color: var(--ui-muted);
   overflow-wrap: anywhere;
   font-size: .8125rem;
-}
-
-.admin-tools__settings-notice {
-  display: flex;
-  align-items: flex-start;
-  gap: 11px;
-  padding: 14px var(--tool-padding-inline);
-  border: 1px solid var(--ui-border);
-  border-radius: var(--ui-radius);
-  background: var(--ui-accent-soft);
-}
-
-.admin-tools__settings-notice > svg {
-  color: var(--ui-accent);
-  flex: none;
-}
-
-.admin-tools__settings-grid {
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 245px), 1fr));
-}
-
-.admin-tools__settings-card {
-  padding: clamp(14px, 2vw, 18px);
-}
-
-.admin-tools__settings-heading {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.admin-tools__settings-card ul {
-  margin: 14px 0 0;
-  padding: 0;
-  list-style: none;
-}
-
-.admin-tools__settings-card li {
-  padding: 10px 0;
-  border-top: 1px solid var(--ui-border);
-  color: var(--ui-muted);
-  font-size: .875rem;
-  line-height: 1.5;
-}
-
-.admin-tools__settings-card li:last-child {
-  padding-bottom: 0;
 }
 
 .notification-settings form { padding: 0 var(--tool-padding-inline) 20px; border-top: 1px solid var(--ui-border); }

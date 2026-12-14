@@ -68,8 +68,18 @@ function groupRuleSets(rows) {
   return [...bySet.values()];
 }
 
+// Rule sets withdrawn so the cost follows assigned seats. Saved rules cannot be deleted and can be closed only once,
+// so a withdrawn rule keeps its first day; the audited withdrawal (cost_allocation / rule_closed with
+// nextBasis assigned_seats) removes it from every calculation and list.
+function withdrawnRuleSets(db) {
+  return db('audit_logs').where({ module: 'cost_allocation', action: 'rule_closed' })
+    .whereRaw("JSON_UNQUOTE(JSON_EXTRACT(new_values, '$.nextBasis')) = 'assigned_seats'")
+    .whereRaw("JSON_EXTRACT(new_values, '$.ruleSetId') IS NOT NULL")
+    .select(db.raw("JSON_UNQUOTE(JSON_EXTRACT(new_values, '$.ruleSetId'))"));
+}
+
 function ruleRows(db) {
-  return db(rulesTable).whereNotNull('rule_set_id')
+  return db(rulesTable).whereNotNull('rule_set_id').whereNotIn('rule_set_id', withdrawnRuleSets(db))
     .select('rule_set_id as id', 'allocation_method as method', 'department_id as departmentId',
       'allocation_percentage as percentage', 'manual_amount as amount', 'manual_currency as currency',
       'finance_classification as financeClassification', 'created_by as createdBy', 'created_at as createdAt',
@@ -142,6 +152,7 @@ async function readSampleOverview(db, subscriptionIds, month) {
 async function prepareRule(db, subscriptionId, input) {
   const { effectiveFrom, effectiveTo, supersedeCurrent } = input;
   const overlaps = db(rulesTable).where('subscription_id', subscriptionId)
+    .where(builder => builder.whereNull('rule_set_id').orWhereNotIn('rule_set_id', withdrawnRuleSets(db)))
     .where(builder => builder.whereNull('effective_to').orWhere('effective_to', '>=', effectiveFrom));
   if (effectiveTo) overlaps.where('effective_from', '<=', effectiveTo);
 
