@@ -129,6 +129,18 @@ function CapacityBar({ assigned, pending, available }) {
     </div>;
 }
 
+// Organization-wide subscriptions have no named users, so they show no percentage.
+function recordNoteLabel({ recordNote }) {
+    return recordNote === 'organization_wide' ? 'Organization-wide' : null;
+}
+
+// For seats counted from the subscription's recorded users (none assigned in Licenses yet).
+function recordedUsersHint({ recordNote, recordedUsers, purchased }) {
+    if (recordNote !== 'from_records') return null;
+    return formatDashboardCount(recordedUsers) + (recordedUsers === 1 ? ' user' : ' users') + ' recorded on the subscription'
+        + (recordedUsers > purchased ? ' for ' + formatDashboardCount(purchased) + ' seats' : '');
+}
+
 function LicenseUtilization({ license, destinations }) {
     const { assigned, pending, available, purchased, utilization, items = [] } = license ?? {};
     const restricted = license?.status === 'forbidden' || assigned == null;
@@ -153,9 +165,11 @@ function LicenseUtilization({ license, destinations }) {
                     {rows.items.map(item => <li key={item.subscriptionId}>
                         <div className="admin-overview__bar-label">
                             <span>{item.subscriptionName}</span>
-                            <strong>{licensePercentageLabel(item.utilization, item.purchased) ?? 'Unavailable'}</strong>
+                            <strong>{recordNoteLabel(item) ?? licensePercentageLabel(item.utilization, item.purchased) ?? 'Unavailable'}</strong>
                         </div>
-                        <CapacityBar assigned={item.assigned} pending={item.pending} available={item.available}/>
+                        {recordedUsersHint(item) && <small className="admin-overview__record-hint">{recordedUsersHint(item)}</small>}
+                        {item.recordNote !== 'organization_wide'
+                            && <CapacityBar assigned={item.assigned} pending={item.pending} available={item.available}/>}
                     </li>)}
                 </ul>
                 <Pagination pagination={rows} label="License utilization pages"/>

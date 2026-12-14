@@ -186,3 +186,10 @@
   .dashboard-header-actions { gap: 6px; }
   .dashboard-header-actions :is(a, .dashboard-secondary) { gap: 6px; padding-inline: 9px; }
 }
+
+.admin-overview__record-hint {
+    display: block;
+    margin: 0 0 0.25rem;
+    color: var(--text-muted, #64748b);
+    font-size: 0.75rem;
+}

@@ -1,5 +1,6 @@
 'use strict';
 const { officialOnly } = require('../finance/financial-data-class.js');
+const { entriesOf } = require('../cost-allocation/subscription-user-allocation.js');
 
 const { demoCondition, subscriptionScope } = require('../finance/financial-read.service.js');
 const { verifiedDashboardFixturePeriods } = require('../finance/dashboard-fixture-finance.js');
@@ -113,6 +114,22 @@ function summarizePoolRows(rows) {
   return seatRollup(totals.purchased, totals.assigned, totals.occupied);
 }
 
+// A subscription with no seat assigned in Licenses yet, but whose saved records name its users: those users are
+// counted as using its seats (at most the purchased seats). A subscription recorded only for the whole organization
+// ("Org / Org") has no named users, so it is shown as organization-wide and left out of the overall percentage.
+function recordedSeatUse(internalNotes, seats) {
+  if (seats.assigned > 0 || seats.pending > 0) return null;
+  const entries = entriesOf(internalNotes);
+  if (!entries.length) return null;
+  const organization = value => String(value ?? '').trim().toLowerCase() === 'org';
+  const people = entries.filter(entry => !(organization(entry.division) && organization(entry.department))).length;
+  if (!people) return { recordNote: 'organization_wide', utilization: null };
+  const inUse = Math.min(people, seats.purchased);
+  return { recordNote: 'from_records', recordedUsers: people, assigned: inUse,
+    available: seats.purchased - inUse,
+    utilization: calculateLicenseSeatMetrics(seats.purchased, inUse).utilizationPercentage };
+}
+
 async function readItDashboardSeats(db, subscriptionIds) {
   const rows = await readOperationalPoolMetrics(db, { subscriptionIds });
   const bySubscription = new Map();
@@ -121,11 +138,22 @@ async function readItDashboardSeats(db, subscriptionIds) {
     group.rows.push(pool);
     bySubscription.set(pool.subscriptionId, group);
   }
+  const unassigned = [...bySubscription].filter(([, group]) => group.rows.every(pool => !pool.assignedSeats)).map(([id]) => id);
+  const notes = new Map(unassigned.length
+    ? (await db('subscriptions').whereIn('id', unassigned).select('id', 'internal_notes as internalNotes'))
+      .map(row => [Number(row.id), row.internalNotes])
+    : []);
   const items = [...bySubscription].map(([subscriptionId, group]) => {
     const { unallocatedPercentage: _unallocated, ...seats } = summarizePoolRows(group.rows);
-    return { subscriptionId, subscriptionName: group.subscriptionName, ...seats };
+    return { subscriptionId, subscriptionName: group.subscriptionName, ...seats,
+      ...recordedSeatUse(notes.get(Number(subscriptionId)), seats) };
   }).sort((a, b) => a.subscriptionName.localeCompare(b.subscriptionName) || a.subscriptionId - b.subscriptionId);
-  return { totals: summarizePoolRows(rows), items };
+  // Overall: assigned seats plus recorded users; organization-wide subscriptions are not counted.
+  const counted = items.filter(item => item.recordNote !== 'organization_wide');
+  const totals = seatRollup(counted.reduce((sum, item) => sum + item.purchased, 0),
+    counted.reduce((sum, item) => sum + item.assigned, 0),
+    counted.reduce((sum, item) => sum + item.assigned + item.pending, 0));
+  return { totals, items };
 }
 
 module.exports = {
