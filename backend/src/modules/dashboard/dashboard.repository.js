@@ -26,7 +26,7 @@ async function loadManagerSummary(database = getDatabase) {
     const domainCategory = 'Domain Registration';
     const totals = await operationalSubscriptions(db('subscriptions as s'))
       .join('products as p', join => join.on('p.id', 's.product_id').andOn('p.vendor_id', 's.vendor_id'))
-      .join('product_categories as pc', 'pc.id', 'p.category_id')
+      .leftJoin('product_categories as pc', 'pc.id', 'p.category_id')
       .first(
         db.raw('COUNT(*) AS subscriptionsTotal'),
         db.raw('COUNT(CASE WHEN s.status = ? THEN 1 END) AS subscriptionsDraft', ['draft']),

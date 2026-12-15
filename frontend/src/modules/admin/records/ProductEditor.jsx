@@ -48,7 +48,7 @@ function ProductForm({ product, categories, licenseTypes, saving, onSave, onCanc
         const payload = {
             productName: fields.productName.trim(),
             vendorId: Number(fields.vendorId),
-            categoryId: Number(fields.categoryId),
+            categoryId: fields.categoryId ? Number(fields.categoryId) : null,
             description: optional(fields.description),
             productWebsite: optional(fields.productWebsite),
             defaultBillingType: optional(fields.defaultBillingType),
@@ -77,9 +77,9 @@ function ProductForm({ product, categories, licenseTypes, saving, onSave, onCanc
                         setVendor(item);
                         setFields(current => ({ ...current, vendorId: String(item?.id ?? '') }));
                     }}/>
-                <label>Product Category<select name="categoryId" required disabled={categoryLocked}
+                <label>Product Category<select name="categoryId" disabled={categoryLocked}
                     value={fields.categoryId} onChange={update}>
-                    <option value="">Select category</option>
+                    <option value="">No category</option>
                     {categoryOptions.map(category => <option key={category.id} value={category.id}>
                         {category.categoryName}{category.status === 'inactive' ? ' (Inactive)' : ''}
                     </option>)}

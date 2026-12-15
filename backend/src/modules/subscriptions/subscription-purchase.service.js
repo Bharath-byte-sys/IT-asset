@@ -206,7 +206,7 @@ async function prepareOpeningPurchase(db, id, purchase, { demo = false, original
   }
   if (expectedStatus === 'draft') await assertNoPendingStatusChange(db, id);
 
-  const catalog = await db('products as p').join('product_categories as category', 'category.id', 'p.category_id')
+  const catalog = await db('products as p').leftJoin('product_categories as category', 'category.id', 'p.category_id')
     .join('vendors as v', 'v.id', 'p.vendor_id')
     .where({ 'p.id': subscription.productId, 'v.id': subscription.vendorId, 'p.status': 'active', 'v.status': 'active' })
     .first('category.category_name as name', ...(forApproval ? ['v.vendor_name as vendorName', 'p.product_name as productName'] : [])).forShare();

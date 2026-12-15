@@ -488,9 +488,19 @@ test('product write routes persist the category ID and surface protected or inac
   await expectError(await write('/products', 'POST', { ...product, categoryId: '4' }), 409, 'INACTIVE_PRODUCT_CATEGORY');
   await expectError(await write('/products/11', 'PUT', { categoryId: '1' }), 409, 'DOMAIN_CATEGORY_PROTECTED');
   await expectError(await write('/products/11', 'PUT', { defaultLicenseTypeId: 0 }), 400, 'INVALID_PRODUCT_LICENSE_TYPE_ID');
-  assert.deepEqual(attempted.map(fields => fields.category_id), [2, 3, 4, 1]);
-  assert.deepEqual(attempted.map(fields => fields.default_license_type_id), [8, null, 8, undefined]);
-  assert.equal(audits.length, 4);
+  const uncategorized = await write('/products', 'POST', { productName: 'Fixture uncategorized', vendorId: 3 });
+  assert.equal(uncategorized.status, 201);
+  assert.equal((await uncategorized.json()).item.categoryId, null);
+  const cleared = await write('/products/11', 'PUT', { categoryId: null });
+  assert.equal(cleared.status, 200);
+  assert.equal((await cleared.json()).item.categoryId, null);
+  assert.equal((await write('/products/11', 'PUT', { productName: 'Renamed' })).status, 200);
+  await expectError(await write('/products', 'POST', { productName: ' ', vendorId: 3 }), 400, 'INVALID_PRODUCT');
+  await expectError(await write('/products', 'POST', { productName: 'Fixture no vendor' }), 400, 'INVALID_VENDOR_ID');
+  await expectError(await write('/products/11', 'PUT', { categoryId: 0 }), 400, 'INVALID_PRODUCT_CATEGORY_ID');
+  assert.deepEqual(attempted.map(fields => fields.category_id), [2, 3, 4, 1, null, null, undefined]);
+  assert.deepEqual(attempted.map(fields => fields.default_license_type_id), [8, null, 8, undefined, undefined, undefined, undefined]);
+  assert.equal(audits.length, 7);
   assert.ok(audits.every(audit => audit.actorUserId === '1' && typeof audit.ipAddress === 'string'));
 });
 
@@ -546,6 +556,7 @@ test('repository safeguards protect subscription classification and preserve exi
   await assert.rejects(() => repository.updateProductCategoryStatus(1, 'inactive'), protectedCategory);
   await assert.rejects(() => repository.updateProduct(11, { category_id: 1 }), protectedCategory);
   await assert.rejects(() => repository.updateProduct(12, { category_id: 2 }), protectedCategory);
+  await assert.rejects(() => repository.updateProduct(12, { category_id: null }), protectedCategory);
 
   const inactive = { code: 'INACTIVE_PRODUCT_CATEGORY' };
   await assert.rejects(() => repository.updateProduct(11, { category_id: 3 }), inactive);

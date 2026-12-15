@@ -64,7 +64,7 @@ function VendorDetails({ vendor }) {
                     <strong>{product.productName}</strong>
                     <p>{vendorText(product.categoryName)} · {statusLabel(product.status)}</p>
                 </li>)}
-            </ul> : <p>No products yet. Edit this vendor to add one, so it appears in Products and Product Categories.</p>}
+            </ul> : <p>No products yet. Edit this vendor to add a product.</p>}
         </section>
         <section>
             <h3>Subscriptions</h3>
@@ -182,17 +182,16 @@ function initialFields(vendor, contact) {
     };
 }
 
-// A vendor's products are separate records, so Products and Product Categories show a vendor only after a product is saved.
-function VendorProductFields({ existing, fields, update, categories, required }) {
+function VendorProductFields({ existing, fields, update, categories }) {
     return <fieldset className="vendor-product-fields vendor-editor-wide">
         <legend>{existing ? 'Add a product for this vendor (optional)' : 'Product from this vendor (optional)'}</legend>
-        <label>Product Name<input name="productName" value={fields.productName} onChange={update} maxLength={255} required={required}/></label>
-        <label>Product Category<select name="categoryId" value={fields.categoryId} onChange={update} required={required}
+        <label>Product Name<input name="productName" value={fields.productName} onChange={update} maxLength={255}/></label>
+        <label>Product Category<select name="categoryId" value={fields.categoryId} onChange={update}
             disabled={!categories.length}>
-            <option value="">Select category</option>
+            <option value="">No category</option>
             {categories.map(category => <option key={category.id} value={category.id}>{category.categoryName}</option>)}
         </select></label>
-        <p>Saved to Products and counted in the chosen Product Category. Leave both blank to save the vendor only.</p>
+        <p>Enter a product name to add a product. You can assign its category later.</p>
     </fieldset>;
 }
 
@@ -206,7 +205,6 @@ function VendorEditor({ vendor, directoryVendors, saving, save, close, onVendorS
     // Set when the vendor was saved but its product was not, so a retry saves only the product.
     const savedVendorId = useRef(null);
     const [vendorSaved, setVendorSaved] = useState(false);
-    const productEntered = Boolean(product.productName.trim() || product.categoryId);
     const contactFields = ['contactName', 'contactEmail', 'contactPhone'];
     const update = ({ target }) => setFields(current => ({ ...current, [target.name]: target.value }));
     const optional = value => value.trim() || null;
@@ -231,7 +229,7 @@ function VendorEditor({ vendor, directoryVendors, saving, save, close, onVendorS
             if (!controller.signal.aborted) setCategories(items.filter(category => category.status === 'active'));
         }, error => {
             if (!controller.signal.aborted && !handleSessionError(error)) {
-                setError('Could not load product categories. You can save the vendor now and add its product later.');
+                setError('Could not load product categories. You can still save a product without a category.');
             }
         });
         return () => controller.abort();
@@ -255,11 +253,11 @@ function VendorEditor({ vendor, directoryVendors, saving, save, close, onVendorS
             return;
         }
         const productName = product.productName.trim();
-        if (productEntered && (!productName || !product.categoryId)) {
-            setError('Enter both the product name and its category, or leave both blank.');
+        if (vendorSaved && !productName) {
+            setError('Enter a product name or close this dialog.');
             return;
         }
-        if (productEntered && fields.status !== 'active') {
+        if (productName && fields.status !== 'active') {
             setError('Set the vendor to Active to add a product.');
             return;
         }
@@ -298,18 +296,22 @@ function VendorEditor({ vendor, directoryVendors, saving, save, close, onVendorS
         void save(async () => {
             if (savedVendorId.current == null) {
                 const { id } = await saveVendor();
-                if (!productEntered) return;
+                if (!productName) return;
                 savedVendorId.current = id;
                 onVendorSaved();
             }
             try {
-                await vendorApi.addProduct({ productName, vendorId: Number(savedVendorId.current), categoryId: Number(product.categoryId) });
+                await vendorApi.addProduct({
+                    productName,
+                    vendorId: Number(savedVendorId.current),
+                    categoryId: product.categoryId ? Number(product.categoryId) : null,
+                });
             } catch (error) {
                 setVendorSaved(true);
                 error.message = 'The vendor is saved, but the product is not. ' + error.message;
                 throw error;
             }
-        }, productEntered ? 'Vendor and product saved.' : 'Vendor saved.');
+        }, productName ? 'Vendor and product saved.' : 'Vendor saved.');
     }
 
     return <form className="vendor-editor" onSubmit={submit} onInvalidCapture={event => {
@@ -350,7 +352,7 @@ function VendorEditor({ vendor, directoryVendors, saving, save, close, onVendorS
             </details>
         </fieldset>
         <fieldset className="vendor-editor-fields" disabled={saving}>
-            <VendorProductFields existing={Boolean(vendor)} fields={product} categories={categories} required={productEntered || vendorSaved}
+            <VendorProductFields existing={Boolean(vendor)} fields={product} categories={categories}
                 update={({ target }) => setProduct(current => ({ ...current, [target.name]: target.value }))}/>
         </fieldset>
         <div className="admin-records-actions vendor-editor-actions">

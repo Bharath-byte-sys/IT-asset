@@ -100,7 +100,7 @@ async function readSnapshot(db) {
     vendors: await db('vendors').select('id', 'vendor_name', 'vendor_code', 'status'),
     categories: await db('product_categories').select('id', 'category_name', 'status'),
     licenseTypes: await db('license_types').select('id', 'code', 'name', 'status'),
-    products: await db('products as p').join('product_categories as c', 'c.id', 'p.category_id')
+    products: await db('products as p').leftJoin('product_categories as c', 'c.id', 'p.category_id')
       .select('p.id', 'p.vendor_id', 'p.product_name', 'p.status', 'c.category_name'),
     departments: await db('departments as d').leftJoin('divisions as v', 'v.id', 'd.division_id').leftJoin('buh_master as b', 'b.id', 'v.buh_id')
       .select('d.id', 'd.department_name', 'd.status', 'd.archived_at', 'v.id as division_id', 'v.division_name',

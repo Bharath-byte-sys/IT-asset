@@ -276,7 +276,7 @@ function readSetupSubscriptions(db) {
   return db('subscriptions as s').whereIn('s.status', setupStatuses)
     .join('vendors as v', 'v.id', 's.vendor_id')
     .join('products as p', join => join.on('p.id', 's.product_id').andOn('p.vendor_id', 's.vendor_id'))
-    .join('product_categories as category', 'category.id', 'p.category_id')
+    .leftJoin('product_categories as category', 'category.id', 'p.category_id')
     .leftJoin('subscription_terms as t', join => join.on('t.subscription_id', 's.id')
       .andOn(db.raw("TRIM(t.status) = 'current'")))
     .select(...subscriptionRevisionFields, 'v.vendor_name as vendorName', 'p.product_name as productName',
@@ -499,7 +499,7 @@ function createLicenseSetupService(database = getDatabase) {
         if (!hasConfirmedQuantity) {
           if (body.verified !== true) throw invalid('Confirm the purchased quantity against the purchase records.');
           const catalog = await db('products as p')
-            .join('product_categories as category', 'category.id', 'p.category_id')
+            .leftJoin('product_categories as category', 'category.id', 'p.category_id')
             .where({ 'p.id': subscription.productId, 'p.vendor_id': subscription.vendorId })
             .first('category.category_name as productCategory').forShare();
           const review = reviewSubscription({ ...subscription, ...catalog });

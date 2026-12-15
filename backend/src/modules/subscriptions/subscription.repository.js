@@ -152,8 +152,12 @@ function linkedCatalog(db) {
 
 function scopeCategory(query, { domainOnly, nonDomainOnly } = {}, categoryColumn = 'p.category_id') {
   if (!domainOnly && !nonDomainOnly) return query;
-  return query.innerJoin('product_categories as pc', 'pc.id', categoryColumn)
-    .where('pc.category_name', domainOnly ? '=' : '<>', 'Domain Registration');
+  if (domainOnly) {
+    return query.innerJoin('product_categories as pc', 'pc.id', categoryColumn)
+      .where('pc.category_name', 'Domain Registration');
+  }
+  return query.leftJoin('product_categories as pc', 'pc.id', categoryColumn)
+    .where(category => category.whereNull(categoryColumn).orWhere('pc.category_name', '<>', 'Domain Registration'));
 }
 
 // Subscription-row variant. Retired SAMPLE domains stay archived for their immutable approval history but never

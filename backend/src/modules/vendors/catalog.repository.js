@@ -22,7 +22,7 @@ function forVendor(query, column, vendorId) {
 function products(db, vendorId) {
   return forVendor(db('products as p')
     .innerJoin('vendors as v', 'v.id', 'p.vendor_id')
-    .innerJoin('product_categories as c', 'c.id', 'p.category_id')
+    .leftJoin('product_categories as c', 'c.id', 'p.category_id')
     .leftJoin('license_types as lt', 'lt.id', 'p.default_license_type_id')
     .select('p.id', 'p.product_name as productName', 'p.vendor_id as vendorId',
       'v.vendor_name as vendorName', 'p.category_id as categoryId', 'c.category_name as categoryName',
@@ -116,19 +116,21 @@ async function changeCategory(trx, id, fields, audit) {
 }
 
 async function checkProductLinks(trx, fields, existing) {
-  const currentCategoryId = existing ? Number(existing.category_id) : undefined;
-  const categoryId = fields.category_id ?? currentCategoryId;
+  const currentCategoryId = existing?.category_id == null ? null : Number(existing.category_id);
+  const categoryId = Object.hasOwn(fields, 'category_id') ? fields.category_id : currentCategoryId;
   let crossesDomainCategory = false;
   if (categoryId !== currentCategoryId) {
-    const ids = existing ? [currentCategoryId, categoryId] : [categoryId];
+    const ids = [currentCategoryId, categoryId].filter(id => id !== null);
     // Hold the assignment through commit so a concurrent status change or rename cannot bypass it.
     const categories = await trx('product_categories').whereIn('id', ids)
       .select('id', 'status', categoryProtection(trx)).orderBy('id').forShare();
     const selected = categories.find(row => Number(row.id) === categoryId);
-    if (!selected) throw catalogError('PRODUCT_CATEGORY_NOT_FOUND');
-    if (selected.status !== 'active') throw catalogError('INACTIVE_PRODUCT_CATEGORY');
+    if (categoryId !== null) {
+      if (!selected) throw catalogError('PRODUCT_CATEGORY_NOT_FOUND');
+      if (selected.status !== 'active') throw catalogError('INACTIVE_PRODUCT_CATEGORY');
+    }
     const previous = categories.find(row => Number(row.id) === currentCategoryId);
-    crossesDomainCategory = Boolean(existing) && Number(previous?.isProtected) !== Number(selected.isProtected);
+    crossesDomainCategory = (Number(previous?.isProtected) === 1) !== (Number(selected?.isProtected) === 1);
   }
 
   const currentVendorId = existing ? Number(existing.vendor_id) : undefined;

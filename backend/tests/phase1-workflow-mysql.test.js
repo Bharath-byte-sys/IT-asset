@@ -119,6 +119,35 @@ async function setClock(db, date) {
   assert.equal(today, date);
 }
 
+async function verifyOptionalProductCategory(db, admin) {
+  const catalog = createCatalogService(createCatalogRepository(() => db));
+  const audit = { actorUserId: admin.id };
+  const vendorName = 'Fixture Optional Category Vendor';
+  const categories = await catalog.listProductCategories({});
+  const vendor = await catalog.createVendor({ vendorName }, audit);
+  assert.deepEqual(vendor.products, []);
+  assert.deepEqual(await catalog.listProducts(vendor.id), []);
+  assert.deepEqual(await catalog.listProductCategories({}), categories);
+  assert.deepEqual((await catalog.vendorChoices({ choices: 'active', q: vendorName })).items, [{ id: vendor.id, vendorName }]);
+
+  const product = await catalog.createProduct({ productName: 'Fixture Optional Category Product', vendorId: vendor.id }, audit);
+  assert.equal(product.categoryId, null);
+  assert.equal(product.categoryName, null);
+  assert.equal((await catalog.getProduct(product.id)).id, product.id);
+  assert.deepEqual((await catalog.listProducts(vendor.id)).map(item => item.id), [product.id]);
+
+  const renamed = await catalog.updateVendor(vendor.id, { vendorName: vendorName + ' Renamed' }, audit);
+  assert.deepEqual(renamed.products.map(item => item.id), [product.id]);
+  const category = await catalog.createProductCategory({ categoryName: 'Fixture Assigned Later' }, audit);
+  assert.equal((await catalog.updateProduct(product.id, { categoryId: category.id }, audit)).categoryId, category.id);
+  assert.equal((await catalog.updateProduct(product.id, { productName: 'Fixture Product Renamed' }, audit)).categoryId, category.id);
+  assert.equal((await catalog.getProductCategory(category.id)).productCount, 1);
+  assert.equal((await catalog.updateProduct(product.id, { categoryId: null }, audit)).categoryId, null);
+  assert.equal((await catalog.getProductCategory(category.id)).productCount, 0);
+  await assert.rejects(db('products').where({ id: product.id }).update({ category_id: category.id + 1000 }),
+    { code: 'ER_NO_REFERENCED_ROW_2' });
+}
+
 async function verifyCategoryAudit(db, admin) {
   const database = () => db;
   const catalog = createCatalogService(createCatalogRepository(database));
@@ -351,6 +380,10 @@ async function verifyWorkflow(db, fixture) {
 
   const main = await approvePurchase('Fixture shared purchase', 20, '500');
   assert.equal(main.period.total_amount, '10000.00');
+  assert.equal((await catalog.updateProduct(product.id, { categoryId: null }, audit)).categoryId, null);
+  const retained = await subscriptions.get(main.subscription.id, { userId: manager.id, nonDomainOnly: true });
+  assert.equal(retained.status, 'active');
+  assert.equal(retained.productId, product.id);
   // A department-scoped purchase needs an owner from that department.
   const { SouthOwner } = await newEmployees(db, ['SouthOwner'], South.departmentId);
   const secondary = await approvePurchase('Fixture secondary purchase', 1, '10', South.departmentId, 'INR', SouthOwner);
@@ -1005,6 +1038,8 @@ test('Phase 1 integration uses a temporary schema for the full workflow and last
       () => verifyReportPaging(db, fixture));
     await t.test('Product Category audit records normalized changes, protects Domain Registration, and rolls back failed writes',
       () => verifyCategoryAudit(db, fixture.admin));
+    await t.test('vendors and products save without a category, and edited products can link and clear one',
+      () => verifyOptionalProductCategory(db, fixture.admin));
     await t.test('bulk workbook allocation verifies boundaries, matches people, posts history, and protects the last seat',
       () => verifyBulkAllocation(db, fixture));
     await t.test('cleanup cascades only SAMPLE data and preserves OFFICIAL triggers on rollback',

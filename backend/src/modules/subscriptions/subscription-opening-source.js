@@ -30,7 +30,7 @@ function requiresImportedPurchaseApproval(subscription) {
 }
 
 function isSeatlessPurchase(category, provenance) {
-  return category === 'Domain Registration' || (category === 'Website Services'
+  return category === 'Domain Registration' || ((category == null || category === 'Website Services')
     && provenance?.recordType === 'website_tracking' && isWorkbookPurchase(provenance));
 }
 

@@ -42,7 +42,7 @@ function ledgerRows(db, dataClass = OFFICIAL) {
     .innerJoin('subscriptions as s', 's.id', 'l.subscription_id')
     .innerJoin('products as p', join => join.on('p.id', 's.product_id').andOn('p.vendor_id', 's.vendor_id'))
     .innerJoin('vendors as v', 'v.id', 's.vendor_id')
-    .innerJoin('product_categories as pc', 'pc.id', 'p.category_id')
+    .leftJoin('product_categories as pc', 'pc.id', 'p.category_id')
     .whereNotNull('m.posted_at')
     .whereRaw('CHAR_LENGTH(TRIM(m.approval_reference)) > 0');
   if (sampleDataEnabled()) return rows.where('l.data_class', dataClass).where('m.data_class', dataClass);
@@ -249,8 +249,8 @@ function organizationRows(rows, { id, name, missingName }) {
   }));
 }
 
-function catalogRows(rows, id, name) {
-  return rows.map(row => ({ id: row[id], name: row[name], currency: row.currency, amount: row.amount }));
+function catalogRows(rows, id, name, missingName = null) {
+  return rows.map(row => ({ id: row[id], name: row[name] ?? missingName, currency: row.currency, amount: row.amount }));
 }
 
 async function readDashboardExpenditure(db, filters, fixtureFinance = false) {
@@ -276,7 +276,7 @@ async function readDashboardExpenditure(db, filters, fixtureFinance = false) {
     divisions: organizationRows(divisions, organizationReports['division-expenditure']),
     buhs: organizationRows(buhs, organizationReports['buh-expenditure']),
     vendors: catalogRows(vendors, 'vendorId', 'vendorName'),
-    categories: catalogRows(categories, 'categoryId', 'categoryName'),
+    categories: catalogRows(categories, 'categoryId', 'categoryName', 'Uncategorized'),
   };
 }
 
@@ -378,8 +378,8 @@ async function summarizeBusinessLedger(db, grants, { buhId, divisionId, departme
   const current = inMonth(currentMonth);
   const previous = inMonth(priorMonth);
   const yearSeries = series.filter(row => row.month >= yearStart);
-  const categories = catalogRows(categoryGroups, 'categoryId', 'categoryName');
-  const priorCategories = catalogRows(priorCategoryGroups, 'categoryId', 'categoryName');
+  const categories = catalogRows(categoryGroups, 'categoryId', 'categoryName', 'Uncategorized');
+  const priorCategories = catalogRows(priorCategoryGroups, 'categoryId', 'categoryName', 'Uncategorized');
   return {
     status: series.length ? 'ready' : 'empty', asOf,
     periods: { currentMonth, previousMonth: priorMonth, yearStart },

@@ -21,9 +21,11 @@ const currentTermCondition = "TRIM(t.status) = 'current'";
 function subscriptionScope(db, { includeDomains = false } = {}) {
   return db('subscriptions as s')
     .innerJoin('products as p', 'p.id', 's.product_id')
-    .innerJoin('product_categories as pc', 'pc.id', 'p.category_id')
+    .leftJoin('product_categories as pc', 'pc.id', 'p.category_id')
     .modify(query => {
-      if (!includeDomains) query.where('pc.category_name', '<>', 'Domain Registration');
+      if (!includeDomains) {
+        query.where(category => category.whereNull('p.category_id').orWhere('pc.category_name', '<>', 'Domain Registration'));
+      }
     });
 }
 

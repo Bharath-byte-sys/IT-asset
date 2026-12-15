@@ -35,11 +35,38 @@ it('saves the product and category entered with a new vendor', async () => {
     expect(vendorApi.addProduct).toHaveBeenCalledExactlyOnceWith({ productName: 'Microsoft 365', vendorId: 45, categoryId: 2 });
 });
 
-it('saves only the vendor when no product is entered', async () => {
+it.each(['', '2'])('saves only the vendor when no product name is entered (category %j)', async categoryId => {
     const { user, onSaved } = await openAdd();
+    if (categoryId) await user.selectOptions(screen.getByLabelText('Product Category'), categoryId);
     await user.click(screen.getByRole('button', { name: 'Save Vendor' }));
     await waitFor(() => expect(onSaved).toHaveBeenCalledWith('Vendor saved.'));
     expect(vendorApi.addProduct).not.toHaveBeenCalled();
+});
+
+it('saves a named product without a category when adding a vendor', async () => {
+    const { user, onSaved } = await openAdd();
+    const name = screen.getByLabelText('Product Name');
+    expect(name).not.toBeRequired();
+    expect(screen.getByLabelText('Product Category')).not.toBeRequired();
+    await user.type(name, 'Microsoft 365');
+    await user.click(screen.getByRole('button', { name: 'Save Vendor' }));
+    await waitFor(() => expect(onSaved).toHaveBeenCalledWith('Vendor and product saved.'));
+    expect(vendorApi.addProduct).toHaveBeenCalledExactlyOnceWith({ productName: 'Microsoft 365', vendorId: 45, categoryId: null });
+});
+
+it('can add a product without a category when editing a vendor', async () => {
+    const vendor = { id: 45, vendorName: 'Microsoft', status: 'active', contacts: [], products: [], subscriptions: [] };
+    vi.spyOn(vendorApi, 'getVendor').mockResolvedValue({ item: vendor, actions: { edit: true } });
+    vi.spyOn(vendorApi, 'updateVendor').mockResolvedValue(vendor);
+    const onSaved = vi.fn();
+    render(<VendorDialog mode="edit" vendor={vendor} directoryVendors={[]} onSaved={onSaved}
+        onClose={vi.fn()} handleSessionError={() => false}/>);
+    const user = userEvent.setup();
+    await user.type(await screen.findByLabelText('Product Name'), 'Microsoft 365');
+    await user.click(screen.getByRole('button', { name: 'Save Vendor' }));
+    await waitFor(() => expect(onSaved).toHaveBeenCalledWith('Vendor and product saved.'));
+    expect(vendorApi.updateVendor).toHaveBeenCalledExactlyOnceWith(45, { vendorName: 'Microsoft' });
+    expect(vendorApi.addProduct).toHaveBeenCalledExactlyOnceWith({ productName: 'Microsoft 365', vendorId: 45, categoryId: null });
 });
 
 it('retries only the product after the vendor was saved, and reports the saved vendor on close', async () => {

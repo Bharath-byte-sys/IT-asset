@@ -777,6 +777,43 @@ test('catalog session expiry returns to login', async ({ page }) => {
     await expect(page.getByRole('heading', { name: 'Product catalog' })).toHaveCount(0);
 });
 
+test('a vendor without products can be selected for a product with an optional category', async ({ page }) => {
+    const state = await useCatalogResponses(page);
+    await page.goto(home + 'vendors');
+    await page.getByRole('button', { name: 'Add Vendor', exact: true }).click();
+    const vendorDialog = page.getByRole('dialog', { name: 'Add Vendor' });
+    await vendorDialog.getByLabel('Vendor Name').fill('Fixture Productless Vendor');
+    await vendorDialog.getByRole('button', { name: 'Save Vendor' }).click();
+    await expect(vendorDialog).toBeHidden();
+    expect(state.writes.map(write => write.path)).toEqual(['/vendors']);
+
+    await page.getByRole('link', { name: 'Products', exact: true }).click();
+    await page.getByRole('button', { name: 'Add Product', exact: true }).click();
+    const add = page.getByRole('dialog', { name: 'Add Product' });
+    const name = add.getByLabel('Product Name');
+    await expect(name).toHaveAttribute('required', '');
+    await expect(add.getByLabel('Product Category')).toHaveValue('');
+    await name.fill('Fixture Optional Category Product');
+    await add.getByRole('combobox', { name: 'Vendor', exact: true }).fill('Fixture Productless Vendor');
+    await add.getByRole('option', { name: 'Fixture Productless Vendor', exact: true }).click();
+    await add.getByRole('button', { name: 'Save Product' }).click();
+    await expect(add).toBeHidden();
+    const created = state.products.find(product => product.productName === 'Fixture Optional Category Product');
+    expect(created).toMatchObject({ categoryId: null, vendorId: 17 });
+
+    const editButton = page.getByRole('button', { name: 'Edit Fixture Optional Category Product' });
+    const edit = page.getByRole('dialog', { name: 'Edit Product' });
+    for (const categoryId of ['1', '']) {
+        await editButton.click();
+        await edit.getByLabel('Product Category').selectOption(categoryId);
+        await edit.getByRole('button', { name: 'Save Product' }).click();
+        await expect(edit).toBeHidden();
+        expect(state.writes.at(-1)).toMatchObject({
+            method: 'PUT', path: '/products/' + created.id, payload: { categoryId: categoryId ? 1 : null },
+        });
+    }
+});
+
 test('a product saved with a new vendor appears at once in Products and Product Categories open in other tabs', async ({ page, context }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
     const state = await useCatalogResponses(page);

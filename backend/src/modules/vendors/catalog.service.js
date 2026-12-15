@@ -176,7 +176,10 @@ function productDetails(body, updating = false) {
     values.product_name = text(body.productName, 'Product name', 255, true, invalidProduct);
   }
   if (!updating || Object.hasOwn(body, 'vendorId')) values.vendor_id = vendorId(body.vendorId);
-  if (!updating || Object.hasOwn(body, 'categoryId')) values.category_id = categoryId(body.categoryId);
+  if (!updating || Object.hasOwn(body, 'categoryId')) {
+    const category = body.categoryId;
+    values.category_id = category == null || (typeof category === 'string' && !category.trim()) ? null : categoryId(category);
+  }
   if (Object.hasOwn(body, 'description')) values.description = description(body.description, invalidProduct);
   if (Object.hasOwn(body, 'productWebsite')) values.product_website = website(body.productWebsite, invalidProduct);
   if (Object.hasOwn(body, 'defaultBillingType')) {

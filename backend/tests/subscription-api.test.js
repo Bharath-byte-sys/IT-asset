@@ -923,7 +923,7 @@ test('new Department and Cost Center assignments require an eligible hierarchy w
   assert.equal(reads, 6);
 });
 
-test('the subscription register and archived history always exclude domain products from the same vendor', async t => {
+test('the subscription register includes uncategorized products and keeps domain products out of regular records', async t => {
   const db = knex({ client: 'mysql2' });
   t.after(() => db.destroy());
   const services = [
@@ -932,6 +932,8 @@ test('the subscription register and archived history always exclude domain produ
       subscriptionReferenceId: 'DEMO-LICENSE-ORIGINAL-1', category: 'Website Services' },
     { id: 2, subscriptionName: 'example.test', productName: 'Domain Registration', vendorId: 2,
       vendorName: 'Example registrar', status: 'draft', currency: null, category: 'Domain Registration' },
+    { id: 5, subscriptionName: 'Example uncategorized', productName: 'Uncategorized Product', vendorId: 2,
+      vendorName: 'Example registrar', status: 'draft', currency: null, category: null },
   ];
   const archived = [
     { id: 3, subscriptionName: 'Legacy example', status: 'archived',
@@ -950,8 +952,8 @@ test('the subscription register and archived history always exclude domain produ
       return [{ id: 10, departmentId: 7, costCenterCode: 'FIX-01', costCenterName: 'Fixture Procurement', status: 'active' }];
     }
     if (['buh_master', 'divisions', 'departments'].some(table => sql.includes('from ' + db.ref(table).toSQL().sql))) return [];
-    assert.match(sql, /inner join .product_categories. as .pc. on .pc.\..id. = .p.\..category_id./u);
-    assert.match(sql, /.pc.\..category_name. <> \?/u);
+    assert.match(sql, /left join .product_categories. as .pc. on .pc.\..id. = .p.\..category_id./u);
+    assert.match(sql, /\(.p.\..category_id. is null or .pc.\..category_name. <> \?\)/u);
     assert.equal(bindings[0], 'Domain Registration');
     if (sql.includes('from ' + db.ref('products').toSQL().sql)) {
       return [{ vendorId: 2, vendorName: 'Example registrar', vendorStatus: 'active',
@@ -971,7 +973,7 @@ test('the subscription register and archived history always exclude domain produ
     const list = await request(path, { token });
     assert.equal(list.status, 200);
     assert.deepEqual((await list.json()).items.map(item => [item.id, item.vendorId, item.productName, item.isDemoLicense]),
-      [[1, 2, 'Website Subscription', true]]);
+      [[1, 2, 'Website Subscription', true], [5, 2, 'Uncategorized Product', undefined]]);
   }
   const catalog = await request('/subscriptions/catalog', { token });
   assert.equal(catalog.status, 200);
@@ -981,7 +983,7 @@ test('the subscription register and archived history always exclude domain produ
     costCenters: [{ id: 10, departmentId: 7, costCenterCode: 'FIX-01', costCenterName: 'Fixture Procurement', status: 'active' }],
     owners: [], responsibleManagers: [], registerFilters: { buhs: [], divisions: [], departments: [] },
   });
-  assert.deepEqual((await repository.list()).map(item => item.id), [1]);
+  assert.deepEqual((await repository.list()).map(item => item.id), [1, 5]);
   const history = await request('/subscriptions?includeDomains=true&status=archived', { token });
   assert.equal(history.status, 200);
   assert.deepEqual((await history.json()).items.map(item => [item.id, item.status, item.isDemoLicense]),
@@ -1000,8 +1002,8 @@ test('the non-domain routes reject Domain Registration products and changes to e
     if (sql.includes('from ' + db.ref('vendors').toSQL().sql)) return [{ id: 2, status: 'active' }];
     if (sql.includes('from ' + db.ref('products').toSQL().sql)) {
       productChecks++;
-      assert.match(sql, /inner join .product_categories. as .pc. on .pc.\..id. = .products.\..category_id./u);
-      assert.match(sql, /.pc.\..category_name. <> \?/u);
+      assert.match(sql, /left join .product_categories. as .pc. on .pc.\..id. = .products.\..category_id./u);
+      assert.match(sql, /\(.products.\..category_id. is null or .pc.\..category_name. <> \?\)/u);
       assert.ok(bindings.includes('Domain Registration'));
       return undefined;
     }
