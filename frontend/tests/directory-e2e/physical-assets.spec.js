@@ -408,7 +408,7 @@ test('Manager persists employee exit clearance and Admin authorizes a documented
     await admin.getByRole('button', { name: 'View Fixture Analyst clearance', exact: true }).click();
     const adminChecklist = admin.getByRole('dialog', { name: 'Employee Exit Checklist', exact: true });
     await adminChecklist.getByRole('button', { name: 'Authorize exception', exact: true }).click();
-    await expect(adminChecklist.getByRole('textbox', { name: 'Reason', exact: true })).toHaveAttribute('required', '');
+    await expect(adminChecklist.getByRole('textbox', { name: 'Reason', exact: true })).not.toHaveAttribute('required', '');
     await adminChecklist.getByRole('textbox', { name: 'Reason', exact: true }).fill('Fixture damage retained for repair.');
     await adminChecklist.getByRole('button', { name: 'Authorize exception', exact: true }).click();
     await expect(adminChecklist.getByText('Cleared With Exception', { exact: true }).first()).toBeVisible();
@@ -449,7 +449,7 @@ test('Procurement Draft validates inputs and saves, edits and reloads without re
 
     // The vendor dropdown lists active vendors and filters as you type.
     const vendor = form.getByRole('combobox', { name: 'Vendor', exact: true });
-    await expect.poll(() => vendor.evaluate(input => input.validationMessage)).toBe('Select a vendor.');
+    expect(await vendor.evaluate(input => input.validationMessage)).toBe('');
     const currency = form.locator('select[name="currency"]');
     await expect(currency).toHaveValue('INR');
     await expect(currency.locator('option:not([value=""])')).toHaveText(['INR', 'USD', 'EUR', 'GBP']);
@@ -772,8 +772,8 @@ test('IT Manager records a repair and sees its lifecycle, parts and costs after 
     await expect(assetDetail.getByRole('heading', { name: 'Maintenance history', exact: true })).toBeVisible();
     await expect(assetDetail.getByText(new RegExp(ticketNumber + '.*Closed', 'u'))).toBeVisible();
     await page.goto(base + 'dashboard');
-    await expect(page.getByRole('region', { name: 'Maintenance Expenditure (USD)', exact: true })).toContainText(/125\.5(?:0)?/u);
-    await expect(page.getByRole('region', { name: /^SAMPLE Maintenance Expenditure/u })).toHaveCount(0);
+    await expect(page.getByRole('region', { name: 'Maintenance Expenses (USD)', exact: true })).toContainText(/125\.5(?:0)?/u);
+    await expect(page.getByRole('region', { name: /^SAMPLE Maintenance Expenses/u })).toHaveCount(0);
     await page.goto(base + 'reports');
     await page.getByRole('combobox', { name: 'Report', exact: true }).selectOption({ label: 'Maintenance History' });
     const report = page.getByRole('table', { name: 'Maintenance History', exact: true });

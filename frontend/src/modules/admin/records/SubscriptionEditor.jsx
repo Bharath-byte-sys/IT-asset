@@ -3,6 +3,7 @@ import { X } from 'lucide-react';
 import { organizationApi, subscriptionOrganizationApi } from '../../../api/organization.api.js';
 import { licenseSetupApi } from '../../../api/license-setup.api.js';
 import { domainsApi, subscriptionApi } from '../../../api/subscription.api.js';
+import { contractApi } from '../../../api/subscription-contract.api.js';
 import { SearchableSelect } from '../../../components/common/SearchableSelect.jsx';
 import { SubscriptionStatusChange } from '../../subscription-contract/SubscriptionStatusChange.jsx';
 
@@ -127,6 +128,14 @@ const addDraftErrorFields = {
     INVALID_SUBSCRIPTION_COST_CENTER: 'costCenterId',
 };
 
+const invoiceFileTypes = { pdf: 'application/pdf', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg' };
+
+function invoiceMime(file) {
+    if (!file?.size) return null;
+    const supported = Object.values(invoiceFileTypes);
+    return supported.includes(file.type) ? file.type : invoiceFileTypes[file.name.split('.').at(-1).toLowerCase()] ?? null;
+}
+
 const domainDateFields = {
     startDate: ['Registration date', null, 'date'],
     renewalDate: ['Expiry/Renewal date', null, 'date'],
@@ -230,10 +239,11 @@ function initialDraft(item) {
         ...Object.fromEntries([...Object.keys(generalFields), ...Object.keys(termFields), 'autoRenewal',
             ...contactFields.map(([name]) => name)].map(name => [name, idText(item?.[name])])),
         subscriptionName: item?.subscriptionName ?? '',
-        vendorId: idText(item?.vendorId),
-        vendorIdChoice: namedOption(item?.vendorId, 'vendorName', item?.vendorName),
-        productId: idText(item?.productId),
-        productIdChoice: namedOption(item?.productId, 'productName', item?.productName),
+        // A record saved without a vendor or product holds a "Not specified" placeholder; show it as empty.
+        vendorId: item?.vendorUnspecified ? '' : idText(item?.vendorId),
+        vendorIdChoice: item?.vendorUnspecified ? null : namedOption(item?.vendorId, 'vendorName', item?.vendorName),
+        productId: item?.productUnspecified ? '' : idText(item?.productId),
+        productIdChoice: item?.productUnspecified ? null : namedOption(item?.productId, 'productName', item?.productName),
         ownerEmployeeIdChoice: namedOption(item?.ownerEmployeeId, 'fullName', item?.ownerName),
         responsibleManagerUserIdChoice: namedOption(item?.responsibleManagerUserId, 'fullName', item?.responsibleManagerName),
         billingCycle: item?.billingCycle ?? '',
@@ -340,9 +350,13 @@ function DraftFields({ item: loadedItem, domain, saving, setSaving, onClose, onS
     const [purchaseSeed, setPurchaseSeed] = useState(null);
     const fullAdd = !loadedItem && !domain && addStatus === 'active';
     const simpleAdd = !loadedItem && !fullAdd;
+    // An Active domain is saved with its verified invoice and activated in one step (IT Admin, direct activation only).
+    const domainActive = !loadedItem && domain && addStatus === 'active';
+    const [invoice, setInvoice] = useState({ number: '', date: '', file: null, verified: false });
+    const [domainLeftDraft, setDomainLeftDraft] = useState(false);
     // IT Managers add Drafts only; they complete and submit them through Edit.
-    const canChooseActive = !loadedItem && !domain && workspace !== 'manager' && Boolean(purchaseActions?.preparePurchase || purchaseActions?.submit
-        || purchaseActions?.activate);
+    const canChooseActive = !loadedItem && workspace !== 'manager' && (domain ? purchaseActions?.activate === true
+        : Boolean(purchaseActions?.preparePurchase || purchaseActions?.submit || purchaseActions?.activate));
     const compactDomain = domain && !simpleAdd;
     const simplified = !domain && !simpleAdd;
     const [fields, setFields] = useState(() => initialDraft(item));
@@ -441,8 +455,8 @@ function DraftFields({ item: loadedItem, domain, saving, setSaving, onClose, onS
         setFields(current => {
             const useDefault = !item && !current.billingCycleEdited;
             const product = name === 'productId' ? option : null;
-            const clearProduct = name === 'vendorId'
-                && (!simpleAdd || (value && idText(current.productIdChoice?.vendorId) !== value));
+            // A product chosen first stays when its own vendor is then chosen.
+            const clearProduct = name === 'vendorId' && Boolean(value) && idText(current.productIdChoice?.vendorId) !== value;
             const billingCycle = name === 'billingCycle' ? value
                 : useDefault && product ? productBillingCycle(product)
                     : useDefault && clearProduct ? '' : current.billingCycle;
@@ -485,11 +499,15 @@ function DraftFields({ item: loadedItem, domain, saving, setSaving, onClose, onS
 
     const scopeValid = !depth || (buhValid && (depth < 2 || divisionValid)
         && (depth < 3 || hasId(eligibleDepartments, departmentId)));
-    const ready = metadataOnly || Boolean((simpleAdd || vendorId) && productId && scopeValid
+    const ready = metadataOnly || Boolean(scopeValid
         && (!costCenterId || canChooseCostCenter || keepsCostCenter));
     async function submit(event) {
         event.preventDefault();
         const intent = event.nativeEvent?.submitter?.value || 'draft';
+        if (domainActive) {
+            if (!pending.current && !domainLeftDraft) await saveActiveDomain();
+            return;
+        }
         // These intents list every missing requirement beside its field instead of stopping at the first.
         const highlightsMissing = intent === 'submit' || (fullAdd && intent === 'activate');
         if (pending.current || (!highlightsMissing && !simpleAdd && !compactDomain && !ready)) return;
@@ -507,9 +525,7 @@ function DraftFields({ item: loadedItem, domain, saving, setSaving, onClose, onS
         const updateDomainPrice = prior && (fields.purchaseAmount !== prior.purchaseAmount || fields.purchaseCurrency !== prior.purchaseCurrency);
         if (simpleAdd || (compactDomain && !metadataOnly)) {
             const errors = {};
-            if (compactDomain && !vendorId) errors.vendorId = 'Select a vendor.';
             if (!subscriptionName) errors.subscriptionName = domain ? 'Enter a domain name.' : 'Enter a subscription name.';
-            if (!productId) errors.productId = 'Select a product.';
             if (!scopeValid) {
                 if (!buhValid) errors.buhId = 'Select a BUH for this scope.';
                 else if (depth >= 2 && !divisionValid) errors.divisionId = 'Select a division for this scope.';
@@ -575,8 +591,6 @@ function DraftFields({ item: loadedItem, domain, saving, setSaving, onClose, onS
                 const { planName, billingCycle, renewalDate, ...purchaseFieldErrors } = result.fieldErrors ?? {};
                 const errors = openingDraftFieldErrors(fields);
                 if (!subscriptionName) errors.subscriptionName = 'Enter a subscription name.';
-                if (!vendorId) errors.vendorId = 'Select a vendor.';
-                if (!productId) errors.productId = 'Select a product.';
                 if (!scopeValid && !(errors.buhId || errors.divisionId || errors.departmentId)) {
                     errors.scopeType = 'Select an eligible organizational scope.';
                 }
@@ -605,7 +619,7 @@ function DraftFields({ item: loadedItem, domain, saving, setSaving, onClose, onS
             return;
         }
         const payload = metadataOnly ? { ...commercial, revision: item.revision } : {
-            subscriptionName, ...(vendorId && { vendorId: Number(vendorId) }), productId: Number(productId), ...commercial,
+            subscriptionName, ...(vendorId && { vendorId: Number(vendorId) }), ...(productId && { productId: Number(productId) }), ...commercial,
             billingCycle: fields.billingCycle || null, scopeType, scopeId: depth ? Number(scopeId) : null,
             ...(!domain && (costCenterId || item?.costCenterId != null) && { costCenterId: costCenterId ? Number(costCenterId) : null }),
             sourceCost: compactDomain ? item.sourceCost ?? null : hasCost ? { currency, ...(monthlyAmount && { monthlyAmount }),
@@ -657,6 +671,93 @@ function DraftFields({ item: loadedItem, domain, saving, setSaving, onClose, onS
             setBusyIntent('');
         }
     }
+
+    function changeInvoice(name, value) {
+        setInvoice(current => ({ ...current, [name]: value }));
+        const key = 'invoice' + name[0].toUpperCase() + name.slice(1);
+        if (fieldErrors[key]) setFieldErrors(current => ({ ...current, [key]: undefined }));
+    }
+
+    async function saveActiveDomain() {
+        const subscriptionName = fields.subscriptionName.trim();
+        const amount = fields.purchaseAmount.trim();
+        const currency = fields.purchaseCurrency.trim().toUpperCase();
+        const recurring = fields.billingCycle !== 'one_time';
+        const expiryField = recurring ? 'renewalDate' : 'endDate';
+        const expiry = fields[expiryField];
+        const mime = invoiceMime(invoice.file);
+        const errors = {};
+        if (!subscriptionName) errors.subscriptionName = 'Enter a domain name.';
+        if (!fields.billingCycle) errors.billingCycle = 'Select the billing cycle.';
+        if (scopeType === 'unassigned') errors.scopeType = 'Select the organizational scope.';
+        else if (!scopeValid) errors.scopeType = 'Select an eligible organizational scope.';
+        if (!fields.ownerEmployeeId) errors.ownerEmployeeId = 'Select the domain owner.';
+        if (!fields.responsibleManagerUserId) errors.responsibleManagerUserId = 'Select the responsible IT manager.';
+        if (!fields.startDate) errors.startDate = 'Enter the registration date.';
+        if (!expiry) errors[expiryField] = 'Enter the expiry or renewal date.';
+        else if (fields.startDate && expiry <= fields.startDate) errors[expiryField] = 'The expiry or renewal date must be after registration.';
+        if (!subscriptionAmountInputPattern.test(amount)) errors.purchaseAmount = 'Enter the purchase amount.';
+        if (!/^[A-Z]{3}$/.test(currency)) errors.purchaseCurrency = 'Select the purchase currency.';
+        if (!invoice.number.trim()) errors.invoiceNumber = 'Enter the invoice number.';
+        if (!invoice.date) errors.invoiceDate = 'Enter the invoice date.';
+        if (invoice.file && !mime) errors.invoiceFile = 'Attach the invoice as a PDF, PNG or JPG file, or leave it empty.';
+        if (!invoice.verified) errors.invoiceVerified = 'Confirm that you verified the invoice, amount and dates.';
+        setError('');
+        setFieldErrors(errors);
+        if (Object.keys(errors).length) {
+            setFocusAttempt(attempt => attempt + 1);
+            return;
+        }
+        const payload = {
+            subscriptionName, ...(vendorId && { vendorId: Number(vendorId) }), ...(productId && { productId: Number(productId) }),
+            ...commercialPayload(fields, null, true), billingCycle: fields.billingCycle,
+            scopeType, scopeId: depth ? Number(scopeId) : null, sourceCost: null,
+            purchaseDraft: { pricingModel: 'fixed', fixedPrice: amount, currency },
+        };
+        pending.current = true;
+        setSaving(true);
+        setBusyIntent('activate');
+        let draft = null;
+        try {
+            const saved = await api.createDraft(payload);
+            draft = saved.item ?? saved;
+            const recorded = await contractApi.recordInvoice(draft.id, {
+                invoiceNumber: invoice.number.trim(), invoiceDate: invoice.date, currency, amount,
+            });
+            if (invoice.file) {
+                await contractApi.uploadDocument(draft.id, invoice.file, {
+                    documentType: 'invoice', relatedRecordId: String(recorded.id), mimeType: mime,
+                });
+            }
+            const current = await domainsApi.getSubscription(draft.id);
+            onSaved(await subscriptionApi.activateLicensePurchase(draft.id, {
+                revision: (current.item ?? current).revision, pricingModel: 'fixed', fixedPrice: amount, currency,
+                billingCycle: fields.billingCycle, effectiveFrom: fields.startDate,
+                renewalDate: recurring ? fields.renewalDate : null, verified: true,
+            }), 'activate');
+        } catch (failure) {
+            if (!handleSessionError(failure)) {
+                const reason = failure.message || 'Try again.';
+                if (draft) {
+                    // Saving again would create a second domain, so finish this one from its Draft instead.
+                    setDomainLeftDraft(true);
+                    onDraftPersisted?.(draft);
+                    setError('The domain was saved as a Draft but could not be activated. ' + reason
+                        + ' Close this window and finish it from the domain\'s Edit and Invoices.');
+                } else {
+                    const fieldName = addDraftErrorFields[failure.code];
+                    if (fieldName && failure.message) setFieldErrors({ [fieldName]: failure.message });
+                    else setError(reason);
+                }
+            }
+        } finally {
+            pending.current = false;
+            setSaving(false);
+            setBusyIntent('');
+        }
+    }
+
+    const fieldError = name => fieldErrors[name] && <p className="subscription-form-error" role="alert">{fieldErrors[name]}</p>;
 
     const field = (name, definitions = generalFields) => <CommercialInput key={name} name={name}
         definition={definitions[name]} fields={fields} update={update} savedValue={item?.[name]} error={fieldErrors[name]}/>;
@@ -737,7 +838,9 @@ function DraftFields({ item: loadedItem, domain, saving, setSaving, onClose, onS
                         {label}
                     </label>)}
                 </fieldset>
-                <p className="subscription-form-hint">{!fullAdd
+                <p className="subscription-form-hint">{domain ? (domainActive
+                    ? 'Enter the purchase and invoice details. Save records the invoice and makes the domain Active.'
+                    : 'Save the basic details now and complete the rest later.') : !fullAdd
                     ? purchaseSeed ? 'Only the fields shown here are saved. Choose Active again to return to the other details you entered.'
                         : 'Save the basic details now and complete the rest later.'
                     : canActivate ? 'Complete all required details, then Save to make the subscription Active.'
@@ -758,16 +861,16 @@ function DraftFields({ item: loadedItem, domain, saving, setSaving, onClose, onS
             </label>
             {fieldErrors.subscriptionName && <p className="subscription-form-error" role="alert" id={nameErrorId}>{fieldErrors.subscriptionName}</p>}
             <div className="subscription-form-row">
-                <CatalogSelect api={api} kind="vendors" label="Vendor" required={!simpleAdd}
-                    placeholder={simpleAdd ? 'Any vendor' : 'Search and select vendor'}
+                <CatalogSelect api={api} kind="vendors" label="Vendor"
+                    placeholder={simpleAdd ? 'Any vendor' : 'Optional: search and select vendor'}
                     selected={fields.vendorIdChoice} error={fieldErrors.vendorId} onChange={option => selectChoice('vendorId', option)}
                     optionLabel={option => option.vendorName} handleSessionError={handleSessionError}/>
                 <CatalogSelect key={vendorId} api={api} kind="products" parentField="vendorId" parentId={vendorId}
-                    label="Product" placeholder={simpleAdd || vendorId ? 'Search and select product' : 'Select a vendor first'}
+                    label="Product" placeholder="Optional: search and select product"
                     emptyMessage={!domain && vendorId ? 'No matching active products for this vendor.' : undefined}
-                    disabled={!simpleAdd && !vendorId} required selected={fields.productIdChoice} error={fieldErrors.productId}
+                    selected={fields.productIdChoice} error={fieldErrors.productId}
                     onChange={option => selectChoice('productId', option)} handleSessionError={handleSessionError}
-                    optionLabel={option => simpleAdd && !vendorId && option.vendorName
+                    optionLabel={option => !vendorId && option.vendorName
                         ? option.productName + ' \u2014 ' + option.vendorName : option.productName}/>
             </div>
             <div className="subscription-form-row">
@@ -803,8 +906,46 @@ function DraftFields({ item: loadedItem, domain, saving, setSaving, onClose, onS
             <ChoiceError choice={departments} label="Departments"/>
             {simpleAdd && <>
                 {addOwner('Employee Name', ownerOptionLabel)}
-                {sourceCostInputs}
-                <p className="subscription-form-hint">The monthly amount is optional and unverified.</p>
+                {!domainActive && <>
+                    {sourceCostInputs}
+                    <p className="subscription-form-hint">The monthly amount is optional and unverified.</p>
+                </>}
+            </>}
+            {domainActive && <>
+                {contact(contactFields[1])}
+                <div className="subscription-form-row">
+                    {field('startDate', domainDateFields)}
+                    {field(showRenewal ? 'renewalDate' : 'endDate', domainDateFields)}
+                </div>
+                {showRenewal && autoRenewalSelect}
+                <div className="subscription-form-row">
+                    <SubscriptionMoneyInput label="Purchase amount" currency={fields.purchaseCurrency}
+                        value={fields.purchaseAmount} error={fieldErrors.purchaseAmount}
+                        onValueChange={value => update('purchaseAmount', value)}/>
+                    <CurrencySelect label="Purchase currency" value={fields.purchaseCurrency}
+                        error={fieldErrors.purchaseCurrency} onChange={value => update('purchaseCurrency', value)}/>
+                </div>
+                <div className="subscription-form-row">
+                    <div><label>Invoice number
+                        <input maxLength={100} value={invoice.number} aria-invalid={fieldErrors.invoiceNumber ? true : undefined}
+                            onChange={event => changeInvoice('number', event.target.value)}/>
+                    </label>{fieldError('invoiceNumber')}</div>
+                    <div><label>Invoice date
+                        <input type="date" min="1000-01-01" max="9999-12-31" value={invoice.date}
+                            aria-invalid={fieldErrors.invoiceDate ? true : undefined}
+                            onChange={event => changeInvoice('date', event.target.value)}/>
+                    </label>{fieldError('invoiceDate')}</div>
+                </div>
+                <div><label>Invoice file (optional: PDF, PNG or JPG)
+                    <input type="file" accept=".pdf,.png,.jpg,.jpeg,application/pdf,image/png,image/jpeg"
+                        aria-invalid={fieldErrors.invoiceFile ? true : undefined}
+                        onChange={event => changeInvoice('file', event.target.files?.[0] ?? null)}/>
+                </label>{fieldError('invoiceFile')}</div>
+                <p className="subscription-form-hint">The invoice amount and currency are taken from the purchase amount above.</p>
+                <label className="subscription-purchase-verification">
+                    <input type="checkbox" checked={invoice.verified} onChange={event => changeInvoice('verified', event.target.checked)}/>
+                    I verified the supplier invoice, purchase amount, registration and expiry dates, and domain ownership.
+                </label>{fieldError('invoiceVerified')}
             </>}
             </>}
             {compactDomain && (metadataOnly ? contact(contactFields[0]) : <>
@@ -907,7 +1048,11 @@ function DraftFields({ item: loadedItem, domain, saving, setSaving, onClose, onS
             </FormSection>}
         </fieldset>
         <div className="admin-records-actions subscription-form-actions">
-            {!(fullAdd && canActivate) && <button type="submit" name="intent" value="draft" className={'admin-records-button' + (showPurchase ? '' : ' admin-records-primary')}
+            {domainActive && !domainLeftDraft && <button type="submit" name="intent" value="activate"
+                className="admin-records-button admin-records-primary" disabled={saving}>
+                {busyIntent === 'activate' ? 'Activating…' : 'Save'}
+            </button>}
+            {!(fullAdd && canActivate) && !domainActive && <button type="submit" name="intent" value="draft" className={'admin-records-button' + (showPurchase ? '' : ' admin-records-primary')}
                 disabled={saving || (!simpleAdd && !compactDomain && !ready)} formNoValidate={!simpleAdd && !metadataOnly}>
                 {busyIntent === 'draft' ? 'Saving…' : simpleAdd ? (domain ? 'Save Domain' : 'Save')
                     : metadataOnly || compactDomain ? 'Save Changes' : fullAdd ? 'Save' : 'Save as Draft'}

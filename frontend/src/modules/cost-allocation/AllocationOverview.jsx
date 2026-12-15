@@ -5,7 +5,7 @@ import { AdminDataTable } from '../admin/records/AdminDataTable.jsx';
 import { formatFinanceMoney } from '../finance/finance-presentation.js';
 import { RecordedAt } from '../subscription-contract/ContractResource.jsx';
 import { ruleStatuses } from './AllocationFilters.jsx';
-import { allocationMethods, departmentLabel, hasSeatAllocation, hasUserAllocation, seatAllocationSummary, subscriptionLabel, userAllocationSummary } from './allocation-presentation.js';
+import { allocationMethods, departmentLabel, hasSeatAllocation, hasUserAllocation, ruleMethod, seatAllocationSummary, subscriptionLabel, userAllocationSummary } from './allocation-presentation.js';
 
 const dash = '—';
 const estimateIssues = {
@@ -267,7 +267,7 @@ export function AllocationRulesTable({ headingId, rows, month, onPreview, onEdit
                 <td><FinancialPeriodEffectiveDates periods={item?.financialPeriods}/></td>
                 <td>{totalsNote ?? <RuleEstimate item={item}/>}</td>
                 <td>
-                    {rule ? allocationMethods[rule.method] ?? 'Unavailable' : ruleLabel}
+                    {rule ? allocationMethods[ruleMethod(rule)] ?? 'Unavailable' : ruleLabel}
                     {!rule && row.automatic && hasSeatAllocation(subscription) &&
                         <small className="allocation-money-line">{seatAllocationSummary(subscription)}</small>}
                     {!rule && row.automatic && hasUserAllocation(subscription) &&

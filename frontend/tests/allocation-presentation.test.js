@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { distinctSubscriptionLabels, setupGap } from '../src/modules/cost-allocation/allocation-presentation.js';
+import { availableMethods, distinctSubscriptionLabels, ruleMethod } from '../src/modules/cost-allocation/allocation-presentation.js';
 
 describe('distinctSubscriptionLabels', () => {
     it('adds the vendor only where names repeat, then the reference or record number', () => {
@@ -17,10 +17,21 @@ describe('distinctSubscriptionLabels', () => {
     });
 });
 
-describe('setupGap', () => {
-    it('explains only subscriptions that no allocation method fits', () => {
-        expect(setupGap({ departmentId: null, pricingModel: null })).toBe('set pricing model or owning department');
-        expect(setupGap({ departmentId: 3, pricingModel: null })).toBeNull();
-        expect(setupGap({ departmentId: null, pricingModel: 'per_seat' })).toBeNull();
+describe('availableMethods', () => {
+    it('offers every method to any subscription, without License Based when there are no seats', () => {
+        const all = ['dedicated', 'seat_based', 'equal', 'license_based', 'percentage', 'manual'];
+        expect(availableMethods({ departmentId: null, pricingModel: null })).toEqual(all);
+        expect(availableMethods({ departmentId: 3, pricingModel: 'per_seat' })).toEqual(all);
+        expect(availableMethods({ pricingModel: 'fixed', seatlessPurchase: true }))
+            .toEqual(all.filter(method => method !== 'license_based'));
+    });
+});
+
+describe('ruleMethod', () => {
+    it('reads a single 100% share as dedicated', () => {
+        expect(ruleMethod({ method: 'percentage', targets: [{ departmentId: 1, percentage: '100.0000' }] })).toBe('dedicated');
+        expect(ruleMethod({ method: 'percentage', targets: [{ departmentId: 1, percentage: '60' },
+            { departmentId: 2, percentage: '40' }] })).toBe('percentage');
+        expect(ruleMethod({ method: 'equal', targets: [{ departmentId: 1 }] })).toBe('equal');
     });
 });

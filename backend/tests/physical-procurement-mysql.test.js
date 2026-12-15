@@ -132,7 +132,7 @@ test('Procurement drafts save to asset_procurements and asset_purchase_lines, an
       body: { ...draft, invoiceNumber: 'INV-1' } });
     await call('/physical-assets/procurements', { method: 'POST', status: 400, code: 'INVALID_PHYSICAL_ASSET_INPUT',
       body: { ...draft, lines: [{ ...draft.lines[0], taxAmount: '10.00' }] } });
-    await call('/physical-assets/procurements', { method: 'POST', status: 400, body: { ...draft, vendorId: null } });
+    await call('/physical-assets/procurements', { method: 'POST', status: 400, body: { ...draft, vendorId: 'abc' } });
     await call('/physical-assets/procurements', { method: 'POST', status: 400, body: { ...draft, lines: [] } });
     await call('/physical-assets/procurements', { method: 'POST', status: 400, body: { ...draft, lines: [{ ...draft.lines[0], quantity: 0 }] } });
     await call('/physical-assets/procurements', { method: 'POST', status: 400, body: { ...draft, lines: [{ ...draft.lines[0], unitCost: '1.234' }] } });

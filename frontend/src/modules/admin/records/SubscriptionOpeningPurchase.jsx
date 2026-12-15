@@ -11,7 +11,7 @@ const taxPattern = /^(?:0|[1-9]\d{0,2})(?:\.\d{1,4})?$/u;
 
 const draftPurchaseFields = [
     'licenseTypeId', 'purchasedQuantity', 'pricingModel', 'unitPrice', 'fixedPrice', 'currency', 'billingMonths',
-    'discountAmount', 'taxPercentage', 'exchangeCurrency', 'exchangeRate', 'effectiveFrom', 'reason',
+    'discountAmount', 'taxPercentage', 'exchangeCurrency', 'exchangeRate', 'effectiveFrom',
     'sourceMode', 'sourceCurrency',
 ];
 
@@ -114,7 +114,6 @@ export function readOpeningPurchase(value, {
     }
     const pricingModel = seatless ? 'fixed' : value('pricingModel');
     const recurring = Boolean(billingCycle && billingCycle !== 'one_time');
-    const reason = value('reason');
     const licenseTypeId = seatless ? null : Number(value('licenseTypeId'));
     const purchasedQuantity = seatless ? 0 : Number(value('purchasedQuantity'));
     if (maximumAllowedUsers != null && maximumAllowedUsers !== '' && purchasedQuantity > Number(maximumAllowedUsers)) {
@@ -131,7 +130,6 @@ export function readOpeningPurchase(value, {
         : 'Enter the plan, billing cycle and purchase details, and confirm the purchased seats.';
     if (!domain && !planName) invalid('planName', 'Enter the plan name.', required);
     if (!billingCycle) invalid('billingCycle', 'Select the contractual billing cycle.', required);
-    if (!reason) invalid('reason', 'Enter a purchase reference or reason.', required);
     if (!['fixed', 'per_seat'].includes(pricingModel)) invalid('pricingModel', 'Choose a pricing model.', required);
     if (!seatless && !choices.some(type => Number(type.id) === licenseTypeId)) {
         invalid('licenseTypeId', choices.length ? 'Select an active license type.' : 'An IT Admin must configure an active license type.', required);
@@ -171,7 +169,7 @@ export function readOpeningPurchase(value, {
     return {
         purchase: {
             ...(!domain && { planName, licenseTypeId, purchasedQuantity }), currency, billingCycle, effectiveFrom,
-            renewalDate: recurring ? renewalDate : null, verified: true, reason, [priceField]: price,
+            renewalDate: recurring ? renewalDate : null, verified: true, [priceField]: price,
             ...(pricingModel === 'fixed' && { pricingModel }),
             ...(billingMonths != null && { billingMonths }),
             ...exchangeTerms,
@@ -386,9 +384,6 @@ export function OpeningPurchaseFields({
             ].filter(([, value]) => value != null).map(([label, value]) =>
                 <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
         </dl>}
-        <label>Purchase reference or reason
-            <input {...validation('reason')} name="reason" required={required} maxLength={255} defaultValue={saved.reason ?? ''}/>
-        </label>
         <label className="subscription-purchase-verification">
             <input {...validation('verified')} name="verified" type="checkbox" required={required} defaultChecked={!domain && saved.verified === true}/>
             {domain ? 'I verified the supplier invoice, purchase amount, registration and expiry dates, and domain ownership.'

@@ -98,7 +98,6 @@ async function fillPurchase(browser, dialog, cycle) {
     fireEvent.change(dialog.getByLabelText('Unit price'), { target: { value: '12.50' } });
     fireEvent.change(dialog.getByLabelText('Purchase currency'), { target: { value: 'usd' } });
     fireEvent.change(dialog.getByLabelText('Effective date (UTC)'), { target: { value: '2026-01-01' } });
-    fireEvent.change(dialog.getByLabelText('Purchase reference or reason'), { target: { value: 'Approved purchase reference' } });
     await browser.click(dialog.getByRole('checkbox', { name: /verified the purchase details/ }));
 }
 
@@ -116,7 +115,7 @@ it('keeps the initial Add Subscription form draft-only even when later purchase 
     await browser.click(save);
     expect(dialog.getByLabelText('Subscription name')).toHaveAccessibleDescription('Enter a subscription name.');
     expect(dialog.getByRole('combobox', { name: 'Vendor', exact: true })).not.toBeRequired();
-    expect(dialog.getByRole('combobox', { name: 'Product', exact: true })).toHaveAccessibleDescription('Select a product.');
+    expect(dialog.getByRole('combobox', { name: 'Product', exact: true })).not.toBeRequired();
     expect(post).not.toHaveBeenCalled();
     expect(dialog.getByLabelText('Monthly amount')).toBeVisible();
     expect(dialog.queryByRole('button', { name: /Submit for Approval|Save & Activate|Confirm Purchase/u })).not.toBeInTheDocument();
@@ -147,7 +146,7 @@ it.each([
     await browser.click(dialog.getByRole('button', { name: action }));
     const summary = within(dialog.getByRole('alert', { name: 'Subscription form validation' }));
     expect(summary.getByText(message)).toBeVisible();
-    for (const text of ['Select a vendor.', 'Select a product.', 'Select the subscription owner.', 'Select the responsible IT manager.',
+    for (const text of ['Select the subscription owner.', 'Select the responsible IT manager.',
         'Enter the plan name.', 'Select an active license type.']) expect(summary.getByText(text)).toBeVisible();
     expect(post).not.toHaveBeenCalled();
 
@@ -208,7 +207,7 @@ it('saves the draft and then activates the purchase with the saved revision and 
     expect(post).toHaveBeenCalledExactlyOnceWith('/subscriptions/42/activate-license-purchase', {
         revision: savedRevision, planName: 'Verified plan', licenseTypeId: 5, purchasedQuantity: 2,
         unitPrice: '12.50', currency: 'USD', billingCycle: 'yearly', effectiveFrom: '2026-01-01',
-        renewalDate: '2099-01-01', verified: true, reason: 'Approved purchase reference',
+        renewalDate: '2099-01-01', verified: true,
         discountAmount: '1.00', taxPercentage: '5.2',
     }, { headers: { 'X-CSRF-Token': 'purchase-csrf' } });
     expect(patch.mock.invocationCallOrder[0]).toBeLessThan(post.mock.invocationCallOrder[0]);
@@ -299,7 +298,6 @@ it('explains missing purchase requirements individually without saving or submit
     expect(dialog.getByLabelText('Billing cycle')).toHaveFocus();
     const summary = within(dialog.getByRole('alert', { name: 'Subscription form validation' }));
     expect(summary.getByText('Select the responsible IT manager.')).toBeVisible();
-    expect(summary.getByText('Enter a purchase reference or reason.')).toBeVisible();
     expect(dialog.getByRole('combobox', { name: 'Subscription owner' })).toHaveAccessibleDescription('Select the subscription owner.');
     expect(dialog.getByRole('combobox', { name: 'Responsible IT manager' })).toHaveAccessibleDescription('Select the responsible IT manager.');
     expect(dialog.getByLabelText('Organizational scope')).toHaveAccessibleDescription('Select the organizational scope.');
@@ -486,7 +484,6 @@ it('submits a completed imported fixed purchase only through Finance approval', 
     fireEvent.change(dialog.getByLabelText('Plan name'), { target: { value: 'Verified plan' } });
     fireEvent.change(dialog.getByLabelText('Renewal date'), { target: { value: '2099-01-01' } });
     fireEvent.change(dialog.getByLabelText('Effective date (UTC)'), { target: { value: '2026-01-01' } });
-    fireEvent.change(dialog.getByLabelText('Purchase reference or reason'), { target: { value: 'Invoice 123' } });
     await browser.click(dialog.getByRole('checkbox', { name: /verified the fixed service purchase/i }));
     await browser.click(dialog.getByRole('button', { name: 'Submit for Approval' }));
     expect(await screen.findByText('Subscription submitted for approval.')).toBeVisible();
@@ -494,7 +491,7 @@ it('submits a completed imported fixed purchase only through Finance approval', 
     expect(post).toHaveBeenCalledExactlyOnceWith('/subscriptions/42/submit', {
         revision: savedRevision, planName: 'Verified plan', licenseTypeId: null, purchasedQuantity: 0,
         fixedPrice: '21107.92', currency: 'INR', pricingModel: 'fixed', billingCycle: 'two_year',
-        effectiveFrom: '2026-01-01', renewalDate: '2099-01-01', reason: 'Invoice 123', verified: true,
+        effectiveFrom: '2026-01-01', renewalDate: '2099-01-01', verified: true,
     }, { headers: { 'X-CSRF-Token': 'purchase-csrf' } });
 });
 
@@ -533,7 +530,7 @@ it('saves and restores opening purchase inputs even when approval policy is miss
         planName: 'Verified plan', billingCycle: 'other_multi_year', purchaseDraft: {
             licenseTypeId: '5', purchasedQuantity: '2', pricingModel: 'per_seat', unitPrice: '12.50', currency: 'USD',
             billingMonths: '18', discountAmount: '1.25', taxPercentage: '18', exchangeCurrency: 'INR', exchangeRate: '83.33',
-            effectiveFrom: '2026-01-01', reason: 'Approved purchase reference', verified: true,
+            effectiveFrom: '2026-01-01', verified: true,
         },
     });
     expect(post).not.toHaveBeenCalled();

@@ -217,8 +217,8 @@ test('Manager logs in to a data-backed dashboard and can navigate, refresh, use 
     await expect(utilization.getByText(/^(Assigned seats|Available seats|Occupied seats|Unallocated capacity)$/i)).toHaveCount(0);
     await expect(page.getByRole('heading', { name: 'Subscription costs and expenditure' })).toHaveCount(0);
     await expect(utilization.locator('dt').filter({ hasText: 'Pending reservations' }).locator('+ dd')).toHaveText('2');
-    await expect(page.getByRole('region', { name: 'Monthly subscription expenditure' }))
-        .toContainText('No approved expenditure.');
+    await expect(page.getByRole('region', { name: 'Monthly subscription expenses' }))
+        .toContainText('No approved expenses.');
     await expect(page.getByRole('table', { name: 'Upcoming renewal schedule' })).toContainText('Fixture Software');
     await page.getByRole('button', { name: 'Dark mode' }).click();
     await expect(page.getByRole('button', { name: 'Dark mode' })).toHaveAttribute('aria-pressed', 'true');
@@ -294,14 +294,13 @@ test('Manager submits a verified fixed-price domain purchase through approval wi
     await dialog.getByLabel('Purchase amount', { exact: true }).fill('250');
     await dialog.getByLabel('Currency', { exact: true }).fill('INR');
     const { startDate: today, renewalDate: renewal } = state.domains[0];
-    await dialog.getByLabel('Purchase reference or reason').fill('Verified registration');
     await dialog.getByLabel(/I verified the supplier invoice/u).check();
     await dialog.getByRole('button', { name: 'Submit for Approval', exact: true }).click();
     await expect(page.getByText('Domain submitted for approval.')).toBeVisible();
     expect(state.writes).toEqual([{ method: 'POST', path: '/subscriptions/101/submit', payload: {
         revision: 'a'.repeat(64), currency: 'INR',
         billingCycle: 'monthly', effectiveFrom: today, renewalDate: renewal, verified: true,
-        reason: 'Verified registration', fixedPrice: '250', pricingModel: 'fixed',
+        fixedPrice: '250', pricingModel: 'fixed',
     } }]);
 });
 
@@ -331,13 +330,13 @@ test('staff dashboard applies cascading filters and projects the matching drill-
     await select('Subscription Status').selectOption('active');
     expect(state.calls.filter(call => call.path.endsWith('/overview')).at(-1).query).toEqual({});
     await page.getByRole('button', { name: 'Apply', exact: true }).click();
-    const monthly = page.getByRole('region', { name: 'Monthly subscription expenditure' });
+    const monthly = page.getByRole('region', { name: 'Monthly subscription expenses' });
     await expect(monthly.getByText('INR 800.00')).toBeVisible();
     await expect(monthly.getByText('USD 25.00')).toBeVisible();
     expect(state.calls.filter(call => call.path.endsWith('/overview')).at(-1).query).toEqual({
         calendarYear: '2025', month: '11', buhId: '7', divisionId: '8', departmentId: '9', vendorId: '1', status: 'active',
     });
-    const dept = page.getByRole('region', { name: 'Department-wise expenditure' });
+    const dept = page.getByRole('region', { name: 'Department-wise expenses' });
     const reportHref = await dept.getByRole('link', { name: 'View report' }).getAttribute('href');
     const reportQuery = new URL(reportHref, 'http://localhost').searchParams;
     expect(Object.fromEntries(reportQuery)).toEqual({ report: 'department-expenditure',
@@ -359,7 +358,7 @@ test('staff dashboard applies cascading filters and projects the matching drill-
     await page.goBack();
     await expect(monthly.getByText('USD 25.00')).toBeVisible();
     await page.getByRole('button', { name: 'Reset', exact: true }).click();
-    await expect(monthly).toContainText('No approved expenditure.');
+    await expect(monthly).toContainText('No approved expenses.');
     expect(state.calls.filter(call => call.path.endsWith('/overview')).at(-1).query).toEqual({});
 });
 

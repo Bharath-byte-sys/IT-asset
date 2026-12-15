@@ -396,7 +396,7 @@ test('reads separate financial figures, posted history, and optional calendar-da
     await details.getByRole('tab', { name: 'Financial History', exact: true }).click();
     await details.getByRole('button', { name: 'Financial details', exact: true }).click();
     const financial = details.getByRole('region', { name: 'Financial details' });
-    await expect(financial.getByText('Actual invoice expenditure', { exact: true }).locator('xpath=following-sibling::dd'))
+    await expect(financial.getByText('Actual invoice expenses', { exact: true }).locator('xpath=following-sibling::dd'))
         .toContainText('\u20b911,500.00');
     await expect(financial.getByText('Forecast renewal cost', { exact: true }).locator('xpath=following-sibling::dd'))
         .toContainText('\u20b912,900.00');
@@ -840,11 +840,8 @@ test('saves a draft with only subscription name and product', async ({ page }) =
     await expect(name).toHaveAttribute('aria-invalid', 'true');
 
     await name.fill('Minimal Subscription Draft');
-    await save.click();
-    await expect(vendor).not.toHaveAttribute('aria-invalid', 'true');
-    await expect(add.getByText('Select a product.', { exact: true })).toBeVisible();
-    await expect(product).toHaveAttribute('aria-invalid', 'true');
-    expect(state.writes).toHaveLength(0);
+    // Vendor and product are optional, so nothing else is flagged.
+    await expect(product).not.toHaveAttribute('aria-invalid', 'true');
 
     await product.click();
     const productChoices = add.getByRole('listbox', { name: 'Product', exact: true });
@@ -1398,7 +1395,6 @@ test('Add with Active chosen collects every required detail, saves the draft and
     await add.getByLabel('Unit price').fill('12.50');
     await add.getByLabel('Purchase currency').fill('USD');
     await add.getByLabel('Effective date (UTC)').fill('2026-01-01');
-    await add.getByLabel('Purchase reference or reason').fill('PO 7');
     await add.getByRole('checkbox', { name: /verified the purchase details/u }).check();
     await add.getByRole('button', { name: 'Save', exact: true }).click();
     await expect(add).toBeHidden();

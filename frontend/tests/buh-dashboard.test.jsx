@@ -50,7 +50,7 @@ function openDashboard({ configured = true, getReport = () => unavailableReport,
 it('applies and resets only server-provided scope choices', async () => {
     const browser = userEvent.setup();
     const { reports } = openDashboard();
-    await screen.findByText('No verified expenditure data available.');
+    await screen.findByText('No verified expenses data available.');
     // The compact scope bar shows the BUH name; the full grant list opens on demand.
     const banner = screen.getByRole('region', { name: 'Authorized organization scope' });
     expect(within(banner).getByText('Fixture Business Unit', { selector: 'strong' })).toBeVisible();
@@ -102,17 +102,17 @@ it('shows every expenditure section and keeps unavailable values distinct from v
     const browser = userEvent.setup();
     openDashboard({ getReport: filters => !filters.month ? unavailableReport
         : { ...unavailableReport, activeSubscriptions: { status: 'available', count: 0 } } });
-    await screen.findByText('No verified expenditure data available.');
+    await screen.findByText('No verified expenses data available.');
     for (const name of [
-        'Current Month Expenditure', 'Previous Month Expenditure', 'Year-to-Date Expenditure', 'Monthly Cost Change',
+        'Current Month Expenses', 'Previous Month Expenses', 'Year-to-Date Expenses', 'Monthly Cost Change',
         'Active Subscriptions',
     ]) {
         const heading = screen.getByRole('heading', { name });
         expect(within(heading.parentElement).getByText('Unavailable')).toBeVisible();
     }
     // One unavailable line replaces the charts and the comparison table instead of repeating it in each.
-    expect(screen.getByText('Unavailable until verified expenditure data can be loaded.')).toBeVisible();
-    expect(screen.queryByRole('heading', { name: 'Monthly Expenditure Trend' })).not.toBeInTheDocument();
+    expect(screen.getByText('Unavailable until verified expenses data can be loaded.')).toBeVisible();
+    expect(screen.queryByRole('heading', { name: 'Monthly Expense Trend' })).not.toBeInTheDocument();
     expect(screen.queryByRole('heading', { name: 'Current vs Previous Month by Category' })).not.toBeInTheDocument();
     expect(screen.queryByText('0', { exact: true })).not.toBeInTheDocument();
 
@@ -120,7 +120,7 @@ it('shows every expenditure section and keeps unavailable values distinct from v
     expect(screen.queryByText('0', { exact: true })).not.toBeInTheDocument();
     await browser.click(screen.getByRole('button', { name: 'Apply', exact: true }));
     expect(await screen.findByText('0', { exact: true })).toBeVisible();
-    expect(screen.getByText('No verified expenditure data available.')).toBeVisible();
+    expect(screen.getByText('No verified expenses data available.')).toBeVisible();
 });
 
 it('shows a fixed department filter and no division chart for a department-only grant', async () => {
@@ -135,8 +135,8 @@ it('shows a fixed department filter and no division chart for a department-only 
     expect(screen.getByLabelText('Department', { exact: true })).toBeDisabled();
     expect(screen.queryByLabelText('Division', { exact: true })).not.toBeInTheDocument();
     expect(screen.getByRole('option', { name: 'Architecture' })).toBeInTheDocument();
-    await screen.findByRole('heading', { name: 'Department-wise Expenditure' });
-    expect(screen.queryByRole('heading', { name: 'Division-wise Expenditure' })).not.toBeInTheDocument();
+    await screen.findByRole('heading', { name: 'Department-wise Expenses' });
+    expect(screen.queryByRole('heading', { name: 'Division-wise Expenses' })).not.toBeInTheDocument();
     expect(reports).toEqual([{}]);
 });
 
@@ -175,7 +175,7 @@ it.each([
         if (filters.month) throw new ApiError('Fixture error', status, code);
         return unavailableReport;
     } });
-    await screen.findByText('No verified expenditure data available.');
+    await screen.findByText('No verified expenses data available.');
     await browser.selectOptions(screen.getByLabelText('Month', { exact: true }), '1');
     await browser.click(screen.getByRole('button', { name: 'Apply', exact: true }));
     expect(await screen.findByRole('alert')).toHaveTextContent(message);
@@ -203,21 +203,21 @@ it('explains missing posted expenditure once, without estimates, Draft cards or 
             categories: [], vendors: [], subscriptions: [], categoryComparison: [], postedActiveSubscriptions: { count: 0, month: '2026-12' } },
         activeSubscriptions: { status: 'empty', items: [], draftCount: 3 },
     }) });
-    const notice = await screen.findByText('No approved expenditure posted');
+    const notice = await screen.findByText('No approved expenses posted');
     const state = notice.closest('.buh-empty-state');
     expect(state).toHaveTextContent('Finance-approved accounting policy and posted cost allocations');
     expect(state).toHaveTextContent('Unverified source prices are excluded.');
     const card = name => screen.getByRole('heading', { name, exact: true }).closest('.buh-metric');
-    for (const name of ['Current Month Expenditure', 'Previous Month Expenditure', 'Year-to-Date Expenditure'])
+    for (const name of ['Current Month Expenses', 'Previous Month Expenses', 'Year-to-Date Expenses'])
         expect(card(name)).toHaveTextContent('Not posted');
     expect(card('Monthly Cost Change')).toHaveTextContent('No comparable posted months');
     expect(within(card('Active Subscriptions')).getByText('0', { exact: true })).toBeVisible();
     expect(screen.queryByText(/INR|USD|0\.00/u)).not.toBeInTheDocument();
-    for (const removed of ['Draft Subscriptions', 'Active Subscriptions With Posted Cost', 'Monthly Expenditure Trend',
-        'Subscription-wise Expenditure', 'Current vs Previous Month by Category', 'Active subscriptions in scope'])
+    for (const removed of ['Draft Subscriptions', 'Active Subscriptions With Posted Cost', 'Monthly Expense Trend',
+        'Subscription-wise Expenses', 'Current vs Previous Month by Category', 'Active subscriptions in scope'])
         expect(screen.queryByRole('heading', { name: removed })).not.toBeInTheDocument();
-    expect(screen.getAllByText(/appear once\s+approved expenditure is posted/u)).toHaveLength(1);
-    expect(screen.queryByText('No approved expenditure for this selection.')).not.toBeInTheDocument();
+    expect(screen.getAllByText(/appear once\s+approved expenses are posted/u)).toHaveLength(1);
+    expect(screen.queryByText('No approved expenses for this selection.')).not.toBeInTheDocument();
 });
 
 const readyReport = {
@@ -248,20 +248,20 @@ const readyReport = {
 it('renders the PRD KPIs, five charts and the category comparison from posted amounts, per currency', async () => {
     openDashboard({ getReport: () => readyReport });
     const card = name => screen.getByRole('heading', { name, exact: true }).closest('.buh-metric');
-    expect(await screen.findByRole('heading', { name: 'Current Month Expenditure' })).toBeVisible();
-    expect(card('Current Month Expenditure')).toHaveTextContent('2026-11');
-    expect(within(card('Current Month Expenditure')).getByText(/INR\s?1,200\.00/u)).toBeVisible();
-    expect(within(card('Current Month Expenditure')).getByText(/USD\s?50\.00/u)).toBeVisible();
-    expect(card('Previous Month Expenditure')).toHaveTextContent('2026-10');
-    expect(card('Year-to-Date Expenditure')).toHaveTextContent('2026-01 to 2026-11');
+    expect(await screen.findByRole('heading', { name: 'Current Month Expenses' })).toBeVisible();
+    expect(card('Current Month Expenses')).toHaveTextContent('2026-11');
+    expect(within(card('Current Month Expenses')).getByText(/INR\s?1,200\.00/u)).toBeVisible();
+    expect(within(card('Current Month Expenses')).getByText(/USD\s?50\.00/u)).toBeVisible();
+    expect(card('Previous Month Expenses')).toHaveTextContent('2026-10');
+    expect(card('Year-to-Date Expenses')).toHaveTextContent('2026-01 to 2026-11');
     expect(card('Monthly Cost Change')).toHaveTextContent('20.00%');
     expect(within(card('Active Subscriptions')).getByText('1', { exact: true })).toBeVisible();
-    for (const [chart, label] of [['Monthly Expenditure Trend', '2026-10'], ['Division-wise Expenditure', 'Design'],
-        ['Department-wise Expenditure', 'Architecture'], ['Subscription Category-wise Expenditure', 'Engineering software'],
-        ['Vendor-wise Expenditure', 'Fixture Publisher']])
+    for (const [chart, label] of [['Monthly Expense Trend', '2026-10'], ['Division-wise Expenses', 'Design'],
+        ['Department-wise Expenses', 'Architecture'], ['Subscription Category-wise Expenses', 'Engineering software'],
+        ['Vendor-wise Expenses', 'Fixture Publisher']])
         expect(within(screen.getByRole('group', { name: chart + ' chart' })).getByText(label)).toBeInTheDocument();
     // Currencies are never summed: the monthly trend keeps an INR and a USD series.
-    const monthly = screen.getByRole('group', { name: 'Monthly Expenditure Trend chart' });
+    const monthly = screen.getByRole('group', { name: 'Monthly Expense Trend chart' });
     expect(within(monthly).getByRole('heading', { name: 'INR' })).toBeInTheDocument();
     expect(within(monthly).getByRole('heading', { name: 'USD' })).toBeInTheDocument();
     const table = screen.getByRole('table', { name: 'Current vs Previous Month by Category' });
@@ -271,7 +271,7 @@ it('renders the PRD KPIs, five charts and the category comparison from posted am
         .getAllByRole('cell').map(cell => cell.textContent);
     expect(categoryCells('INR')).toEqual(['Engineering software', 'INR', '1,200.00', '1,000.00', '200.00']);
     expect(categoryCells('USD')).toEqual(['Engineering software', 'USD', '50.00', 'Not available', 'Not available']);
-    expect(screen.queryByRole('heading', { name: 'Subscription-wise Expenditure' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'Subscription-wise Expenses' })).not.toBeInTheDocument();
     expect(screen.queryByRole('heading', { name: 'Draft Subscriptions' })).not.toBeInTheDocument();
     expect(screen.getByRole('table', { name: 'Active subscriptions in scope' })).toHaveTextContent('Fixture subscription');
     expect(screen.queryByRole('button', { name: /add|edit|approve|reject|delete|create|post/iu })).not.toBeInTheDocument();
@@ -287,7 +287,7 @@ it('shows a division-head scope with only its division and departments', async (
     expect(within(division).queryByRole('option', { name: 'Projects' })).not.toBeInTheDocument();
     expect(within(screen.getByLabelText('Department', { exact: true })).queryByRole('option', { name: 'Planning' }))
         .not.toBeInTheDocument();
-    expect(await screen.findByRole('heading', { name: 'Division-wise Expenditure' })).toBeVisible();
+    expect(await screen.findByRole('heading', { name: 'Division-wise Expenses' })).toBeVisible();
     expect(reports).toEqual([{}]);
 });
 
@@ -318,23 +318,23 @@ it('shows illustrative figures in the existing cards with one notice and their a
     const note = await screen.findByRole('note');
     expect(note).toHaveTextContent('Illustrative data — not officially posted. Figures for November 2026.');
     expect(screen.queryByRole('combobox', { name: 'Data' })).not.toBeInTheDocument();
-    expect(screen.queryByText('No approved expenditure posted')).not.toBeInTheDocument();
+    expect(screen.queryByText('No approved expenses posted')).not.toBeInTheDocument();
     expect(screen.queryByText(/sample|demo/iu)).not.toBeInTheDocument();
     // November amounts are labelled with their own month, never as the current (December) month.
-    const month = screen.getByRole('heading', { name: 'Month Expenditure' }).closest('.buh-metric');
+    const month = screen.getByRole('heading', { name: 'Month Expenses' }).closest('.buh-metric');
     expect(month).toHaveTextContent('2026-11');
     expect(month).toHaveTextContent('39,033.33');
-    expect(screen.queryByRole('heading', { name: 'Current Month Expenditure' })).not.toBeInTheDocument();
-    expect(screen.getByRole('heading', { name: 'Year-to-Date Expenditure' }).closest('.buh-metric')).toHaveTextContent('39,033.33');
+    expect(screen.queryByRole('heading', { name: 'Current Month Expenses' })).not.toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Year-to-Date Expenses' }).closest('.buh-metric')).toHaveTextContent('39,033.33');
     expect(screen.getByRole('heading', { name: 'Active Subscriptions' }).closest('.buh-metric')).toHaveTextContent('1');
-    expect(screen.getByRole('heading', { name: 'Department-wise Expenditure' })).toBeVisible();
+    expect(screen.getByRole('heading', { name: 'Department-wise Expenses' })).toBeVisible();
 });
 
 it('shows genuine official postings instead of illustrative figures, never both', async () => {
     const official = { ...emptyOfficial, status: 'ready', currentMonth: [{ currency: 'USD', amount: '120.00' }],
         yearToDate: [{ currency: 'USD', amount: '120.00' }], monthly: [{ currency: 'USD', month: '2026-12', amount: '120.00' }] };
     openDashboard({ getReport: reportWith(official, illustrative) });
-    const card = (await screen.findByRole('heading', { name: 'Current Month Expenditure' })).closest('.buh-metric');
+    const card = (await screen.findByRole('heading', { name: 'Current Month Expenses' })).closest('.buh-metric');
     expect(card).toHaveTextContent('120.00');
     expect(screen.queryByText(/39,033/u)).not.toBeInTheDocument();
     expect(screen.queryByText(/Illustrative data/u)).not.toBeInTheDocument();
@@ -342,7 +342,7 @@ it('shows genuine official postings instead of illustrative figures, never both'
 
 it('keeps the official empty state when no illustrative figures exist for the selection', async () => {
     openDashboard({ getReport: reportWith(emptyOfficial) });
-    expect(await screen.findByText('No approved expenditure posted')).toBeVisible();
+    expect(await screen.findByText('No approved expenses posted')).toBeVisible();
     expect(screen.queryByText(/Illustrative data/u)).not.toBeInTheDocument();
 });
 
@@ -353,7 +353,7 @@ it('rejects a demonstration payload that is not labelled as demo data', async ()
         demoExpenditure: { ...emptyOfficial, status: 'ready' },
     }) });
     expect(await screen.findByText('The report could not be loaded.')).toBeVisible();
-    expect(screen.queryByText('No approved expenditure posted')).not.toBeInTheDocument();
+    expect(screen.queryByText('No approved expenses posted')).not.toBeInTheDocument();
 });
 
 it('opens on the latest posted month when the current calendar month is not posted yet, and says so', async () => {
@@ -366,7 +366,7 @@ it('opens on the latest posted month when the current calendar month is not post
     openDashboard({ getReport: reportWith(latest, illustrative) });
     const note = await screen.findByRole('note');
     expect(note).toHaveTextContent('December 2026 is not posted yet; a month is posted after it closes. Showing November 2026, the latest posted month.');
-    const month = screen.getByRole('heading', { name: 'Month Expenditure' }).closest('.buh-metric');
+    const month = screen.getByRole('heading', { name: 'Month Expenses' }).closest('.buh-metric');
     expect(month).toHaveTextContent('2026-11');
     expect(month).toHaveTextContent('26,617.60');
     expect(screen.getByRole('heading', { name: 'Monthly Cost Change' }).closest('.buh-metric')).toHaveTextContent('18.38%');

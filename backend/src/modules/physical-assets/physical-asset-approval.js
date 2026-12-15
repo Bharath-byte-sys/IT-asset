@@ -67,7 +67,7 @@ function readTransferInput(input) {
     toDepartmentId: f.id(fields.toDepartmentId, 'the new owning department'),
     toCostCenterId: f.id(fields.toCostCenterId, 'the new cost center'),
     transferDate: f.date(fields.transferDate, 'the transfer date', { required: true }),
-    reason: f.text(fields.reason, 'a transfer reason', { max: 500, required: true }),
+    reason: f.text(fields.reason, 'a transfer reason', { max: 500 }) || 'No reason given',
   };
   if (values.toCostCenterId != null && values.toDepartmentId == null) throw invalid('Select the new owning department for the cost center.');
   if (values.toEmployeeId == null && values.toLocationId == null && values.toDepartmentId == null) {
@@ -78,7 +78,7 @@ function readTransferInput(input) {
 
 function readRemarks(input, { required = false } = {}) {
   const fields = f.body(input ?? {}, ['remarks']);
-  return f.text(fields.remarks, 'remarks', { max: 500, required });
+  return f.text(fields.remarks, 'remarks', { max: 500 }) || (required ? 'No reason given' : null);
 }
 
 function readDisposalInput(input) {
@@ -86,7 +86,7 @@ function readDisposalInput(input) {
     'expectedCharges', 'buyerOrRecipient', 'dataSanitizationRequired', 'remarks']);
   return {
     assetId: f.id(fields.assetId, 'an asset', { required: true }),
-    reason: f.text(fields.reason, 'a disposal reason', { max: 500, required: true }),
+    reason: f.text(fields.reason, 'a disposal reason', { max: 500 }) || 'No reason given',
     method: f.choice(fields.method, 'a disposal method', disposalMethods),
     condition: f.choice(fields.condition, 'the asset condition', f.conditions),
     proposedDate: f.date(fields.proposedDate, 'the proposed disposal date', { required: true }),

@@ -2,6 +2,7 @@ import { Download, FileSpreadsheet } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { reportsApi } from '../../api/reports.api.js';
+import { expenseText } from '../finance/expense-text.js';
 import { DEFAULT_PAGE_SIZE } from '../../components/common/usePagination.js';
 import { AdminDataTable } from '../admin/records/AdminDataTable.jsx';
 import { useRecordSessionError } from '../auth/use-record-session-error.js';
@@ -137,7 +138,7 @@ function FiltersForm({ catalog, definition, draft, update, onReportType, onApply
         <form onSubmit={event => { event.preventDefault(); if (!dateError && dirty) onApply(); }}>
             <div className="admin-tools__filter-grid">
                 <ReportSelect label="Report type" value={definition.type} onChange={onReportType}
-                    options={catalog.reports.map(report => ({ id: report.type, name: report.label }))}/>
+                    options={catalog.reports.map(report => ({ id: report.type, name: expenseText(report.label) }))}/>
                 <label className="admin-tools__field">
                     <span>Search</span>
                     <input type="search" value={draft.q} maxLength={160} onChange={event => update('q', event.target.value)}/>
@@ -163,7 +164,7 @@ function FiltersForm({ catalog, definition, draft, update, onReportType, onApply
             {dateError && <p className="admin-tools__field-error" id={errorId} role="alert">Through date must be on or after From date.</p>}
             <div className="admin-tools__filter-grid report-subgrid">
                 <ReportSelect label="Sort by" value={draft.sort} placeholder="Default order" onChange={value => update('sort', value)}
-                    options={definition.columns.map(column => ({ id: column.key, name: column.label }))}/>
+                    options={definition.columns.map(column => ({ id: column.key, name: expenseText(column.label) }))}/>
                 <ReportSelect label="Sort direction" value={draft.direction} disabled={!draft.sort}
                     onChange={value => update('direction', value)}
                     options={[{ id: 'asc', name: 'Ascending' }, { id: 'desc', name: 'Descending' }]}/>
@@ -178,7 +179,7 @@ function FiltersForm({ catalog, definition, draft, update, onReportType, onApply
 
 function ReportError({ error, retry }) {
     return <div className="admin-tools__empty" role="alert">
-        <p>{error.status === 403 ? 'You do not have permission to view this report.' : error.message}</p>
+        <p>{error.status === 403 ? 'You do not have permission to view this report.' : expenseText(error.message)}</p>
         {error.status !== 403 && <button type="button" className="admin-records-button" onClick={retry}>Try again</button>}
     </div>;
 }
@@ -190,15 +191,15 @@ const poolMetrics = [
     ['unusedPercentage', 'Unused capacity'],
 ];
 const expenditureMetrics = [
-    ['amount', 'Posted ledger total'], ['allocatedAmount', 'Allocated expenditure'],
-    ['unusedAmount', 'Unused expenditure'], ['pendingAmount', 'Pending reservation amount'],
+    ['amount', 'Posted ledger total'], ['allocatedAmount', 'Allocated expenses'],
+    ['unusedAmount', 'Unused expenses'], ['pendingAmount', 'Pending reservation amount'],
     ['unattributedAmount', 'Unattributed amount'],
 ];
 
 function ReportSummary({ summary }) {
     if (Array.isArray(summary?.expectedByCurrency)) {
         return <section className="report-summary report-summary-group" aria-label="Filtered renewal forecast">
-            <h3>Expected renewal expenditure</h3>
+            <h3>Expected renewal expenses</h3>
             {summary.expectedByCurrency.length ? <dl className="admin-records-details report-summary-grid">
                 {summary.expectedByCurrency.map(({ currency, amount }) => <div key={currency}>
                     <dt>{currency}</dt><dd>{formatFinanceMoney(currency, amount) ?? '\u2014'}</dd>
@@ -207,7 +208,7 @@ function ReportSummary({ summary }) {
         </section>;
     }
     if (summary?.byCurrency?.length) {
-        return <section className="report-summary" aria-label="Filtered expenditure totals">
+        return <section className="report-summary" aria-label="Filtered expenses totals">
             {summary.byCurrency.map(total => <div key={total.currency} className="report-summary-group">
                 <h3>{total.currency}</h3>
                 <dl className="admin-records-details report-summary-grid">
@@ -232,7 +233,7 @@ function ReportSummary({ summary }) {
         {Array.isArray(summary.postedUnusedByCurrency) && <dl className="admin-records-details report-summary-grid">
             <div><dt>Approved posted unused cost{summary.postedUnusedMonth ? ' in ' + summary.postedUnusedMonth : ''}</dt>
                 <dd>{summary.postedUnusedByCurrency.length ? summary.postedUnusedByCurrency.map(({ currency, amount }) =>
-                    <div key={currency}>{formatFinanceMoney(currency, amount) ?? '\u2014'}</div>) : 'No approved expenditure posted'}</dd>
+                    <div key={currency}>{formatFinanceMoney(currency, amount) ?? '\u2014'}</div>) : 'No approved expenses posted'}</dd>
             </div>
         </dl>}
         {summary.monthlyUnusedByCurrency?.length > 0 && <dl className="admin-records-details report-summary-grid">
@@ -354,7 +355,7 @@ function ReportsWorkspace({ catalog, handleSessionError, initialReport, initialF
             }}/>
         <section className="admin-tools__panel" aria-labelledby={resultsHeading} aria-busy={!response || undefined}>
             <div className="admin-tools__panel-header">
-                <div><h2 id={resultsHeading}>{data?.label ?? definition.label}</h2>
+                <div><h2 id={resultsHeading}>{expenseText(data?.label ?? definition.label)}</h2>
                     {definition.dateMode === 'periods' && <p>Approved, posted financial ledger entries grouped by recorded currency.</p>}
                     {definition.type === 'renewal-report' && <p>Expected renewal costs are forecasts. Amounts use their recorded currencies.</p>}
                 </div>
@@ -369,12 +370,12 @@ function ReportsWorkspace({ catalog, handleSessionError, initialReport, initialF
                     </button>
                 </div>}
             </div>
-            {data?.summary?.snapshotNote && <p className="report-context-note" role="note">{data.summary.snapshotNote}</p>}
-            {data?.summary?.organizationNote && <p className="report-context-note">{data.summary.organizationNote}</p>}
+            {data?.summary?.snapshotNote && <p className="report-context-note" role="note">{expenseText(data.summary.snapshotNote)}</p>}
+            {data?.summary?.organizationNote && <p className="report-context-note">{expenseText(data.summary.organizationNote)}</p>}
             {data?.summary && <ReportSummary summary={data.summary}/>}
-            {exportError && <p className="admin-tools__inline-notice" role="alert">{exportError}</p>}
+            {exportError && <p className="admin-tools__inline-notice" role="alert">{expenseText(exportError)}</p>}
             {response?.error && <ReportError error={response.error} retry={() => setRequest(current => ({ ...current }))}/>}
-            {!response?.error && <AdminDataTable headingId={resultsHeading} columns={columns.map(column => column.label)}
+            {!response?.error && <AdminDataTable headingId={resultsHeading} columns={columns.map(column => expenseText(column.label))}
                 descriptionId={data?.rows.length ? undefined : feedbackId} loading={!response} serverPagination={pagination}
                 className="admin-tools__table report-table" regionLabel="Report results table">
                 {(data?.rows ?? []).map((row, index) => <tr key={index}>
@@ -386,7 +387,7 @@ function ReportsWorkspace({ catalog, handleSessionError, initialReport, initialF
             {!response && <p className="admin-tools__empty" role="status" id={feedbackId}>Loading report&hellip;</p>}
             {data && !data.rows.length && <div className="admin-tools__empty" id={feedbackId} role="status">
                 <span className="admin-tools__icon"><FileSpreadsheet size={21} aria-hidden="true"/></span>
-                <strong>{data.emptyMessage || 'No report rows match the selected filters.'}</strong>
+                <strong>{expenseText(data.emptyMessage || 'No report rows match the selected filters.')}</strong>
                 {definition.dateMode === 'periods' && <span>Check the report filters or ask Finance to confirm
                     that cost allocations are approved and posted for this period.</span>}
             </div>}

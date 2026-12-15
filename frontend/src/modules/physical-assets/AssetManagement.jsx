@@ -7,6 +7,7 @@ import { assetManagementSections as sections, managementExtras, masterSections, 
 import { assetFinancialCurrency, maintenanceCostLabel, today as utcToday } from './AssetReportingData.js';
 import { AmcDirectory } from './AmcDirectory.jsx';
 import { MaintenanceRequestForm } from './MaintenanceRequestForm.jsx';
+import { useFreshAssetLists } from './PhysicalAssetStore.jsx';
 
 const status = value => String(value ?? '').trim().toLowerCase();
 const amount = value => Math.round((Number(value) + Number.EPSILON) * 100) / 100;
@@ -448,6 +449,7 @@ function GroupForm({ group, record, initialAssetId, data, actions, onClose, pend
 }
 
 function ManagementDialog({ group, data, actions, selection, onClose }) {
+    useFreshAssetLists();
     const config = sections[group];
     const { record, mode, initialAssetId } = selection;
     const heading = useId();

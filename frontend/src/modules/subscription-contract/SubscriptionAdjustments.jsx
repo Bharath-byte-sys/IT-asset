@@ -134,7 +134,7 @@ function AdjustmentForm({ subscriptionId, period, handleSessionError, onBusy, on
                 </div>
                 <label>Tax rate (%)<input name="taxPercentage" inputMode="decimal" pattern="[0-9]{1,3}([.][0-9]{1,4})?"
                     maxLength={8} defaultValue={period.taxPercentage ?? ''}/></label>
-                <label>Reason<textarea name="reason" rows={3} maxLength={255} required/></label>
+                <label>Reason<textarea name="reason" rows={3} maxLength={255}/></label>
                 <ContractResourceStatus resource={documents} label="supporting documents"/>
                 <label>Supporting document
                     <select required disabled={!items.length} value={selectedDocumentId}

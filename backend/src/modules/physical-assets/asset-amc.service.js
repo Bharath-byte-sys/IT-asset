@@ -53,8 +53,8 @@ function readContract(input) {
 function readStatus(input) {
   const body = fields.body(input, ['status', 'reason']);
   const status = fields.choice(body.status, 'contract status', ['active', 'terminated']);
-  const reason = fields.text(body.reason, 'a status change reason', { max: 255 });
-  if (status === 'terminated' && !reason) throw invalid('Enter the reason for terminating the AMC contract.');
+  let reason = fields.text(body.reason, 'a status change reason', { max: 255 });
+  if (status === 'terminated' && !reason) reason = 'No reason given';
   return { status, reason };
 }
 

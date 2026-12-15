@@ -434,7 +434,8 @@ function readProcurement(input, { editing = false } = {}) {
   const invoiceNumber = text(fields.invoiceNumber, 'the supplier invoice number', { max: 60 });
   return {
     procurement: {
-      vendor_id: id(fields.vendorId, 'a vendor', { required: true }),
+      // Optional: a draft without a vendor is saved under the "Not specified" placeholder.
+      vendor_id: id(fields.vendorId, 'a vendor'),
       purchase_order_number: purchaseOrderNumber,
       purchase_date: date(typeof fields.purchaseDate === 'string' ? fields.purchaseDate.trim() : fields.purchaseDate,
         'the purchase date', { notFuture: true }),
@@ -453,7 +454,7 @@ function readProcurement(input, { editing = false } = {}) {
 function readProcurementDecision(action, input) {
   if (action === 'cancel') {
     const fields = body(input, ['reason']);
-    return { reason: text(fields.reason, 'a cancellation reason', { max: 255, required: true }) };
+    return { reason: text(fields.reason, 'a cancellation reason', { max: 255 }) || 'No reason given' };
   }
   const fields = body(input, ['invoiceNumber', 'invoiceDate', 'notes']);
   return {

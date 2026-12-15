@@ -218,7 +218,7 @@ function LoadedFinancialDetails({ data, subscriptionId, poolId, subscriptionStat
         {data.asOf && <p className="financial-details-note">Financial records as of <time dateTime={data.asOf}>{data.asOf}</time></p>}
         {poolId != null && <p className="financial-details-note">Invoice, contract, and renewal figures cover the linked subscription. Seat costs use this pool's seats when confirmed pricing supports them.</p>}
         <DetailList values={[
-            ['Actual invoice expenditure', invoiceTotals.length
+            ['Actual invoice expenses', invoiceTotals.length
                 ? <ul className="financial-details-invoices">{invoiceTotals.map(invoice =>
                     <li key={invoice.currency}>{display.money(invoice.currency, invoice.amount) ?? display.missing}</li>
                 )}</ul> : 'No invoices recorded.'],

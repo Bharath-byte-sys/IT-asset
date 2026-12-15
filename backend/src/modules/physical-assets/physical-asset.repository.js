@@ -1,6 +1,7 @@
 'use strict';
 
 const { getDatabase } = require('../../config/database.js');
+const { PLACEHOLDER_VENDOR_CODE, placeholderVendorId } = require('../subscriptions/catalog-placeholder.js');
 const { withCurrentAssetDepreciation } = require('./asset-depreciation-projection.js');
 const { moneyUnits } = require('./asset-depreciation-calculation.js');
 const { createVerification, readVerifications } = require('./physical-asset-verification.js');
@@ -628,15 +629,23 @@ async function readProcurements(db, id) {
 const procurementReference = id => 'PROC-' + String(id).padStart(6, '0');
 const procurementMoneyText = value => typeof value === 'string' ? value : moneyText(value);
 
-async function lockProcurementVendor(trx, vendorId) {
-  // Keep the vendor locked through save so two drafts cannot claim the same nonblank PO.
-  const vendor = await trx('vendors').where('id', vendorId).forUpdate().first('id', 'status');
-  if (!vendor) fail('ASSET_VENDOR_NOT_FOUND');
-  if (String(vendor.status).toLowerCase() !== 'active') fail('ASSET_VENDOR_INACTIVE');
+// A draft saved without a vendor uses the shared "Not specified" placeholder (the database needs a vendor).
+async function withProcurementVendor(trx, procurement) {
+  if (procurement.vendor_id != null) return procurement;
+  return { ...procurement, vendor_id: await placeholderVendorId(trx) };
 }
 
-async function savedProcurementLines(trx, procurement, lines, excludedId) {
-  if (procurement.purchase_order_number !== null) {
+async function lockProcurementVendor(trx, vendorId) {
+  // Keep the vendor locked through save so two drafts cannot claim the same nonblank PO.
+  const vendor = await trx('vendors').where('id', vendorId).forUpdate().first('id', 'status', 'vendor_code');
+  if (!vendor) fail('ASSET_VENDOR_NOT_FOUND');
+  if (String(vendor.status).toLowerCase() !== 'active') fail('ASSET_VENDOR_INACTIVE');
+  return { unspecified: vendor.vendor_code === PLACEHOLDER_VENDOR_CODE };
+}
+
+async function savedProcurementLines(trx, procurement, lines, excludedId, vendor) {
+  // Purchase order numbers are unique per vendor; drafts without a vendor are not compared with each other.
+  if (procurement.purchase_order_number !== null && !vendor?.unspecified) {
     const sameOrder = trx('asset_procurements').where('vendor_id', procurement.vendor_id)
       .whereRaw('TRIM(purchase_order_number) = ?', [procurement.purchase_order_number]).whereNot('status', 'cancelled');
     if (excludedId != null) sameOrder.whereNot('id', excludedId);
@@ -775,10 +784,11 @@ function createPhysicalAssetRepository(database = getDatabase) {
       });
     },
 
-    createProcurement({ procurement, lines }, context) {
+    createProcurement({ procurement: input, lines }, context) {
       return write(async trx => {
-        await lockProcurementVendor(trx, procurement.vendor_id);
-        const items = await savedProcurementLines(trx, procurement, lines);
+        const procurement = await withProcurementVendor(trx, input);
+        const vendor = await lockProcurementVendor(trx, procurement.vendor_id);
+        const items = await savedProcurementLines(trx, procurement, lines, undefined, vendor);
         const [id] = await trx('asset_procurements').insert({ ...procurement, status: 'draft', created_by: context.actorUserId });
         await trx('asset_procurements').where({ id }).update({ procurement_reference: procurementReference(id) });
         await trx('asset_purchase_lines').insert(items.map(line => ({ ...line, procurement_id: id })));
@@ -819,11 +829,12 @@ function createPhysicalAssetRepository(database = getDatabase) {
       });
     },
 
-    updateProcurement(id, { procurement, lines }, context) {
+    updateProcurement(id, { procurement: input, lines }, context) {
       return write(async trx => {
-        await lockProcurementVendor(trx, procurement.vendor_id);
+        const procurement = await withProcurementVendor(trx, input);
+        const vendor = await lockProcurementVendor(trx, procurement.vendor_id);
         await lockEditableProcurement(trx, id, lines);
-        const items = await savedProcurementLines(trx, procurement, lines, id);
+        const items = await savedProcurementLines(trx, procurement, lines, id, vendor);
         const [before] = await readProcurements(trx, id);
         await trx('asset_procurements').where({ id }).update(procurement);
         for (const { id: lineId, ...values } of items) {

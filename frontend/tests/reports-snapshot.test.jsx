@@ -51,3 +51,27 @@ it('sends one "as of" date for capacity reports and shows the snapshot coverage 
     expect(requests.at(-1)).not.toHaveProperty('from');
     expect(screen.getByRole('note')).toHaveTextContent('1 pool has no recorded capacity for this date and is excluded.');
 });
+
+it('shows expense labels from the report API without changing report identifiers', async () => {
+    const apiColumns = [{ key: 'amount', label: 'Approved expenditure', format: 'money' }];
+    vi.spyOn(apiClient, 'get').mockImplementation(async path => {
+        if (path === '/auth/csrf') return { data: { csrfToken: 'synthetic-token' } };
+        if (path === '/reports/catalog') return { data: {
+            ...catalog, reports: [{ type: 'department-expenditure', label: 'Department-wise Expenditure',
+                dateMode: 'periods', columns: apiColumns }],
+        } };
+        if (path === '/reports/department-expenditure') return { data: {
+            type: 'department-expenditure', label: 'Department-wise Expenditure', columns: apiColumns, rows: [],
+            pagination: { page: 1, pageSize: 15, total: 0, totalPages: 0 },
+            emptyMessage: 'No approved expenditure has been posted for the selected filters.',
+        } };
+        throw new Error('Unexpected route: ' + path);
+    });
+    render(<MemoryRouter><AuthProvider><ReportsPage/></AuthProvider></MemoryRouter>);
+    expect(await screen.findByRole('heading', { name: 'Department-wise Expenses' })).toBeVisible();
+    expect(screen.getByRole('combobox', { name: 'Report type' })).toHaveValue('department-expenditure');
+    expect(screen.getByRole('option', { name: 'Department-wise Expenses' })).toHaveValue('department-expenditure');
+    expect(screen.getByRole('columnheader', { name: 'Approved expenses' })).toBeVisible();
+    expect(screen.getByRole('option', { name: 'Approved expenses' })).toHaveValue('amount');
+    expect(await screen.findByText('No approved expenses have been posted for the selected filters.')).toBeVisible();
+});

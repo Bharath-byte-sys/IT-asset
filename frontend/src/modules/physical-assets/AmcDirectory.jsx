@@ -114,7 +114,7 @@ function AmcDetails({ item, manage, onEdit, change, pending }) {
             <AssetFormSection title="Change status">
                 <AssetField label="New status" choices={choices} value={next} onChange={event => setNext(event.target.value)}
                     required disabled={pending}/>
-                {next && <AssetField label="Reason" name="reason" as="textarea" required={next === 'terminated'} maxLength={255} disabled={pending}/>}
+                {next && <AssetField label="Reason" name="reason" as="textarea" maxLength={255} disabled={pending}/>}
             </AssetFormSection>
             <button type="submit" className="asset-button" disabled={pending || !next}>Update status</button>
         </form>}

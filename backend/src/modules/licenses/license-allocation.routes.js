@@ -101,6 +101,20 @@ function createLicenseAllocationRoutes(auth, loadPermissions = listRolePermissio
       response.set('Cache-Control', 'no-store').status(201).json({ items });
     });
 
+  // Bulk allocation by department: choose departments, then tick employees.
+  router.route(path + '/bulk/departments').options(origin)
+    .get(origin, authenticateSession, allocation, async (request, response) => {
+      response.set('Cache-Control', 'no-store').json({ items: await service.bulkDepartments(request.query) });
+    });
+  router.route(path + '/bulk/employees').options(origin)
+    .get(origin, authenticateSession, allocation, async (request, response) => {
+      response.set('Cache-Control', 'no-store').json({ items: await service.bulkEmployees(request.query) });
+    })
+    .post(origin, authenticateSession, allocation, csrf, async (request, response) => {
+      const items = await service.bulkAllocateEmployees(request.body, actor(response).id, { ipAddress: request.ip });
+      response.set('Cache-Control', 'no-store').status(201).json({ items });
+    });
+
   router.route(path + '/:id').options(origin).get(origin, ...read, async (request, response) => {
     response.json({ item: await service.get(request.params.id) });
   });

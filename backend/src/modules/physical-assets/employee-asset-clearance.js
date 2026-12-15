@@ -32,9 +32,7 @@ function readClearanceInput(input, creating = false) {
 
 function readReason(input, label) {
   const values = fields.body(input, ['reason']);
-  const reason = fields.longText(values.reason, label, 500);
-  if (!reason) throw invalid('Enter ' + label.toLowerCase() + '.');
-  return reason;
+  return fields.longText(values.reason, label, 500) || 'No reason given';
 }
 
 function itemPathId(value) {

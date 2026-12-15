@@ -48,6 +48,10 @@ function text(value, limit, label, optional = false) {
   return trimmed;
 }
 
+// Reasons are optional on the forms; the saved records need a value.
+const optionalReason = (value, limit, label) =>
+  value == null || (typeof value === 'string' && !value.trim()) ? 'No reason given' : text(value, limit, label);
+
 function date(value, label) {
   try {
     return readPurchaseDate(value, label);
@@ -127,7 +131,7 @@ function readDecision(body) {
   if (!record(body, ['revision', 'decision', 'reason']) || !renewalActions.has(body.decision)) {
     throw invalid('Choose an available renewal decision.');
   }
-  return { revision: revision(body.revision), decision: body.decision, reason: text(body.reason, 255, 'a decision reason') };
+  return { revision: revision(body.revision), decision: body.decision, reason: optionalReason(body.reason, 255, 'a decision reason') };
 }
 
 function readCompletion(body) {
@@ -173,7 +177,7 @@ function readCompletion(body) {
   return { revision: revision(body.revision), effectiveFrom, endDate, nextRenewal, billingCycle, currency: code,
     purchasedQuantity, autoRenewal, notice, maximumAllowedUsers, purchaseOrderNumber,
     planName: text(body.planName, 255, 'the renewed plan', true),
-    reason: text(body.reason, 246, 'a renewal reason'), amounts, metadata };
+    reason: optionalReason(body.reason, 246, 'a renewal reason'), amounts, metadata };
 }
 
 async function lockRenewal(trx, termId, revisionToken, lockPools = false) {

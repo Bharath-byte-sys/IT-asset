@@ -10,6 +10,16 @@ export function PhysicalAssetProvider({ children, enabled = true, api }) {
     return <PhysicalAssetContext.Provider value={{ store, enabled }}>{children}</PhysicalAssetContext.Provider>;
 }
 
+// Pop-ups call this when they open, so the asset, employee and vendor lists they offer are always the latest saved ones.
+export function useFreshAssetLists() {
+    const context = useContext(PhysicalAssetContext);
+    const store = context?.store;
+    const enabled = context?.enabled;
+    useEffect(() => {
+        if (store && enabled) void store.actions.refresh?.();
+    }, [store, enabled]);
+}
+
 export function usePhysicalAssets(refreshKey, canRead = true) {
     const { store, enabled } = useContext(PhysicalAssetContext);
     useEffect(() => {

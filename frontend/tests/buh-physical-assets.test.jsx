@@ -120,7 +120,7 @@ async function openAssetsTab(browser) {
 it('loads physical assets only when the tab opens and shows one inventory summary', async () => {
     const browser = userEvent.setup();
     const { assetRequests } = openDashboard();
-    await screen.findByText('No verified expenditure data available.');
+    await screen.findByText('No verified expenses data available.');
     expect(assetRequests).toEqual([]);
     const panel = await openAssetsTab(browser);
     expect(assetRequests).toEqual([{}]);
@@ -154,7 +154,7 @@ it('uses the operational scope for both asset classifications and keeps book val
     expect(metric('Total Procurement Cost')).toHaveTextContent('68,000.00');
     expect(metric('Current Net Book Value')).toHaveTextContent('750.25');
     expect(metric('Current Net Book Value')).toHaveTextContent(/(?:INR|\u20b9)\s*0\.00/u);
-    const procurement = within(panel).getByRole('table', { name: 'Hardware Procurement Expenditure' });
+    const procurement = within(panel).getByRole('table', { name: 'Hardware Procurement Expenses' });
     expect(within(procurement).getByText('LAP-0001', { exact: true })).toBeVisible();
     expect(within(procurement).getByText('IT-000001', { exact: true })).toBeVisible();
     expect(within(panel).queryByRole('combobox', { name: 'Data scope' })).toBeNull();
@@ -185,9 +185,9 @@ it('shows warranty warnings and missing book values from the API', async () => {
     expect(within(panel).getByRole('heading', { name: 'Current Net Book Value' }).closest('.buh-metric'))
         .toHaveTextContent('0 of 2 recorded');
     for (const title of ['Asset Category Distribution', 'Department-wise Asset Count', 'Division-wise Asset Count',
-        'Monthly Procurement Cost', 'Asset Acquisition Trend', 'Warranty Expiry Trend', 'Maintenance Expenditure',
+        'Monthly Procurement Cost', 'Asset Acquisition Trend', 'Warranty Expiry Trend', 'Maintenance Expenses',
         'Employee-wise Asset Allocation', 'Department-wise Asset Inventory', 'Division-wise Asset Inventory',
-        'BUH-wise Asset Inventory', 'Hardware Procurement Expenditure']) {
+        'BUH-wise Asset Inventory', 'Hardware Procurement Expenses']) {
         expect(within(panel).getByRole('heading', { name: title })).toBeVisible();
     }
 });

@@ -7,7 +7,6 @@ const { combineSeatUsage } = require('./cost-allocation-seat-history.js');
 const { calculateLicenseSeatMetrics } = require('../licenses/license-operational-metrics.js');
 
 const organizationHistoryStart = dayIndex('2026-11-27');
-const fixedMethods = new Set(['equal', 'license_based', 'percentage', 'manual']);
 const amountKeys = {
   allocated: 'allocatedAmount', unused: 'unusedAmount', pending: 'pendingAmount', unattributed: 'unattributedAmount',
 };
@@ -173,10 +172,11 @@ function manualAmounts(rule, slices, organizations, issue) {
   return [...amounts].sort(([left], [right]) => left - right);
 }
 
-function compatible(rule, period, subscription) {
-  if (!rule || rule.method === 'dedicated' || rule.method === 'source_users') return true;
-  if (rule.method === 'seat_based') return period.pricingModel === 'per_seat';
-  return fixedMethods.has(rule.method) && (period.pricingModel ?? subscription.pricingModel) === 'fixed';
+// A single 100% share is how "Dedicated" to a non-owning department is saved; report it as dedicated.
+function reportedMethod(rule) {
+  const [target, ...others] = rule?.targets ?? [];
+  return rule?.method === 'percentage' && target && !others.length && percentageWeight(target.percentage) === 1000000n
+    ? 'dedicated' : rule?.method ?? null;
 }
 
 function metricsForPool(purchased, usage, verified) {
@@ -349,7 +349,7 @@ function calculateCostAllocationPreview({
   function append(slice, bucket, amount, org) {
     if (amount === 0n) return;
     const { period, rule } = slice;
-    const method = rule?.method ?? null;
+    const method = reportedMethod(rule);
     const key = [period.id, method, bucket, org && organizationKey(org)].join('|');
     const previous = aggregates.get(key);
     const organization = org ?? {};
@@ -396,10 +396,6 @@ function calculateCostAllocationPreview({
         const { rule, period } = slice;
         if (!rule) {
           issue('ALLOCATION_RULE_UNAVAILABLE', 'One or more service days have no applicable allocation rule.');
-          return distribute(slice);
-        }
-        if (!compatible(rule, period, subscription)) {
-          issue('ALLOCATION_PRICING_MODEL_MISMATCH', 'An allocation rule is incompatible with the recorded pricing model.');
           return distribute(slice);
         }
         if (rule.method === 'manual') {

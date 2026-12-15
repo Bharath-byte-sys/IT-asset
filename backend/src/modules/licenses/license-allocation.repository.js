@@ -4,7 +4,8 @@ const { getDatabase } = require('../../config/database.js');
 const { filterDashboardSubscriptions } = require('../dashboard/it-dashboard-scope.js');
 const { subscriptionScope } = require('../finance/financial-read.service.js');
 const { operationalSubscriptions } = require('../subscriptions/subscription-demo.repository.js');
-const { allocate, revoke, reassign, readHistoryRelation, currentLicenseDate } = require('./license-allocation-mutations.js');
+const { allocate, revoke, reassign, readHistoryRelation, currentLicenseDate, lockPool } = require('./license-allocation-mutations.js');
+const { confirmEmployeeAllocation, readBulkDepartments, readBulkEmployees } = require('./license-bulk-employee-allocation.js');
 const { confirmedBulkRows, readBulkPreview, readBulkSources } = require('./license-bulk-allocation-source.js');
 const { readOperationalLicenseMetrics } = require('./license-operational-metrics.js');
 const { eligibleRecipientIds, writeNotifications } = require('../notifications/notification.repository.js');
@@ -253,6 +254,23 @@ function createLicenseAllocationRepository(database = getDatabase) {
         }
         return items;
       }, writeOptions);
+    },
+
+    bulkDepartments() {
+      return database().transaction(readBulkDepartments, readSnapshot);
+    },
+
+    bulkEmployees(input) {
+      return database().transaction(tx => readBulkEmployees(tx, input), readSnapshot);
+    },
+
+    bulkAllocateEmployees(input, audit) {
+      return database().transaction(tx => confirmEmployeeAllocation(tx, input, audit, {
+        lockPool,
+        occupiedSeats: async (db, poolId) => Number((await db('license_allocations')
+          .where('license_pool_id', poolId).whereNotNull('active_seat_number').count('* as seats').first()).seats),
+        allocateOne: (db, item, itemAudit) => writeAllocationChange(db, allocate, item, 'allocate', itemAudit),
+      }), writeOptions);
     },
   };
 }

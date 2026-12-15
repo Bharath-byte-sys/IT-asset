@@ -68,20 +68,20 @@ export function distinctSubscriptionLabels(subscriptions, label = subscriptionLa
     }));
 }
 
-// Why a subscription cannot take an allocation rule yet (no method applies).
-export function setupGap(subscription) {
-    return availableMethods(subscription).length ? null : 'set pricing model or owning department';
-}
-
 export function departmentLabel(department) {
     return [department.departmentName, department.divisionName, department.buhName].filter(Boolean).join(' / ');
 }
 
+// Every subscription can use all three categories. Only License Based is left out for purchases without
+// license seats, because it has nothing to weigh departments by.
 export function availableMethods(subscription) {
-    const { departmentId, pricingModel, seatlessPurchase } = subscription;
-    const choices = departmentId != null ? ['dedicated'] : [];
-    if (seatlessPurchase) return [...choices, 'equal', 'percentage', ...(pricingModel === 'fixed' ? ['manual'] : [])];
-    if (pricingModel === 'per_seat') return [...choices, 'seat_based'];
-    if (pricingModel === 'fixed') return [...choices, ...targetMethods];
-    return choices;
+    return ['dedicated', 'seat_based', ...targetMethods]
+        .filter(method => method !== 'license_based' || !subscription.seatlessPurchase);
+}
+
+// "Dedicated" to a department other than the owning one is saved as a single 100% share.
+export function ruleMethod(rule) {
+    const [target, ...others] = rule.targets ?? [];
+    return rule.method === 'percentage' && target && !others.length && Number(target.percentage) === 100
+        ? 'dedicated' : rule.method;
 }

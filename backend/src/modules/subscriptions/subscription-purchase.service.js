@@ -74,7 +74,9 @@ function readPurchase(body, demo) {
     }
     if (body.verified !== true) throw invalid('Confirm the contract details against the purchase records.');
   }
-  const reason = demo ? 'DEMO / NOT REAL PROCUREMENT - license entitlement activation (zero cost)' : requiredText(body.reason, 'purchase reason');
+  const reason = demo ? 'DEMO / NOT REAL PROCUREMENT - license entitlement activation (zero cost)' 
+    // The form no longer asks for a reason; history and audit rows still record one.
+    : body.reason == null || body.reason === '' ? 'Opening purchase' : requiredText(body.reason, 'purchase reason');
   const inputs = demo ? {} : periodInputs({ ...body, currency, billingCycle });
   const amounts = calculatePurchaseAmounts({
     ...body, purchasedQuantity, billingCycle, unitPrice: demo ? '0' : body.unitPrice,
@@ -178,7 +180,7 @@ async function purchaseContacts(db, { ownerId, responsibleManagerId }) {
 }
 
 async function prepareOpeningPurchase(db, id, purchase, { demo = false, originalDemo = false, forApproval = false,
-  expectedStatus = 'draft', approvedInvoice = null } = {}) {
+  expectedStatus = 'draft', approvedInvoice = null, allowInvoiceWithoutFile = false } = {}) {
   const subscription = await db('subscriptions as s').where('s.id', id)
     .first(...subscriptionRevisionFields, 's.subscription_reference_id as subscriptionReferenceId',
       's.cost_attribution_method as costAttributionMethod', ...(forApproval ? [
@@ -305,7 +307,7 @@ async function prepareOpeningPurchase(db, id, purchase, { demo = false, original
   const contacts = demo ? null : await purchaseContacts(db, subscription);
   const invoice = isDomain ? await domainInvoiceEvidence(db, id, {
     amount: purchase.amounts.total_amount, currency: purchase.currency,
-    invoiceId: approvedInvoice?.id, documentId: approvedInvoice?.documentId, lock: true,
+    invoiceId: approvedInvoice?.id, documentId: approvedInvoice?.documentId, lock: true, requireDocument: !allowInvoiceWithoutFile,
   }) : null;
   if (isDomain && !invoice) {
     throw conflict(approvedInvoice ? 'The approved invoice evidence is unavailable or no longer matches the approved purchase.'
@@ -368,7 +370,7 @@ async function activateDomain(db, id, opening, actorUserId, { ipAddress, approva
   const { original, metadata } = readDraftNotes(subscription.internalNotes);
   const verifiedDomainPurchase = {
     amount: String(invoice.amount), currency: invoice.currency, invoiceId: invoice.id, invoiceNumber: invoice.number,
-    invoiceDate: invoice.date, documentId: String(invoice.documentId), approvalRequestId, registrationDate: term.startDate,
+    invoiceDate: invoice.date, documentId: invoice.documentId == null ? null : String(invoice.documentId), approvalRequestId, registrationDate: term.startDate,
   };
   if (subscription.status === 'draft') {
     const pending = await db('subscriptions').where({ id, status: 'draft' }).update({ status: 'pending_approval' });
@@ -395,7 +397,7 @@ async function activateDomain(db, id, opening, actorUserId, { ipAddress, approva
 }
 
 async function activatePurchase(db, id, purchase, actorUserId, demo, originalDemo = false, audit = null) {
-  const opening = await prepareOpeningPurchase(db, id, purchase, { demo, originalDemo });
+  const opening = await prepareOpeningPurchase(db, id, purchase, { demo, originalDemo, allowInvoiceWithoutFile: !demo });
   let directActivation;
   if (!demo) {
     if (requiresImportedPurchaseApproval(opening.subscription)) {
@@ -404,7 +406,12 @@ async function activatePurchase(db, id, purchase, actorUserId, demo, originalDem
     const { requirePurchasePolicy, requiresApproval } = require('../approvals/approvals.service.js');
     const policy = await requirePurchasePolicy(db, { requireEligibleApprover: true });
     // The saved policy can let an IT Admin activate without a request. No approval decision is recorded for it.
-    if (policy.adminDirectActivation && await eligibleUser(db, actorUserId, 'admin', 'settings.manage', true)) {
+    const direct = policy.adminDirectActivation && await eligibleUser(db, actorUserId, 'admin', 'settings.manage', true);
+    // A directly activated domain needs its invoice recorded; only then is attaching the invoice file optional.
+    if (opening.isDomain && opening.invoice.documentId == null && !direct) {
+      throw conflict('Record the actual invoice and attach it in Documents. The invoice total and currency must match the verified purchase.');
+    }
+    if (direct) {
       directActivation = { activationMethod: 'admin_direct', policyMode: policy.mode, policyRevision: policy.revision };
     } else if (requiresApproval(policy, opening.purchase.amounts.total_amount, opening.purchase.currency)) {
       throw new AuthError(409, 'PURCHASE_APPROVAL_REQUIRED', 'Submit this purchase for approval before activating it.');

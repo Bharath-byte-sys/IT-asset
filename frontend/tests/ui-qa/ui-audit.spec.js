@@ -197,9 +197,9 @@ test('every admin destination, sidebar, and admin UI controls', async ({ page })
                 if (item.key === 'audit-log')
                     await expect(page.getByRole('button', { name: 'Export Excel', exact: true })).toBeEnabled();
                 if (item.key === 'overview') {
-                    for (const panel of ['Monthly subscription expenditure', 'BUH-wise expenditure',
-                        'Division-wise expenditure', 'Department-wise expenditure', 'Vendor-wise expenditure',
-                        'Subscription category-wise expenditure', 'License utilization percentage', 'Upcoming renewal schedule']) {
+                    for (const panel of ['Monthly subscription expenses', 'BUH-wise expenses',
+                        'Division-wise expenses', 'Department-wise expenses', 'Vendor-wise expenses',
+                        'Subscription category-wise expenses', 'License utilization percentage', 'Upcoming renewal schedule']) {
                         await expect(page.getByRole('heading', { name: panel, exact: true })).toBeVisible();
                     }
                     for (const label of ['Total Active Vendors', 'Total Active Subscriptions', 'Total Purchased Seats',
@@ -212,7 +212,7 @@ test('every admin destination, sidebar, and admin UI controls', async ({ page })
                     const type = page.getByRole('combobox', { name: 'Report type' });
                     await expect(type.getByRole('option')).toHaveCount(2);
                     await type.selectOption('department-expenditure');
-                    await expect(page.getByRole('columnheader', { name: 'Approved expenditure' })).toBeVisible();
+                    await expect(page.getByRole('columnheader', { name: 'Approved expenses' })).toBeVisible();
                     await page.getByLabel('From date', { exact: true }).fill('2026-11-20');
                     await page.getByLabel('Through date', { exact: true }).fill('2026-11-19');
                     await expect(page.getByRole('alert')).toContainText(/date/i);

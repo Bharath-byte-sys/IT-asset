@@ -126,7 +126,7 @@ function ApproverSettingsDialog({ api, onClose, onSaved }) {
 function DecisionDialog({ title, action, remarksRequired, onClose, onSubmit }) {
     return <FormDialog title={title} action={action} onClose={onClose}
         onSubmit={form => onSubmit({ remarks: String(form.get('remarks') ?? '').trim() || null })}>
-        <AssetField label={remarksRequired ? 'Reason (required)' : 'Remarks'} name="remarks" as="textarea" maxLength={500} required={remarksRequired}/>
+        <AssetField label={remarksRequired ? 'Reason' : 'Remarks'} name="remarks" as="textarea" maxLength={500}/>
     </FormDialog>;
 }
 
@@ -167,7 +167,7 @@ function TransferRequestDialog({ data, api, onClose }) {
             <AssetField label="New cost center" name="toCostCenterId" placeholder="None" disabled={!departmentId}
                 choices={centers.map(center => ({ id: center.id, name: center.name }))}/>
             <AssetField label="Transfer date" name="transferDate" type="date" defaultValue={assetDate()} required/>
-            <AssetField label="Transfer reason" name="reason" as="textarea" maxLength={500} required/>
+            <AssetField label="Transfer reason" name="reason" as="textarea" maxLength={500}/>
         </AssetFormSection>
         <p className="asset-ops-hint">Custody, location and ownership change only after a configured approver approves the transfer.</p>
     </FormDialog>;
@@ -192,7 +192,7 @@ function DisposalRequestDialog({ data, requests, api, onClose }) {
         <AssetFormSection title="Disposal request">
             <AssetField label="Asset" name="assetId" required
                 choices={eligible.map(item => ({ id: item.id, name: item.id + ' · ' + item.name + ' · ' + item.status }))}/>
-            <AssetField label="Disposal reason" name="reason" as="textarea" maxLength={500} required/>
+            <AssetField label="Disposal reason" name="reason" as="textarea" maxLength={500}/>
             <AssetField label="Disposal method" name="method" required choices={Object.entries(methodLabels).map(([id, name]) => ({ id, name }))}/>
             <AssetField label="Asset condition" name="condition" choices={assetConditions} required/>
             <AssetField label="Proposed disposal date" name="proposedDate" type="date" defaultValue={assetDate()} required/>

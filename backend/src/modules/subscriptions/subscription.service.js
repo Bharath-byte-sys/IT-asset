@@ -56,12 +56,12 @@ function createSubscriptionService(repository = createSubscriptionRepository(), 
     previewOpeningPurchase: (id, body) => subscriptionOperation(() => purchase.preview(id, body)),
     activateLicensePurchase: (id, body, actorUserId, audit) => purchase.activate(id, body, actorUserId, audit),
     createDraft(value, options) {
-      const draft = readDraft(value, { ...options, allowMissingVendor: true });
+      const draft = readDraft(value, { ...options, allowMissingVendor: true, allowMissingProduct: true });
       return subscriptionOperation(() => repository.createDraft(draft, options));
     },
     updateDraft(value, payload, options) {
       const id = readSubscriptionId(value);
-      const draft = readDraft(payload, options);
+      const draft = readDraft(payload, { ...options, allowMissingVendor: true, allowMissingProduct: true });
       return subscriptionOperation(() => repository.updateDraft(id, draft, options));
     },
     updateSourceEntries(value, payload, options) {

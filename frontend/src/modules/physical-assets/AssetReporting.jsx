@@ -149,7 +149,7 @@ function AssetDashboard({ assets, records, business }) {
         ...moneyCharts('Monthly Procurement Cost', selected, 'purchaseDate', 'purchaseValue'),
         { title: 'Monthly Asset Acquisitions', rows: monthly(selected, 'purchaseDate'), chronological: true },
         { title: 'Warranty Expiry Trend', rows: monthly(warranties, 'warrantyEnd'), chronological: true },
-        ...moneyCharts('Maintenance Expenditure', maintenanceCosts, 'incurredOn', 'amount'),
+        ...moneyCharts('Maintenance Expenses', maintenanceCosts, 'incurredOn', 'amount'),
     ];
     if (!business) charts.push({ title: 'Assets by BUH', rows: byValue(selected, 'buh') },
         { title: 'Assets by Status', rows: byValue(selected, 'status') }, { title: 'Assets by Location', rows: byValue(selected, 'location') });

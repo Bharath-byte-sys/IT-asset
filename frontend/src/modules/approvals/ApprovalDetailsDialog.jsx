@@ -106,10 +106,6 @@ export function ApprovalDetailsDialog({ requestId, onClose, onDecision, handleSe
         event.preventDefault();
         if (!option || !item?.actions?.[mode] || pending.current) return;
         const remarks = String(new FormData(event.currentTarget).get('remarks') ?? '').trim();
-        if (requiresRemarks && Array.from(remarks).length < 10) {
-            setError({ message: 'Enter at least 10 characters.' });
-            return;
-        }
         pending.current = true;
         setSubmitting(true);
         setError(null);
@@ -144,10 +140,8 @@ export function ApprovalDetailsDialog({ requestId, onClose, onDecision, handleSe
                     <h3>{option.label} request</h3>
                     <fieldset className="subscription-form-fields" disabled={submitting}>
                         <label>{mode === 'reject' ? 'Rejection reason' : mode === 'return' ? 'Correction remarks' : requiresRemarks ? 'Approval remarks' : 'Remarks (optional)'}
-                            <textarea name="remarks" rows={4} maxLength={255} minLength={requiresRemarks ? 10 : undefined}
-                                required={requiresRemarks} autoFocus/>
+                            <textarea name="remarks" rows={4} maxLength={255} autoFocus/>
                         </label>
-                        {requiresRemarks && <p>Enter at least 10 characters.</p>}
                         {mode === 'reject' && item.requestType === 'renewal' &&
                             <p>Rejection is final and cannot be edited. Use Send Back to ask for a corrected quote.</p>}
                     </fieldset>

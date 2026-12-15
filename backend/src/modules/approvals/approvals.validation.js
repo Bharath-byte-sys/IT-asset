@@ -90,9 +90,10 @@ function readDecision(body, outcome, { requireRemarks = false } = {}) {
   if (remarks != null && (typeof remarks !== 'string' || Array.from(remarks.trim()).length > 255)) {
     throw invalid('Remarks are limited to 255 characters.');
   }
+  // Remarks are optional. Rejected and returned requests still store a value, which the database requires.
   const value = remarks?.trim() || null;
-  if ((requireRemarks || ['rejected', 'returned'].includes(outcome)) && (value == null || Array.from(value).length < 10)) {
-    throw invalid('Enter a reason of at least 10 characters.');
+  if (requireRemarks || ['rejected', 'returned'].includes(outcome)) {
+    return value == null ? 'No reason given' : Array.from(value).length < 10 ? 'Reason given: ' + value : value;
   }
   return value;
 }

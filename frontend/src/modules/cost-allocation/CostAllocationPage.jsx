@@ -17,7 +17,7 @@ import {
     UnverifiedAllocationPreview,
 } from './CostAllocationResults.jsx';
 import {
-    allocationMethods, automaticAllocationLabel, availableMethods, distinctSubscriptionLabels, hasSeatAllocation, hasUserAllocation,
+    allocationMethods, automaticAllocationLabel, distinctSubscriptionLabels, hasSeatAllocation, hasUserAllocation, ruleMethod,
     seatAllocationSummary, subscriptionLabel, userAllocationSummary,
 } from './allocation-presentation.js';
 import { costAllocationRoute } from './cost-allocation-route.js';
@@ -84,7 +84,7 @@ export function CostAllocationPage() {
     const configureAllowed = catalog?.data?.actions.configure === true;
     // A subscription whose recorded users already carry their departments is allocated; it is not offered again.
     const configurable = item => configureAllowed && Boolean(item) && !item.isDemo && item.status !== 'archived'
-        && !item.historical && !hasUserAllocation(item) && availableMethods(item).length > 0;
+        && !item.historical && !hasUserAllocation(item);
     const canConfigure = configurable(subscription);
     const manualQuery = query?.id === subscriptionId && query?.month === month ? query : null;
     const canPreview = Boolean(subscription && validMonth);
@@ -99,9 +99,6 @@ export function CostAllocationPage() {
     // The subscription search follows the Vendor filter; the selected subscription stays visible in the field.
     const pickerSubscriptions = filters.vendorId
         ? subscriptions.filter(item => String(item.vendorId) === filters.vendorId) : subscriptions;
-    // Live subscriptions that no allocation method fits yet: listed (disabled) in the rule editor with the reason.
-    const needsSetup = item => configureAllowed && !item.isDemo && item.status !== 'archived' && !item.historical
-        && !hasUserAllocation(item) && availableMethods(item).length === 0;
 
     const rulesBySubscription = useMemo(() => {
         const grouped = new Map();
@@ -153,7 +150,7 @@ export function CostAllocationPage() {
     const scopedSubscriptions = subscriptions.filter(subscriptionMatches);
     const savedRuleRows = scopedSubscriptions.flatMap(item => (rulesBySubscription.get(String(item.id)) ?? [])
         .map(rule => ({ rule, subscription: item, item: scopedItems.get(String(item.id)) })))
-        .filter(({ rule, subscription: item }) => (!filters.method || rule.method === filters.method)
+        .filter(({ rule, subscription: item }) => (!filters.method || ruleMethod(rule) === filters.method)
             && (!filters.status || ruleStatus(rule, month) === filters.status)
             && departmentMatches(ruleDepartmentIds(rule, item)))
         .sort((x, y) => subscriptionLabel(x.subscription).localeCompare(subscriptionLabel(y.subscription))
@@ -332,15 +329,11 @@ export function CostAllocationPage() {
         && !hasUserAllocation(requestedSubscription))) && subscriptions.some(configurable);
     const overviewLoading = validMonth && !overview;
     const selectedRules = subscription ? rulesBySubscription.get(String(subscription.id)) ?? [] : [];
-    const missingPricingModel = configureAllowed && subscription && !subscription.isDemo && !subscription.historical
-        && !selectedUserAllocation && !subscription.seatlessPurchase && !['fixed', 'per_seat'].includes(subscription.pricingModel);
-    const pricingGuidance = missingPricingModel ? 'Confirm the pricing model before configuring shared allocation rules.'
-        + (subscription.departmentId == null ? ' Dedicated also requires an owning department.' : '') : null;
     const hasActiveRule = selectedRules.some(rule => ruleStatus(rule, month) === 'active');
     const missingRuleAction = archivedRequest ? 'Archived subscriptions are read-only.'
-        : pricingGuidance ?? (canConfigure ? 'Choose Configure Allocation to save an effective-dated rule for this subscription.'
+        : canConfigure ? 'Choose Configure Allocation to save an effective-dated rule for this subscription.'
         : configureAllowed ? 'Complete the subscription setup before saving a rule.'
-            : 'Ask an IT Admin with settings access to configure the allocation rule.');
+            : 'Ask an IT Admin with settings access to configure the allocation rule.';
     const seatBasis = hasSeatAllocation(subscription);
     const noRulesMessage = selectedUserAllocation ? 'Allocated from the subscription users'
         : subscription && !selectedRules.length ? 'Allocation rule not configured'
@@ -403,7 +396,6 @@ export function CostAllocationPage() {
                             </button>}
                         </div>
                     </div>
-                    {pricingGuidance && hasActiveRule && <p className="allocation-card-body">{pricingGuidance}</p>}
                     {notice && <p className="allocation-status" role="status">{notice}</p>}
                     {!validMonth && <p className="allocation-card-body">Choose an allocation month to load the rules.</p>}
                     {overviewLoading && <p className="allocation-status" role="status">Loading allocation rules&hellip;</p>}
@@ -456,7 +448,7 @@ export function CostAllocationPage() {
         </>}
         {editor && <AllocationRuleDialog key={(editor.subscriptionId ?? 'new') + '-' + (editor.rule?.id ?? 'add')}
             subscription={editor.subscriptionId != null ? idOf(subscriptions, editor.subscriptionId) : null}
-            choices={subscriptions.filter(configurable)} unavailable={subscriptions.filter(needsSetup)} labelOf={nameOf}
+            choices={subscriptions.filter(configurable)} labelOf={nameOf}
             departments={departments} canSupersede={hasOpenRule}
             initialRule={editor.rule ?? undefined} onClose={closeEditor} onSaved={saved} handleSessionError={handleSessionError}/>}
     </div>;

@@ -133,21 +133,18 @@ test('fixed equal and percentage rounding preserve monthly department totals and
   }
 });
 
-test('fixed shared preview uses saved subscription pricing only when the period has no pricing model', () => {
+test('a fixed shared rule applies whatever the pricing model, and one 100% share reads as dedicated', () => {
   const options = {
     periods: [{ ...period, pricingModel: null }],
     rules: [book('equal', { targets: targets.slice(0, 2) })],
   };
-  const confirmed = { ...subscription, pricingModel: 'fixed' };
-  assert.deepEqual(allocated(preview('equal', { ...options, subscription: confirmed })), [
-    ['Engineering', '5000.00'], ['IT', '5000.00'],
-  ]);
-  const unconfirmed = preview('equal', options);
-  const perSeat = preview('equal', { ...options, subscription: confirmed, periods: [period] });
-  for (const result of [unconfirmed, perSeat]) {
-    assert.equal(result.totals[0].unattributedAmount, '10000.00');
-    assert.ok(result.issues.some(issue => issue.code === 'ALLOCATION_PRICING_MODEL_MISMATCH'));
+  for (const result of [preview('equal', options), preview('equal', { ...options, periods: [period] })]) {
+    assert.deepEqual(allocated(result), [['Engineering', '5000.00'], ['IT', '5000.00']]);
+    assert.deepEqual(result.issues, []);
   }
+  const single = preview('percentage', { rules: [book('percentage', { targets: [{ ...targets[0], percentage: '100' }] })] });
+  assert.equal(single.lines[0].method, 'dedicated');
+  assert.equal(single.totals[0].allocatedAmount, '10000.00');
 });
 
 test('fixed license-based cost follows dated usage and leaves zero usage unattributed', () => {

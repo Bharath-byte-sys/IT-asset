@@ -155,7 +155,7 @@ test('Admin filters, sorts, paginates, and downloads the full selected report', 
 test('Dated reports distinguish date ranges and explicit financial-year filters from empty approved data', async ({ page }) => {
     const state = await useReports(page);
     await page.getByRole('combobox', { name: 'Report type', exact: true }).selectOption('department-expenditure');
-    await expect(page.getByText('No approved expenditure has been posted for these filters.')).toBeVisible();
+    await expect(page.getByText('No approved expenses have been posted for these filters.')).toBeVisible();
     const from = page.getByLabel('From date', { exact: true });
     const through = page.getByLabel('Through date', { exact: true });
     await from.fill('2026-11-20');
@@ -163,13 +163,13 @@ test('Dated reports distinguish date ranges and explicit financial-year filters 
     await expect(page.getByRole('alert')).toContainText(/Through date must be/);
     await through.fill('2026-11-28');
     await page.getByRole('button', { name: 'Apply filters' }).click();
-    await expect(page.getByText('No approved expenditure has been posted for these filters.')).toBeVisible();
+    await expect(page.getByText('No approved expenses have been posted for these filters.')).toBeVisible();
     expect(state.reports.at(-1).query).toEqual({ from: '2026-11-20', to: '2026-11-28', page: '1', pageSize: '15' });
     await page.getByRole('combobox', { name: 'Reporting period' }).selectOption('financial-year');
     await page.getByLabel('Financial year start year').fill('2026');
     await page.getByRole('combobox', { name: 'Financial year start month' }).selectOption('4');
     await page.getByRole('button', { name: 'Apply filters' }).click();
-    await expect(page.getByText('No approved expenditure has been posted for these filters.')).toBeVisible();
+    await expect(page.getByText('No approved expenses have been posted for these filters.')).toBeVisible();
     expect(state.reports.at(-1).query).toEqual({ financialYear: '2026', financialYearStartMonth: '4', page: '1', pageSize: '15' });
     await expect(page.getByText('INR 0.00')).toHaveCount(0);
     expect(state.unexpected).toEqual([]);
@@ -253,26 +253,26 @@ test('BUH sees scoped approved-currency values, active subscriptions, and a mean
     const authorized = page.getByRole('region', { name: 'Authorized organization scope' });
     await authorized.getByText('Full scope details', { exact: true }).click();
     await expect(authorized.getByRole('listitem').filter({ hasText: 'Architecture' })).toBeVisible();
-    const current = page.getByRole('heading', { name: 'Current Month Expenditure' }).locator('..');
+    const current = page.getByRole('heading', { name: 'Current Month Expenses' }).locator('..');
     await expect(current.getByText('INR 1,200.00')).toBeVisible();
     await expect(current.getByText('USD 50.00')).toBeVisible();
     await expect(page.getByRole('heading', { name: 'Monthly Cost Change' }).locator('..').getByText('20.00%')).toBeVisible();
-    const departmentChart = page.getByRole('group', { name: 'Department-wise Expenditure chart' });
+    const departmentChart = page.getByRole('group', { name: 'Department-wise Expenses chart' });
     await expect(departmentChart.getByText('Architecture')).toBeVisible();
     expect(await departmentChart.locator('.buh-chart-bar').evaluate(bar => bar.getBoundingClientRect().width)).toBeGreaterThan(0);
-    const departmentSection = page.getByRole('region', { name: 'Department-wise Expenditure' });
+    const departmentSection = page.getByRole('region', { name: 'Department-wise Expenses' });
     await departmentSection.getByText('View data table').click();
     await expect(departmentSection.getByRole('table').getByText('Architecture')).toBeVisible();
-    await expect(page.getByRole('group', { name: 'Subscription Category-wise Expenditure chart' })
+    await expect(page.getByRole('group', { name: 'Subscription Category-wise Expenses chart' })
         .getByText('Engineering software')).toBeVisible();
-    await expect(page.getByRole('group', { name: 'Vendor-wise Expenditure chart' }).getByText('Fixture Publisher')).toBeVisible();
-    await expect(page.getByRole('group', { name: 'Division-wise Expenditure chart' }).getByText('Design')).toBeVisible();
-    await expect(page.getByRole('group', { name: 'Monthly Expenditure Trend chart' }).getByText('2026-10')).toBeVisible();
+    await expect(page.getByRole('group', { name: 'Vendor-wise Expenses chart' }).getByText('Fixture Publisher')).toBeVisible();
+    await expect(page.getByRole('group', { name: 'Division-wise Expenses chart' }).getByText('Design')).toBeVisible();
+    await expect(page.getByRole('group', { name: 'Monthly Expense Trend chart' }).getByText('2026-10')).toBeVisible();
     const comparison = page.getByRole('table', { name: 'Current vs Previous Month by Category' });
     await expect(comparison.getByRole('row').filter({ hasText: 'Engineering software' }).getByRole('cell'))
         .toHaveText(['Engineering software', 'INR', '1,200.00', '1,000.00', '200.00']);
     // Dashboard-only view: no Draft, posted-count or subscription-wise duplicates of the PRD figures.
-    for (const removed of ['Active Subscriptions With Posted Cost', 'Draft Subscriptions', 'Subscription-wise Expenditure'])
+    for (const removed of ['Active Subscriptions With Posted Cost', 'Draft Subscriptions', 'Subscription-wise Expenses'])
         await expect(page.getByRole('heading', { name: removed, exact: true })).toHaveCount(0);
     await expect(page.getByLabel('Financial Year')).toHaveCount(0);
     await expect(page.getByRole('heading', { name: 'Active Subscriptions', exact: true }).locator('..').getByText('1', { exact: true })).toBeVisible();
@@ -281,13 +281,13 @@ test('BUH sees scoped approved-currency values, active subscriptions, and a mean
     await page.getByRole('combobox', { name: 'Department', exact: true }).selectOption('6');
     await page.getByRole('combobox', { name: 'Month', exact: true }).selectOption('11');
     await page.getByRole('button', { name: 'Apply', exact: true }).click();
-    await expect(page.getByText('No approved expenditure posted', { exact: true })).toBeVisible();
+    await expect(page.getByText('No approved expenses posted', { exact: true })).toBeVisible();
     await expect(page.getByText(/Finance-approved accounting policy and posted cost allocations/u)).toBeVisible();
     expect(queries.at(-1)).toEqual({ divisionId: '3', departmentId: '6', month: '11' });
     await expect(current.getByText('INR 1,200.00')).toHaveCount(0);
     await expect(page.getByRole('table', { name: 'Active subscriptions in scope' })).toHaveCount(0);
     await expect(page.getByText(/Charts and the current vs previous month comparison appear once/u)).toBeVisible();
-    await expect(page.getByRole('group', { name: 'Department-wise Expenditure chart' })).toHaveCount(0);
+    await expect(page.getByRole('group', { name: 'Department-wise Expenses chart' })).toHaveCount(0);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });
 
@@ -327,13 +327,13 @@ for (const level of ['division', 'department']) {
         if (hasDivision) {
             await expect(departmentControl).toBeEnabled();
             await expect(page.getByRole('combobox', { name: 'Division', exact: true })).toBeEnabled();
-            await expect(page.getByRole('heading', { name: 'Division-wise Expenditure' })).toBeVisible();
+            await expect(page.getByRole('heading', { name: 'Division-wise Expenses' })).toBeVisible();
         } else {
             await expect(departmentControl).toBeDisabled();
             await expect(page.getByRole('combobox', { name: 'Division', exact: true })).toHaveCount(0);
-            await expect(page.getByRole('heading', { name: 'Division-wise Expenditure' })).toHaveCount(0);
+            await expect(page.getByRole('heading', { name: 'Division-wise Expenses' })).toHaveCount(0);
         }
-        await expect(page.getByRole('heading', { name: 'Department-wise Expenditure' })).toBeVisible();
+        await expect(page.getByRole('heading', { name: 'Department-wise Expenses' })).toBeVisible();
         await expect(page.getByRole('link', { name: 'Administration' })).toHaveCount(0);
     });
 }

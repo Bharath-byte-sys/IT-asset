@@ -1,3 +1,4 @@
+import { expenseText } from '../finance/expense-text.js';
 import { X } from 'lucide-react';
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
@@ -42,7 +43,7 @@ function ReviewInputs({ item, cancel, restart, disabled }) {
             <p>{item.renewalStatus === 'renewal_approved'
                 ? 'The approved quote will not be renewed. The subscription stays on its current term and the approval history is kept.'
                 : 'Withdraw this review while keeping the subscription on its current term.'}</p>
-            <label>Cancellation reason<textarea name="reason" required rows={3} maxLength={255}/></label>
+            <label>Cancellation reason<textarea name="reason" rows={3} maxLength={255}/></label>
         </fieldset>;
     }
     return <fieldset className="subscription-form-fields" disabled={disabled}>
@@ -156,7 +157,7 @@ export function RenewalDetailsDialog({ selection, onClose, onSaved, handleSessio
             <p>{renewalValue(item?.subscriptionName ?? selection.subscriptionName)}</p>
             {!response && <p role="status">Loading renewal details&hellip;</p>}
             {response?.error && <div role="alert">
-                <p>{response.error.message}</p>
+                <p>{expenseText(response.error.message)}</p>
                 <button className="admin-records-button" type="button" onClick={reload}>Retry</button>
             </div>}
             {item && <>
@@ -209,7 +210,7 @@ export function RenewalDetailsDialog({ selection, onClose, onSaved, handleSessio
                     {mode === 'submit' && <p>The saved quote will be locked until this request is decided or withdrawn.</p>}
                     {mode === 'complete' && <RenewalCompletionFields item={item} disabled={saving || stale}/>}
                     {saveError && <div className="subscription-form-error" role="alert">
-                        <p>{saveError.message}</p>
+                        <p>{expenseText(saveError.message)}</p>
                         {stale && <button type="button" className="admin-records-button" onClick={reload}>Reload renewal</button>}
                     </div>}
                     <div className="admin-records-actions">

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useLocation } from 'react-router-dom';
-import { ArrowRight, Info, LockKeyhole, Mail, ShieldCheck } from 'lucide-react';
+import { ArrowRight, Info, Mail, MonitorCog, ShieldCheck } from 'lucide-react';
 import { InputField } from "./InputField.jsx";
 import { PasswordField } from "./PasswordField.jsx";
 import { AuthFeedback } from "./AuthFeedback.jsx";
@@ -77,7 +77,7 @@ export function LoginCard() {
     }
     return (<>
       <section className="login-card" aria-labelledby="login-title">
-        <span className="login-emblem" aria-hidden="true"><LockKeyhole size={27} strokeWidth={1.6}/></span>
+        <span className="login-emblem" aria-hidden="true"><MonitorCog size={27} strokeWidth={1.6}/></span>
         <h1 id="login-title" ref={titleRef} tabIndex={notice ? -1 : undefined} aria-describedby={notice && feedback === notice ? 'login-feedback' : undefined}>Welcome back</h1>
         <form onSubmit={submit} noValidate aria-busy={busy}>
           <InputField id="official-email" ref={emailRef} label="Official Email" icon={<Mail size={18}/>} type="email" inputMode="email" autoComplete="username" autoCapitalize="none" spellCheck={false} placeholder="Enter your official email" required disabled={busy} error={errors.email} onInput={() => clearFieldFeedback('email')}/>

@@ -36,7 +36,9 @@ function readTransition(action, body) {
   const allowed = action === 'cancel' ? ['reason', 'cancellationDate', 'confirmed'] : ['reason'];
   if (!body || typeof body !== 'object' || Array.isArray(body) ||
       Object.keys(body).some(key => !allowed.includes(key))) throw invalid('Use supported lifecycle fields.');
-  const reason = typeof body.reason === 'string' ? body.reason.trim() : '';
+  // A reason is optional; history and audit records need a value, so a blank one is recorded as such.
+  const reason = body.reason == null || (typeof body.reason === 'string' && !body.reason.trim()) ? 'No reason given'
+    : typeof body.reason === 'string' ? body.reason.trim() : '';
   if (!reason || [...reason].length > 255 || /[\u0000-\u001f\u007f]/u.test(reason)) {
     throw invalid('Enter a reason of up to 255 characters.');
   }

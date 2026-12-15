@@ -88,7 +88,8 @@ function readAdjustment(body) {
   return {
     originalPeriodId: readSubscriptionId(body.originalPeriodId), documentId,
     effectiveDate: readDate(body.effectiveDate, 'adjustment effective date'),
-    reason: text(body.reason, 255, 'adjustment reason'),
+    reason: body.reason == null || (typeof body.reason === 'string' && !body.reason.trim())
+      ? 'No reason given' : text(body.reason, 255, 'adjustment reason'),
     pricing: { purchasedQuantity: body.quantity, unitPrice: body.unitPrice, fixedPrice: body.fixedPrice,
       discountAmount: body.discountAmount, taxPercentage: body.taxPercentage },
   };

@@ -3,7 +3,7 @@ import { AdminDataTable } from '../admin/records/AdminDataTable.jsx';
 import { formatFinanceAmount, formatFinanceMoney } from '../finance/finance-presentation.js';
 
 const missing = '\u2014';
-const empty = 'No approved expenditure for this selection.';
+const empty = 'No approved expenses for this selection.';
 
 function chartMagnitude(amount) {
     const match = /^-?(\d+)(?:\.(\d{1,2}))?$/u.exec(String(amount));
@@ -31,7 +31,7 @@ export function BuhExpenditureChart({ title, label, rows, unavailable, amountLab
                     const maximum = entries.reduce((max, entry) => entry.magnitude > max ? entry.magnitude : max, 0n);
                     return <div key={currency}>
                         <h4>{currency}</h4>
-                        <ol aria-label={currency + ' expenditure'}>
+                        <ol aria-label={currency + ' expenses'}>
                             {entries.map(({ item, magnitude }, index) => {
                                 const width = maximum === 0n ? 0 : Number(magnitude * 10_000n / maximum) / 100;
                                 return <li key={index}>

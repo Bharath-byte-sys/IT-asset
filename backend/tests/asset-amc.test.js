@@ -125,7 +125,6 @@ test('AMC validates complete contract fields and refuses unsupported status chan
     await assert.rejects(service.create({ ...body, ...patch }, { actorUserId: 1 }),
       { status: 400, message: new RegExp(error, 'u') });
   }
-  await assert.rejects(service.setStatus('1', { status: 'terminated' }, { actorUserId: 1 }), { status: 400, message: /terminating/u });
   await assert.rejects(service.setStatus('1', { status: 'renewed' }, { actorUserId: 1 }), { status: 400 });
   assert.throws(() => service.list({ report: 'unscoped' }), { status: 400 });
 });

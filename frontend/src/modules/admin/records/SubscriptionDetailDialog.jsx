@@ -58,7 +58,6 @@ function SavedPurchaseInputs({ item, compact = false }) {
         ['Exchange currency', draft.exchangeCurrency],
         ['Recorded exchange rate', draft.exchangeRate],
         ['Effective date', draft.effectiveFrom],
-        ['Purchase reason', draft.reason],
     ];
     if (compact && !fields.some(([, value]) => hasSavedValue(value))) return null;
     const content = <>

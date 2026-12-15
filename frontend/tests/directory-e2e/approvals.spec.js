@@ -176,8 +176,7 @@ test('Admin sees approver notifications and the immutable amount before returnin
     await expect(dialog(page).getByText('Service Owner', { exact: true })).toBeVisible();
     await dialog(page).getByRole('button', { name: 'Reject', exact: true }).click();
     await dialog(page).getByLabel('Rejection reason').fill('short');
-    await dialog(page).getByRole('button', { name: 'Confirm Reject' }).click();
-    expect(state.writes).toHaveLength(1);
+    await expect(dialog(page).getByLabel('Rejection reason')).not.toHaveAttribute('required', '');
     await dialog(page).getByRole('button', { name: 'Back to request' }).click();
     await dialog(page).getByRole('button', { name: 'Send Back', exact: true }).click();
     await dialog(page).getByLabel('Correction remarks').fill('Confirm the corrected seat quantity.');
@@ -252,7 +251,6 @@ test('Manager submits their saved draft with purchase terms, sees the pending lo
     await purchase.getByLabel('Unit price', { exact: true }).fill('12.00');
     await purchase.getByLabel('Purchase currency', { exact: true }).fill('USD');
     await purchase.getByLabel('Effective date (UTC)').fill(today);
-    await purchase.getByLabel('Purchase reference or reason').fill('Verified invoice reference');
     await purchase.getByRole('checkbox', { name: /verified the purchase details/i }).check();
     await purchase.getByRole('button', { name: 'Submit for Approval' }).click();
     await expect(page.getByText('Subscription submitted for approval.', { exact: false })).toBeVisible();

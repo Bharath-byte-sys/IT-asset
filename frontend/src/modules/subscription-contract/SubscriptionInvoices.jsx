@@ -84,7 +84,7 @@ export function SubscriptionInvoices({ subscriptionId, handleSessionError, onBus
     return <section className="contract-panel" aria-label="Subscription invoices">
         <h3>Subscription invoices</h3>
         <p>{data?.draftEvidence ? 'Record the supplier invoice and attach its original document for purchase verification.'
-            : 'Invoice recording and payment status are separate from official monthly expenditure posting.'}</p>
+            : 'Invoice recording and payment status are separate from official monthly expenses posting.'}</p>
         <ContractResourceStatus resource={resource} label="invoices"/>
         {notice && <p role="status">{notice}</p>}
         {data && <>

@@ -66,10 +66,6 @@ export function SubscriptionStatusChange({ subscriptionId, handleSessionError, o
         if (!allowed.includes(action) || pending.current || disabled) return;
         const value = stringFields(event.currentTarget);
         const reason = value('reason');
-        if (!reason) {
-            setError('Enter a reason for the status change.');
-            return;
-        }
         const payload = { action, reason, ...(action === 'cancel' && { effectiveDate: preview.effectiveDate }) };
         pending.current = true;
         setSaving(true);
@@ -116,7 +112,7 @@ export function SubscriptionStatusChange({ subscriptionId, handleSessionError, o
                     <input type="date" value={preview.effectiveDate ?? ''} readOnly/>
                 </label>}
                 {action && action !== 'cancel' && <p>The change takes effect on approval.</p>}
-                <label>Reason<textarea name="reason" rows={3} required maxLength={255}/></label>
+                <label>Reason<textarea name="reason" rows={3} maxLength={255}/></label>
             </fieldset>
             {action && <StatusChangeImpact impact={preview.impact} action={action}/>}
             {error && <div className="subscription-form-error" role="alert"><p>{error}</p>

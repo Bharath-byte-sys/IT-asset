@@ -80,8 +80,8 @@ it('recalculates after a confirmed license change in this tab or another tab, an
     const panel = await openPage(50);
     await userEvent.setup().click(screen.getByRole('button', { name: 'Preview Calculation' }));
     await within(panel).findByText('No department allocation for this month.');
-    const expenditure = () => screen.getByRole('region', { name: 'Department Expenditure' });
-    expect(expenditure()).toHaveTextContent('No allocated expenditure for this level.');
+    const expenditure = () => screen.getByRole('region', { name: 'Department Expenses' });
+    expect(expenditure()).toHaveTextContent('No allocated expenses for this level.');
     expect(previews).toBe(1);
 
     const post = vi.spyOn(apiClient, 'post').mockRejectedValueOnce(new ApiError('Pool is full.', 409, 'LICENSE_POOL_FULL'));
@@ -96,7 +96,7 @@ it('recalculates after a confirmed license change in this tab or another tab, an
 
     assigned = 0;
     await act(() => licenseApi.revoke(7, {}));
-    await waitFor(() => expect(expenditure()).toHaveTextContent('No allocated expenditure for this level.'));
+    await waitFor(() => expect(expenditure()).toHaveTextContent('No allocated expenses for this level.'));
     expect(previews).toBe(3);
 
     assigned = 1;

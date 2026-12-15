@@ -5,7 +5,9 @@ import { expect, it, vi } from 'vitest';
 import { apiClient } from '../src/api/client.js';
 import { physicalAssetApi } from '../src/api/physicalAsset.api.js';
 import { emptyAssetData } from '../src/modules/physical-assets/physicalAssetData.js';
-import { PhysicalAssetProvider } from '../src/modules/physical-assets/PhysicalAssetStore.jsx';
+import { useState } from 'react';
+import { AssetDialog } from '../src/modules/physical-assets/AssetRecordDialogs.jsx';
+import { PhysicalAssetProvider, usePhysicalAssets } from '../src/modules/physical-assets/PhysicalAssetStore.jsx';
 import { PhysicalAssetWorkspace } from '../src/modules/physical-assets/PhysicalAssetWorkspace.jsx';
 import { createFakePhysicalAssetApi, fixtureMasters } from './physical-asset-api.fixture.js';
 
@@ -161,4 +163,23 @@ it('shows authorized hardware together and displays posted book values without c
     expect(unknown.getByText('Book value', { exact: true }).nextElementSibling).toHaveTextContent('N/A');
     expect(unknown.getByText('Purchase cost', { exact: true }).nextElementSibling).toHaveTextContent('N/A');
     expect(api.calls.map(([action]) => action)).toEqual(['createAsset', 'createAsset', 'createAsset']);
+});
+
+it('lists an asset added elsewhere when a pop-up opens, without leaving the page', async () => {
+    const user = userEvent.setup();
+    const api = createFakePhysicalAssetApi({ masters: fixtureMasters });
+    await api.createAsset({ name: 'First Laptop', categoryId: 1, manufacturerId: 2, modelId: 3, serialNumber: 'FX-1', locationId: 4 });
+    function Probe() {
+        const { data } = usePhysicalAssets('probe');
+        const [open, setOpen] = useState(false);
+        return <div><p>{data.assets.length} assets</p><button type="button" onClick={() => setOpen(true)}>Open pop-up</button>
+            {open && <AssetDialog title="Any pop-up" onClose={() => setOpen(false)}><p>Hello</p></AssetDialog>}</div>;
+    }
+    render(<PhysicalAssetProvider api={api}><Probe/></PhysicalAssetProvider>);
+    expect(await screen.findByText('1 assets')).toBeVisible();
+    // Another user or tab registers an asset while this page stays open.
+    await api.createAsset({ name: 'Second Laptop', categoryId: 1, manufacturerId: 2, modelId: 3, serialNumber: 'FX-2', locationId: 4 });
+    expect(screen.getByText('1 assets')).toBeVisible();
+    await user.click(screen.getByRole('button', { name: 'Open pop-up' }));
+    expect(await screen.findByText('2 assets')).toBeVisible();
 });

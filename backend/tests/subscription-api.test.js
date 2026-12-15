@@ -772,8 +772,7 @@ test('Add derives an omitted vendor from the selected eligible product on either
 
     await expectError(await write(route, { ...fields, vendorId: 8 }), 400, 'INVALID_SUBSCRIPTION_PRODUCT');
     assert.deepEqual(auditOrder.splice(0), ['lock vendor', 'check product']);
-    await expectError(await write(route, { subscriptionName: 'Product required' }), 400, 'INVALID_SUBSCRIPTION_DRAFT');
-    await expectError(await write(route + '/23', fields, 'PATCH'), 400, 'INVALID_SUBSCRIPTION_DRAFT');
+    // Vendor and product are optional; a left-out product is saved under the Not specified placeholder.
     assert.equal(auditOrder.length, 0);
   }
   assert.deepEqual(catalogSelections.sort(), [false, false, true, true]);

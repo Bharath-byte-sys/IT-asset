@@ -96,7 +96,7 @@ it.each([
     vi.spyOn(apiClient, 'get').mockResolvedValue({ data: staffDashboardFixture({ expenditure: { emptyReason } }) });
     renderOverview();
     expect(await screen.findAllByText(message)).toHaveLength(6);
-    const chart = within(screen.getByRole('region', { name: 'Monthly subscription expenditure' }));
+    const chart = within(screen.getByRole('region', { name: 'Monthly subscription expenses' }));
     expect(chart.getByRole('link', { name: 'View report' })).toHaveAttribute(
         'href', '/dashboard/it-manager/reports?report=monthly-cost-trends&from=2026-01-01&to=2026-11-27',
     );
@@ -110,9 +110,9 @@ it('shows approved totals even when the selected posting has no organizational a
         categories: [{ id: 1, name: 'Fixture Category', ...total }],
     } }) });
     renderOverview();
-    const monthly = within(await screen.findByRole('region', { name: 'Monthly subscription expenditure' }));
+    const monthly = within(await screen.findByRole('region', { name: 'Monthly subscription expenses' }));
     expect(monthly.getByText('INR 400.00')).toBeVisible();
-    const department = within(screen.getByRole('region', { name: 'Department-wise expenditure' }));
+    const department = within(screen.getByRole('region', { name: 'Department-wise expenses' }));
     expect(department.getByText('Approved postings have no recorded attribution for this chart.')).toBeVisible();
 });
 
@@ -122,8 +122,8 @@ it('offers retry for malformed expenditure data instead of treating it as an emp
         .mockResolvedValueOnce({ data: staffDashboardFixture({ expenditure: { monthly: null } }) })
         .mockResolvedValue({ data: staffDashboardFixture({ expenditure: { emptyReason: 'no_approved_postings' } }) });
     renderOverview();
-    expect(await screen.findByRole('alert')).toHaveTextContent('The API returned invalid approved expenditure data.');
-    expect(screen.queryByText('No approved expenditure.')).not.toBeInTheDocument();
+    expect(await screen.findByRole('alert')).toHaveTextContent('The API returned invalid approved expenses data.');
+    expect(screen.queryByText('No approved expenses.')).not.toBeInTheDocument();
     await browser.click(screen.getByRole('button', { name: 'Try again' }));
     expect(await screen.findAllByText('No approved ledger postings for this selection.')).toHaveLength(6);
 });
@@ -141,8 +141,8 @@ it.each([['admin', 'admin'], ['it_manager', 'it-manager']])(
         renderOverview(role, '/?month=11');
         expect(await screen.findByRole('note')).toHaveTextContent('Ledger postings');
         expect(screen.queryByText(/^Approved ledger postings/u)).not.toBeInTheDocument();
-        for (const title of ['Monthly subscription expenditure', 'BUH-wise expenditure', 'Division-wise expenditure',
-            'Department-wise expenditure', 'Vendor-wise expenditure', 'Subscription category-wise expenditure']) {
+        for (const title of ['Monthly subscription expenses', 'BUH-wise expenses', 'Division-wise expenses',
+            'Department-wise expenses', 'Vendor-wise expenses', 'Subscription category-wise expenses']) {
             const chart = within(screen.getByRole('region', { name: title }));
             expect(chart.getByText('INR 63,333.33')).toBeVisible();
             expect(chart.getByText('USD 490.00')).toBeVisible();
@@ -166,7 +166,7 @@ it('keeps approved expenditure with a missing recorded parent visible without a 
         categories: [{ id: 1, name: 'Fixture Category', ...total }],
     } }) });
     renderOverview();
-    const division = within(await screen.findByRole('region', { name: 'Division-wise expenditure' }));
+    const division = within(await screen.findByRole('region', { name: 'Division-wise expenses' }));
     expect(division.getByText('Division not recorded')).toBeVisible();
     expect(division.getByText('INR 400.00')).toBeVisible();
     expect(division.queryByRole('link', { name: 'Division not recorded' })).not.toBeInTheDocument();
@@ -193,14 +193,14 @@ it.each([['admin', 'admin'], ['it_manager', 'it-manager']])(
         data.environmentNotice = 'DEVELOPMENT FIXTURE — NOT ACTUAL COMPANY EXPENDITURE';
         const get = vi.spyOn(apiClient, 'get').mockResolvedValue({ data });
         renderOverview(role, '/?mode=demo&demo.month=11');
-        expect(await screen.findByRole('note')).toHaveTextContent(data.environmentNotice);
+        expect(await screen.findByRole('note')).toHaveTextContent(data.environmentNotice.replace('EXPENDITURE', 'EXPENSES'));
         expect(screen.queryByRole('button', { name: 'Demo Preview' })).not.toBeInTheDocument();
         expect(screen.queryByRole('button', { name: 'Recorded Data' })).not.toBeInTheDocument();
         expect(screen.getByText('INR 6,000.00')).toBeVisible();
         expect(within(screen.getByRole('group', { name: 'Dashboard filters' })).getAllByRole('combobox')).toHaveLength(8);
         expect(within(screen.getByLabelText('Key performance indicators')).getAllByRole('term')).toHaveLength(10);
         expect(screen.getAllByRole('link', { name: 'View report' })).toHaveLength(6);
-        const chart = within(screen.getByRole('region', { name: 'Department-wise expenditure' }));
+        const chart = within(screen.getByRole('region', { name: 'Department-wise expenses' }));
         expect(chart.getByText('INR 300.00')).toBeVisible();
         expect(chart.getByRole('link', { name: 'Fixture Department' })).toHaveAttribute(
             'href', '/dashboard/' + slug + '/reports?report=department-expenditure&from=2026-01-01&to=2026-11-27&departmentId=9',

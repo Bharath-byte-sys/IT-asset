@@ -159,8 +159,8 @@ function ScopedAssets({ data, showDivisions }) {
                     empty="No acquisitions recorded." rowLabel={row => monthLabel(row.month)}/>
                 <AssetChart title="Warranty Expiry Trend" label="Month" rows={charts.warrantyExpiryTrend}
                     empty="No warranty expiries are recorded for the next 12 months." rowLabel={row => monthLabel(row.month)}/>
-                <AssetChart title="Maintenance Expenditure" label="Month" kind="money" rows={charts.maintenanceExpenditure}
-                    empty="No maintenance expenditure recorded." rowLabel={row => monthLabel(row.month)}/>
+                <AssetChart title="Maintenance Expenses" label="Month" kind="money" rows={charts.maintenanceExpenditure}
+                    empty="No maintenance expenses recorded." rowLabel={row => monthLabel(row.month)}/>
             </div>
         </section>
         <section aria-labelledby="buh-asset-reports-heading" className="buh-report-section">
@@ -194,7 +194,7 @@ function ScopedAssets({ data, showDivisions }) {
             {showDivisions && <ReportTable title="BUH-wise Asset Inventory" rows={reports.buhInventory} empty={empty}
                 columns={['BUH', ...inventoryColumns]}
                 renderRow={(row, index) => <tr key={index}><td>{text(row.buhName)}</td>{inventoryCells(row)}</tr>}/>}
-            <ReportTable title="Hardware Procurement Expenditure" rows={reports.procurement}
+            <ReportTable title="Hardware Procurement Expenses" rows={reports.procurement}
                 description="Recorded inventory purchase cost, excluding tax."
                 empty="No hardware procurement is recorded for this selection."
                 columns={['Purchase date', 'Asset ID', 'Asset', 'Category', 'Model', 'Department', 'Purchase cost']}

@@ -18,17 +18,17 @@ const monthNames = [
 const monthOptions = monthNames.map((name, index) => ({ id: index + 1, name }));
 const defaultFilters = { divisionId: '', departmentId: '', month: '' };
 const expenditureCards = [
-    ['currentMonth', 'Current Month Expenditure'],
-    ['previousMonth', 'Previous Month Expenditure'],
-    ['yearToDate', 'Year-to-Date Expenditure'],
+    ['currentMonth', 'Current Month Expenses'],
+    ['previousMonth', 'Previous Month Expenses'],
+    ['yearToDate', 'Year-to-Date Expenses'],
     ['monthChange', 'Monthly Cost Change'],
 ];
 const expenditureBreakdowns = [
-    ['monthly', 'Monthly Expenditure Trend', 'Month'],
-    ['divisions', 'Division-wise Expenditure', 'Division'],
-    ['departments', 'Department-wise Expenditure', 'Department'],
-    ['categories', 'Subscription Category-wise Expenditure', 'Category'],
-    ['vendors', 'Vendor-wise Expenditure', 'Vendor'],
+    ['monthly', 'Monthly Expense Trend', 'Month'],
+    ['divisions', 'Division-wise Expenses', 'Division'],
+    ['departments', 'Department-wise Expenses', 'Department'],
+    ['categories', 'Subscription Category-wise Expenses', 'Category'],
+    ['vendors', 'Vendor-wise Expenses', 'Vendor'],
 ];
 const categoryColumns = ['Category', 'Currency', 'Current Month Cost', 'Previous Month Cost', 'Variance'];
 const subscriptionColumns = ['Subscription', 'Product', 'Vendor', 'Category', 'Division', 'Department'];
@@ -66,7 +66,7 @@ function CategoryComparison({ rows, periods, unavailable }) {
                     <td>{row.previousAmount == null ? 'Not available' : formatFinanceAmount(row.varianceAmount) ?? notAvailable}</td>
                 </tr>)}
             </AdminDataTable>
-        </> : <p>No category has posted expenditure in either month.</p>}
+        </> : <p>No category has posted expenses in either month.</p>}
     </section>;
 }
 
@@ -105,10 +105,10 @@ function ExpenditureReport({ report, showDivisionBreakdown, illustrative = false
             <h2 id="buh-summary-heading">Summary</h2>
             {illustrative ? <p className="buh-read-only-note" role="note">Illustrative data — not officially posted.
                 {periods.currentMonth && <> Figures for {monthName(periods.currentMonth)}.</>}</p>
-                : unavailable ? <p>No verified expenditure data available.</p> : expenditure.status === 'empty'
+                : unavailable ? <p>No verified expenses data available.</p> : expenditure.status === 'empty'
                 ? <div className="buh-empty-state" role="status">
-                    <strong>No approved expenditure posted</strong>
-                    <span>For the selected organization and period, official expenditure needs a Finance-approved accounting
+                    <strong>No approved expenses posted</strong>
+                    <span>For the selected organization and period, official expenses need a Finance-approved accounting
                         policy and posted cost allocations. Unverified source prices are excluded.</span>
                 </div>
                 : <p>Approved, posted ledger amounts in their recorded currencies{report.reporting?.basis === 'calendar'
@@ -118,7 +118,7 @@ function ExpenditureReport({ report, showDivisionBreakdown, illustrative = false
                 Showing {monthName(periods.currentMonth)}, the latest posted month.</p>}
             <div className="buh-summary-grid">
                 {expenditureCards.map(([key, title]) => <ExpenditureCard key={key}
-                    title={(illustrative || expenditure.periods?.latestPosted) && key === 'currentMonth' ? 'Month Expenditure' : title}
+                    title={(illustrative || expenditure.periods?.latestPosted) && key === 'currentMonth' ? 'Month Expenses' : title}
                     period={periods[key]}
                     amounts={expenditure[key]} comparison={key === 'monthChange'} unavailable={unavailable}/>)}
                 <div className="dashboard-card buh-metric">
@@ -129,10 +129,10 @@ function ExpenditureReport({ report, showDivisionBreakdown, illustrative = false
             </div>
         </section>
         <section aria-labelledby="buh-expenditure-heading" className="buh-report-section">
-            <h2 id="buh-expenditure-heading">Expenditure breakdown</h2>
-            {unavailable ? <p className="buh-section-empty">Unavailable until verified expenditure data can be loaded.</p>
+            <h2 id="buh-expenditure-heading">Expense breakdown</h2>
+            {unavailable ? <p className="buh-section-empty">Unavailable until verified expenses data can be loaded.</p>
                 : empty ? <p className="buh-section-empty">Charts and the current vs previous month comparison appear once
-                approved expenditure is posted for this selection.</p> : <div className="buh-chart-grid">
+                approved expenses are posted for this selection.</p> : <div className="buh-chart-grid">
                 {expenditureBreakdowns.filter(([key]) => key !== 'divisions' || showDivisionBreakdown)
                     .map(([key, title, label]) => <BuhExpenditureChart key={key} title={title} label={label}
                         rows={expenditure[key]} unavailable={unavailable}/>)}

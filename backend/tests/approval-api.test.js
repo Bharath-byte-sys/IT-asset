@@ -144,8 +144,8 @@ test('approval validation rejects precision ambiguity, short remarks, extraneous
     assert.throws(() => readPolicyInput({ ...base, ...patch }), { code: 'INVALID_APPROVAL_INPUT' });
   }
   assert.equal(readDecision({ remarks: '  ' }, 'approved'), null);
-  assert.throws(() => readDecision({ remarks: 'too short' }, 'rejected'), { code: 'INVALID_APPROVAL_INPUT' });
-  assert.throws(() => readDecision({}, 'returned'), { code: 'INVALID_APPROVAL_INPUT' });
+  assert.equal(readDecision({ remarks: 'too short' }, 'rejected'), 'Reason given: too short');
+  assert.equal(readDecision({}, 'returned'), 'No reason given');
   assert.equal(readApprovalId('18446744073709551615'), '18446744073709551615');
   assert.throws(() => readApprovalId('18446744073709551616'), { code: 'INVALID_APPROVAL_INPUT' });
   assert.throws(() => readApprovalQuery({ requestType: 'invoice' }), { code: 'INVALID_APPROVAL_INPUT' });

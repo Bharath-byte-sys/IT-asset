@@ -35,7 +35,7 @@ export async function getStaffDashboardOverview(role, search, signal) {
     }
     const expenditure = data.charts.expenditure;
     if (!validExpenditure(expenditure, expenditure?.source === 'sample')) {
-        throw new Error('The API returned invalid approved expenditure data.');
+        throw new Error('The API returned invalid approved expenses data.');
     }
     return data;
 }

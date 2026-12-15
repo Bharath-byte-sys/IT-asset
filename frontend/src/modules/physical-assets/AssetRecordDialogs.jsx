@@ -1,5 +1,6 @@
 import { X } from 'lucide-react';
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { useFreshAssetLists } from './PhysicalAssetStore.jsx';
 import { assetFinancialCurrency, formatReportCell } from './AssetReportingData.js';
 import { assetConditions, capitalizationLabels, depreciationLabels, registrationStatuses, titleLabel } from './physicalAssetData.js';
 import './asset-operations.css';
@@ -33,6 +34,7 @@ function unique(values) {
 }
 
 export function AssetDialog({ title, onClose, preview = false, children }) {
+    useFreshAssetLists();
     const dialogRef = useRef(null);
     const titleId = useId();
     useLayoutEffect(() => {

@@ -62,12 +62,12 @@ export function MoneyValues({ rows, amountKey = 'amount', empty = 'None recorded
 }
 
 const expenditureDimensions = [
-    { key: 'monthly', title: 'Monthly subscription expenditure', report: 'monthly-cost-trends' },
-    { key: 'buhs', title: 'BUH-wise expenditure', report: 'buh-expenditure', scope: 'buhId' },
-    { key: 'divisions', title: 'Division-wise expenditure', report: 'division-expenditure', scope: 'divisionId' },
-    { key: 'departments', title: 'Department-wise expenditure', report: 'department-expenditure', scope: 'departmentId' },
-    { key: 'vendors', title: 'Vendor-wise expenditure', report: 'vendor-expenditure', scope: 'vendorId' },
-    { key: 'categories', title: 'Subscription category-wise expenditure', report: 'category-expenditure' },
+    { key: 'monthly', title: 'Monthly subscription expenses', report: 'monthly-cost-trends' },
+    { key: 'buhs', title: 'BUH-wise expenses', report: 'buh-expenditure', scope: 'buhId' },
+    { key: 'divisions', title: 'Division-wise expenses', report: 'division-expenditure', scope: 'divisionId' },
+    { key: 'departments', title: 'Department-wise expenses', report: 'department-expenditure', scope: 'departmentId' },
+    { key: 'vendors', title: 'Vendor-wise expenses', report: 'vendor-expenditure', scope: 'vendorId' },
+    { key: 'categories', title: 'Subscription category-wise expenses', report: 'category-expenditure' },
 ];
 
 function ExpenseBars({ currency, rows, rowLink }) {
@@ -100,7 +100,7 @@ function expenditureEmptyMessage(expenditure) {
     if (expenditure.status === 'ready') return 'Approved postings have no recorded attribution for this chart.';
     if (expenditure.emptyReason === 'no_financial_history') return 'No genuine financial history for this portfolio and date range.';
     if (expenditure.emptyReason === 'no_approved_postings') return 'No approved ledger postings for this selection.';
-    return 'No approved expenditure.';
+    return 'No approved expenses.';
 }
 
 function ExpenditurePanel({ definition, expenditure, destinations }) {
@@ -115,7 +115,7 @@ function ExpenditurePanel({ definition, expenditure, destinations }) {
     const to = restricted ? null : destinations.report(report);
     const rowLink = scope ? row => row.id != null ? destinations.report(report, { [scope]: row.id }) : null : undefined;
     return <Panel title={title} to={to} className="admin-overview__expenditure">
-        {restricted ? <NoChartData icon={BarChart3}>Your account does not have access to approved expenditure.</NoChartData>
+        {restricted ? <NoChartData icon={BarChart3}>Your account does not have access to approved expenses.</NoChartData>
             : currencies.length ? currencies.map(currency =>
                 <ExpenseBars key={currency} currency={currency} rows={byCurrency.get(currency)} rowLink={rowLink}/>)
                 : <NoChartData icon={BarChart3}>{expenditureEmptyMessage(expenditure)}</NoChartData>}

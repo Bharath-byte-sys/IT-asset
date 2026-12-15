@@ -139,11 +139,11 @@ it('lets a configured approver approve and records the decision through the API'
     expect(screen.getByRole('button', { name: 'Configure approvers' })).toBeVisible();
 });
 
-it('requires a reason to reject', async () => {
+it('lets a request be rejected without a reason', async () => {
     const user = userEvent.setup();
     const api = fakeApi({ canApprove: true, userId: 1, items: [transfer()] });
     view(api, { role: 'admin' });
     await user.click(await screen.findByRole('button', { name: 'Reject TRF-000007' }));
     const dialog = within(screen.getByRole('dialog', { name: 'Reject TRF-000007' }));
-    expect(dialog.getByLabelText('Reason (required)')).toBeRequired();
+    expect(dialog.getByLabelText('Reason')).not.toBeRequired();
 });

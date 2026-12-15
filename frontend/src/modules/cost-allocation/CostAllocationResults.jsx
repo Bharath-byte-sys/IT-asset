@@ -1,3 +1,4 @@
+import { expenseText } from '../finance/expense-text.js';
 import { SampleNotice } from '../finance/SampleBadge.jsx';
 import {
     BadgeCheck, CalendarClock, ClipboardCheck, CreditCard, Package, Users,
@@ -18,7 +19,7 @@ const buckets = {
 };
 const columns = ['Department', 'Division', 'BUH', 'Allocation method', 'Cost component', 'Amount'];
 const columnsWithCostCenters = [...columns.slice(0, 3), 'Cost Center', ...columns.slice(3)];
-const rollupColumns = ['Organization', 'Allocated expenditure'];
+const rollupColumns = ['Organization', 'Allocated expenses'];
 const organizationLevels = [['departments', 'Department'], ['divisions', 'Division'], ['buhs', 'BUH'], ['costCenters', 'Cost Center']];
 const ledgerStatuses = { unposted: 'Unposted', posted: 'Posted', closed: 'Closed and locked' };
 const amountCards = [
@@ -75,7 +76,7 @@ function reconciliationLabel(total) {
 export function AllocationRequestError({ error, retry, subject }) {
     if (error.status === 403) return <p className="allocation-status" role="alert">You do not have permission to access {subject}.</p>;
     return <div className="allocation-status" role="alert">
-        <p>{error.message || 'Could not load ' + subject + '.'}</p>
+        <p>{expenseText(error.message || 'Could not load ' + subject + '.')}</p>
         <button type="button" className="admin-records-button" onClick={retry}>Retry</button>
     </div>;
 }
@@ -159,7 +160,7 @@ function ExpenditureChart({ label, rows }) {
     }
 
     return <section className="admin-records-card allocation-panel allocation-chart" aria-labelledby={heading}>
-        <div className="admin-records-header"><h3 id={heading}>{label} Expenditure</h3></div>
+        <div className="admin-records-header"><h3 id={heading}>{label} Expenses</h3></div>
         {byCurrency.size ? Array.from(byCurrency, ([currency, entries]) => {
             const scale = entries.reduce((sum, entry) => sum + Math.abs(Number(entry.amount)), 0);
             return <ul key={currency} className="allocation-chart-bars" aria-label={currency ? 'Allocated cost in ' + currency : 'Allocated cost'}>
@@ -171,7 +172,7 @@ function ExpenditureChart({ label, rows }) {
                     <strong>{money(currency, amount)}</strong>
                 </li>)}
             </ul>;
-        }) : <p className="allocation-card-body">No allocated expenditure for this level.</p>}
+        }) : <p className="allocation-card-body">No allocated expenses for this level.</p>}
     </section>;
 }
 
@@ -181,9 +182,9 @@ function ExpenditureCharts({ rollups, projection }) {
     const shown = projection?.rollups ?? rollups;
     return <>
         {projection?.rollups && <p className="allocation-card-body allocation-muted">
-            Expenditure charts show the full month at today&apos;s seats (projection).
+            Expense charts show the full month at today&apos;s seats (projection).
         </p>}
-        <div className="allocation-charts" role="group" aria-label="Organizational Expenditure">
+        <div className="allocation-charts" role="group" aria-label="Organizational Expenses">
             {organizationLevels.slice(0, 3).map(([key, label]) =>
                 <ExpenditureChart key={key} label={label} rows={shown?.[key] ?? []}/>)}
         </div>
@@ -400,7 +401,7 @@ export function UnverifiedAllocationPreview({ estimate }) {
             <span className="admin-records-status-badge">{estimate.label}</span>
         </div>
         <p className="allocation-card-body">
-            Planning preview for {estimate.month}. These amounts are not posted, are not company expenditure and are excluded from
+            Planning preview for {estimate.month}. These amounts are not posted, are not company expenses and are excluded from
             official reports and the BUH Dashboard.
         </p>
         <dl className="admin-records-details allocation-card-body allocation-totals">
@@ -559,10 +560,10 @@ export function LedgerDetails({ query, ledger, canManage, handleSessionError, on
                 {!ledger.data.items.length && <p className="allocation-card-body">This month record has no saved allocation lines.</p>}
                 <OrganizationRollups rollups={ledger.data.rollups} period={ledger.data}/>
             </> : !prerequisite && <p className="allocation-card-body">No ledger entries have been posted for {query.month}.</p>)}
-        {prerequisite && <p className="allocation-card-body allocation-prerequisite" role="note">{prerequisite}</p>}
+        {prerequisite && <p className="allocation-card-body allocation-prerequisite" role="note">{expenseText(prerequisite)}</p>}
         {ledger?.data?.sample && <SampleLedger sample={ledger.data.sample} month={query.month} headingId={ledgerHeading}/>}
-        {current?.message && <p className="allocation-status" role="status">{current.message}</p>}
-        {current?.error && <p className="allocation-status" role="alert">{current.error}</p>}
+        {current?.message && <p className="allocation-status" role="status">{expenseText(current.message)}</p>}
+        {current?.error && <p className="allocation-status" role="alert">{expenseText(current.error)}</p>}
         {availableAction && <div className="allocation-card-body">
             {confirming ? <>
                 <p>{availableAction.description} Month: {query.month}.</p>

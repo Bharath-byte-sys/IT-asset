@@ -93,6 +93,30 @@ async function confirmBulkAllocation(payload) {
     return data.items;
 }
 
+// Bulk allocation by department: list departments, list their employees for a pool, then save many seats at once.
+async function listBulkDepartments(signal) {
+    const { data } = await apiClient.get(bulkPath + '/departments', { signal });
+    if (!Array.isArray(data?.items)) throw new Error('The API did not return the departments.');
+    return data.items;
+}
+
+async function listBulkEmployees(poolId, departmentIds, signal) {
+    const { data } = await apiClient.get(bulkPath + '/employees', {
+        signal, params: { departmentIds: departmentIds.join(','), ...(poolId && { poolId }) },
+    });
+    if (!Array.isArray(data?.items)) throw new Error('The API did not return the department employees.');
+    return data.items;
+}
+
+async function allocateEmployees(payload) {
+    const data = await mutate(bulkPath + '/employees', payload);
+    if (!Array.isArray(data?.items) || data.items.length !== payload.employeeIds.length
+        || data.items.some(item => !Number.isSafeInteger(Number(item?.id)) || Number(item.id) <= 0)) {
+        throw new Error('The API did not confirm the selected license allocations.');
+    }
+    return data.items;
+}
+
 async function listExitQueue(signal, query) {
     const params = Object.fromEntries(Object.entries(query).filter(([, value]) => value !== ''));
     const { data } = await apiClient.get(exitQueuePath, { signal, params });
@@ -127,6 +151,9 @@ export const licenseApi = {
     listBulkSources,
     previewBulkAllocation,
     confirmBulkAllocation,
+    listBulkDepartments,
+    listBulkEmployees,
+    allocateEmployees,
     listExitQueue,
     revokeAll,
     allocate: payload => saveAllocation(allocationPath, payload),

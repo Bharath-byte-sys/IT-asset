@@ -1,3 +1,4 @@
+import { expenseText } from '../finance/expense-text.js';
 import { useEffect, useId, useState } from 'react';
 import { BadgeCheck, CalendarClock, CalendarX, CreditCard, KeyRound, Package, Percent, Store, UsersRound, Wallet } from 'lucide-react';
 import { Link, useSearchParams } from 'react-router-dom';
@@ -97,15 +98,15 @@ function LiveOverview({ role, capabilities }) {
 
     return <section className="admin-overview staff-dashboard" aria-labelledby={heading}>
         <h2 id={heading} className="admin-sr-only">Dashboard summary</h2>
-        {overview?.environmentNotice && <p className="admin-overview__fixture-notice" role="note">{overview.environmentNotice}</p>}
+        {overview?.environmentNotice && <p className="admin-overview__fixture-notice" role="note">{expenseText(overview.environmentNotice)}</p>}
         <StaffDashboardFilters key={search} applied={applied}
             options={state.overview?.filterOptions ?? state.filterOptions} loading={pending}
             onApply={apply} onReset={() => { if (params.size) setParams({}); }}/>
         {pending && <PageStatus kind="loading" inline title="Loading dashboard figures"
-            description="Retrieving portfolio figures and approved ledger expenditure for the selected filters."/>}
+            description="Retrieving portfolio figures and approved ledger expenses for the selected filters."/>}
         {!pending && state.status === 'error' && <PageStatus inline
             kind={state.error instanceof ApiError && state.error.status === 403 ? 'denied' : 'connection'}
-            title="Unable to load dashboard figures" description={state.error.message}
+            title="Unable to load dashboard figures" description={expenseText(state.error.message)}
             action={{ label: 'Try again', run: retry }}/>}
         {overview && <OverviewData overview={overview} role={role} capabilities={capabilities}/>}
     </section>;
@@ -144,7 +145,7 @@ function OverviewData({ overview, role, capabilities }) {
             </li>}
         </ul>}
         <div className="admin-overview__hero admin-overview__period">
-            <h2>Expenditure and portfolio activity</h2>
+            <h2>Expenses and portfolio activity</h2>
             <p className="admin-overview__data-status" role={sampleExpenditure ? 'note' : undefined}>
                 {expenditureLabel}{period ? ' · ' + period : ''}
             </p>

@@ -40,7 +40,7 @@ export function PhysicalAssetWorkspace({ page, role }) {
     const canOpen = route != null && canOpenPhysicalAssetPage(role, route);
     const business = role === 'business_user';
     const canRefresh = !business && refreshablePages.has(page);
-    const { data, actions } = usePhysicalAssets(canRefresh ? page : 'operations', canOpen && !business && page !== 'depreciation');
+    const { data, actions } = usePhysicalAssets(page, canOpen && !business && page !== 'depreciation');
     if (!canOpen) return <PageStatus inline kind="denied" title="Access denied"/>;
     // The department-scoped business dashboard needs its own API (later milestone), so business users see no assets.
     const scopedAssets = business ? [] : data.assets;

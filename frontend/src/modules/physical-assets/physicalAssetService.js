@@ -36,6 +36,19 @@ export function createPhysicalAssetStore({ api = physicalAssetApi, vendors = ven
         }
     }
 
+    // Read everything again without the "loading" state, so an open page or pop-up keeps working while its lists update.
+    async function refresh() {
+        const version = ++loadVersion;
+        try {
+            const [lookups, assets, records] = await Promise.all([api.lookups(), api.listAssets(), api.records()]);
+            if (version !== loadVersion) return;
+            publish({ ...data, ...mapLookups(lookups), assets: assets.map(mapAsset),
+                records: { ...data.records, ...mapRecords(records) }, status: 'ready', error: '' });
+        } catch {
+            // The list on screen stays as it was; the next load or refresh tries again.
+        }
+    }
+
     async function afterWrite(result) {
         await load();
         return result;
@@ -43,6 +56,7 @@ export function createPhysicalAssetStore({ api = physicalAssetApi, vendors = ven
 
     const actions = {
         load,
+        refresh,
         retry: () => load(),
         async saveMaster(group, record, id) {
             const payload = masterPayload(group, record);

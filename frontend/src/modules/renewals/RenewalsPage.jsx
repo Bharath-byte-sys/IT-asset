@@ -62,7 +62,7 @@ function RenewalFilters({ draft, window, onChange, onApply }) {
 
 function RenewalForecast({ amounts }) {
     return <div className="renewal-forecast">
-        <strong>Expected renewal expenditure</strong>
+        <strong>Expected renewal expenses</strong>
         {amounts?.length ? <ul>{amounts.map(({ currency, amount }) =>
             <li key={currency}>{formatFinanceMoney(currency, amount) ?? 'Unavailable'}</li>)}</ul>
             : <p>No expected renewal costs recorded for this selection.</p>}

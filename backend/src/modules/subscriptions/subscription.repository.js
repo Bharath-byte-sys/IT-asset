@@ -17,6 +17,7 @@ const { purchaseReadiness, readinessStatuses } = require('./purchase-readiness.j
 const { readLookups } = require('./subscription-lookups.repository.js');
 const { isWorkbookPurchase, isSeatlessPurchase, openingPurchaseSource } = require('./subscription-opening-source.js');
 const { occupiedLicenseSeats } = require('../licenses/license-operational-metrics.js');
+const { catalogFlags, hidePlaceholderProducts, hidePlaceholderVendors, withPlaceholderCatalog } = require('./catalog-placeholder.js');
 const { canCorrectSourceEntries, correctSourceEntries, readSourceEntries,
   searchableCorrectionFields, sourceEntryFields } = require('./subscription-source-entries.js');
 const {
@@ -100,6 +101,7 @@ function toSubscription(row, { includeSourceIdentifier = false, includeInternalN
   const importedPurchase = row.status === 'draft' && isWorkbookPurchase(provenance);
   return {
     ...subscription,
+    ...catalogFlags(subscription),
     ...(Object.hasOwn(subscription, 'autoRenewal') && {
       autoRenewal: subscription.autoRenewal == null ? null : Boolean(subscription.autoRenewal),
     }),
@@ -287,6 +289,7 @@ async function readCatalogChoices(db, { kind, q, page, parentId, scopeType, scop
   const sources = {
     vendors: () => ({
       query: db('vendors as v').where('v.status', 'active').modify(query => {
+        hidePlaceholderVendors(query);
         if (options.domainOnly) {
           query.whereExists(scopeCategory(db('products as p').select('p.id'), options)
             .whereColumn('p.vendor_id', 'v.id').where('p.status', 'active'));
@@ -296,6 +299,7 @@ async function readCatalogChoices(db, { kind, q, page, parentId, scopeType, scop
     }),
     products: () => ({
       query: activeCatalogProducts(db, options).modify(query => {
+        hidePlaceholderVendors(hidePlaceholderProducts(query));
         if (parentId !== undefined) query.where('p.vendor_id', parentId);
       }).select('p.id', 'p.product_name as productName', 'p.vendor_id as vendorId',
           ...(parentId === undefined ? ['v.vendor_name as vendorName'] : []),
@@ -836,9 +840,16 @@ function createSubscriptionRepository(database = getDatabase) {
           submittedPurchase: savedInvoice || purchaseSubmitted ? { currency: approval.currency, snapshot } : null,
         }) };
     },
-    createDraft(draft, options) {
+    createDraft(value, options) {
       return database().transaction(async transaction => {
+        const draft = value.productId == null && value.vendorId != null
+          ? await withPlaceholderCatalog(transaction, value, options) : value;
         let vendorId = draft.vendorId;
+        if (draft.productId == null) {
+          const filled = await withPlaceholderCatalog(transaction, draft, options);
+          const vendors = await lockVendors(transaction, [filled.vendorId]);
+          return insertDraft(transaction, filled, vendors, options);
+        }
         if (vendorId == null) {
           const product = await activeCatalogProducts(transaction, options).where('p.id', draft.productId).first('p.vendor_id');
           if (!product) throw new AuthError(400, 'INVALID_SUBSCRIPTION_PRODUCT', 'Select an available product.');
@@ -849,10 +860,17 @@ function createSubscriptionRepository(database = getDatabase) {
         return insertDraft(transaction, { ...draft, vendorId }, vendors, options);
       }, isolation);
     },
-    updateDraft(id, draft, options) {
+    updateDraft(id, value, options) {
       return database().transaction(async transaction => {
         const lookup = await transaction('subscriptions').where({ id }).first('vendor_id');
         if (!lookup) throw new AuthError(404, 'SUBSCRIPTION_NOT_FOUND', 'The subscription could not be found.');
+        let draft = value;
+        if (draft.vendorId == null && draft.productId != null) {
+          const product = await transaction('products').where('id', draft.productId).first('vendor_id');
+          if (!product) throw new AuthError(400, 'INVALID_SUBSCRIPTION_PRODUCT', 'Select an available product.');
+          draft = { ...draft, vendorId: product.vendor_id };
+        }
+        draft = await withPlaceholderCatalog(transaction, draft, options);
         const vendors = await lockVendors(transaction, [lookup.vendor_id, draft.vendorId]);
         const scoped = options?.domainOnly || options?.nonDomainOnly;
         const records = scoped ? scopeSubscriptions(linkedCatalog(transaction), options) : transaction('subscriptions as s');

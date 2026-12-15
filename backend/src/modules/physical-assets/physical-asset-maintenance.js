@@ -162,10 +162,11 @@ function validateWorkflow(values, previous) {
     throw invalid('Select a technician before assigning or working on this request.');
   }
   if ((status === 'in_progress' || status === 'resolved') && values.repair_started_at == null) throw invalid('Enter the repair start date.');
-  if (status === 'resolved' && (!values.repair_completed_at || !values.resolution_remarks)) {
-    throw invalid('Enter the repair completion date and resolution remarks before resolving this request.');
+  if (status === 'resolved' && !values.repair_completed_at) {
+    throw invalid('Enter the repair completion date before resolving this request.');
   }
-  if (status === 'rejected' && !values.resolution_remarks) throw invalid('Enter the rejection reason in Resolution remarks.');
+  // Resolution remarks are optional.
+  if ((status === 'resolved' || status === 'rejected') && !values.resolution_remarks) values.resolution_remarks = 'No remarks given';
   if (['reported', 'assigned', 'rejected'].includes(status) && (values.repair_started_at || values.repair_completed_at)) {
     throw invalid('Record repair dates when the work begins.');
   }

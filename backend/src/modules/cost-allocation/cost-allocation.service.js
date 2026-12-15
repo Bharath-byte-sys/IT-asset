@@ -152,35 +152,17 @@ async function ensureConfigurable(db, subscription) {
 }
 
 async function checkRuleTargets(trx, subscription, rule) {
-  const { method, targets, effectiveFrom, effectiveTo } = rule;
+  const { method, targets } = rule;
   if (method === 'dedicated') {
     if (subscription.departmentId == null) {
       throw new AuthError(409, 'ALLOCATION_DEPARTMENT_REQUIRED', 'Assign an owning department before configuring dedicated costs.');
     }
     return;
   }
-  if (subscription.seatlessPurchase && ['seat_based', 'license_based'].includes(method)) {
+  // Any category may be chosen whatever the pricing model; only License Based needs license seats to weigh by.
+  if (subscription.seatlessPurchase && method === 'license_based') {
     throw new AuthError(409, 'INCOMPATIBLE_COST_ALLOCATION_METHOD',
       'Choose an allocation method that fits a fixed-price service without seats.');
-  }
-  const wantedModel = method === 'seat_based' ? 'per_seat' : 'fixed';
-  const periods = await periodRows(trx, [subscription.id])
-    .where(group => group.whereNull('f.effective_to').orWhere('f.effective_to', '>=', effectiveFrom))
-    .where(group => group.whereNull('t.end_date').orWhere('t.end_date', '>=', effectiveFrom))
-    .modify(query => {
-      if (effectiveTo) query.where('f.effective_from', '<=', effectiveTo)
-        .where(group => group.whereNull('t.start_date').orWhere('t.start_date', '<=', effectiveTo));
-    });
-  const models = periods.length ? periods.map(period => period.pricingModel ?? subscription.pricingModel)
-    : [subscription.pricingModel];
-  if (models.some(model => ['fixed', 'per_seat'].includes(model) && model !== wantedModel)) {
-    throw new AuthError(409, 'INCOMPATIBLE_COST_ALLOCATION_METHOD',
-      'Choose an allocation method that matches the recorded pricing model for these dates.');
-  }
-  const unconfirmedFixedModel = wantedModel === 'fixed' && models.some(model => model !== 'fixed');
-  if (!subscription.seatlessPurchase && (unconfirmedFixedModel || (subscription.importedPurchase && !models.some(Boolean)))) {
-    throw new AuthError(409, 'ALLOCATION_PRICING_MODEL_UNCONFIRMED',
-      'Confirm the subscription pricing model before configuring a shared cost allocation.');
   }
   if (targets.length) {
     const departments = await trx('departments').whereIn('id', targets.map(target => target.departmentId)).select('id');

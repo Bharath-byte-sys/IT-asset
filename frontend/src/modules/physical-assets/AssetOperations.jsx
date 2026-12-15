@@ -143,6 +143,8 @@ const sameText = (a, b) => String(a ?? '').trim().toLowerCase() === String(b ?? 
 const modelChoice = model => ({ id: model.id, name: [model.manufacturer, model.name].filter(Boolean).join(' ')
     + (model.modelNumber ? ' (' + model.modelNumber + ')' : '') + ' · ' + model.category });
 
+// Placeholder vendor used when a draft is saved without one.
+const unspecifiedVendor = 'Not specified';
 const procurementCurrencies = ['INR', 'USD', 'EUR', 'GBP'];
 const maxProcurementQuantity = 100000;
 const maxProcurementCents = 10n ** 18n - 1n;
@@ -270,13 +272,15 @@ function ProcurementDialog({ record, data, onClose, actions, canAddVendor = fals
     const savedId = useRef(record?.id ?? null);
     const uploaded = useRef(new Set());
     const [vendor, setVendor] = useState(() => record
-        ? data.vendors.find(item => String(item.id) === record.vendorId) ?? { id: record.vendorId, name: record.vendor }
+        ? record.vendor === unspecifiedVendor ? null
+            : data.vendors.find(item => String(item.id) === record.vendorId) ?? { id: record.vendorId, name: record.vendor }
         : null);
     const [newVendor, setNewVendor] = useState(null);
     const [currency, setCurrency] = useState(record?.currency ?? 'INR');
     const [lines, setLines] = useState(() => (record?.lines.length ? record.lines : [{ quantity: 1 }])
         .map(line => ({ id: line.id, modelId: String(line.modelId ?? ''), quantity: String(line.quantity), unitCost: String(line.unitCost ?? '') })));
-    const loadVendors = useVendorChoices(data.vendors);
+    const namedVendors = useMemo(() => data.vendors.filter(item => item.name !== unspecifiedVendor), [data.vendors]);
+    const loadVendors = useVendorChoices(namedVendors);
     const modelById = useMemo(() => new Map(data.masters.models.map(model => [String(model.id), model])), [data.masters.models]);
     const models = useMemo(() => data.masters.models.filter(model => model.status === 'Active').map(modelChoice)
         .sort((a, b) => a.name.localeCompare(b.name)), [data.masters.models]);
@@ -298,7 +302,6 @@ function ProcurementDialog({ record, data, onClose, actions, canAddVendor = fals
 
     async function submit(form) {
         if (newVendor !== null) throw new Error('Save or cancel the new vendor first.');
-        if (!Number.isSafeInteger(Number(vendor?.id)) || Number(vendor.id) < 1) throw new Error('Choose a vendor.');
         if (!currencyValid) throw new Error('Choose a currency.');
         if (lines.some(line => modelById.get(line.modelId)?.status !== 'Active')) throw new Error('Choose an active asset model for each line.');
         if (!amountsValid) throw new Error('Enter a whole quantity from 1 to 100,000 and a unit cost with up to two decimals.');
@@ -310,7 +313,7 @@ function ProcurementDialog({ record, data, onClose, actions, canAddVendor = fals
         }
         if (savedId.current == null || record) {
             const saved = await actions.saveProcurement({
-                vendorId: vendor.id, poNumber: String(form.get('poNumber')).trim(), purchaseDate: form.get('purchaseDate'), currency,
+                vendorId: vendor?.id ?? null, poNumber: String(form.get('poNumber')).trim(), purchaseDate: form.get('purchaseDate'), currency,
                 invoiceNumber: String(form.get('invoiceNumber') ?? ''), invoiceDate, taxAmount: taxText,
                 notes: String(form.get('notes') ?? ''),
                 lines: lines.map(line => ({ ...(line.id != null && { id: line.id }), modelId: line.modelId,
@@ -334,8 +337,8 @@ function ProcurementDialog({ record, data, onClose, actions, canAddVendor = fals
     return <AssetOperationForm title={record ? 'Edit Procurement Draft' : 'New Procurement Draft'} action="Save"
         onClose={onClose} onSubmit={submit} disabled={newVendor !== null}>
         <AssetFormSection title="Purchase details">
-            <SearchableSelect label="Vendor" placeholder="Search active vendors" load={loadVendors} selected={vendor}
-                onChange={setVendor} optionLabel={vendorLabel} required emptyMessage="No matching active vendor."
+            <SearchableSelect label="Vendor" placeholder="Optional: search active vendors" load={loadVendors} selected={vendor}
+                onChange={setVendor} optionLabel={vendorLabel} emptyMessage="No matching active vendor."
                 createOption={canAddVendor ? { label: typed => 'Add New Vendor: \u201c' + typed + '\u201d', onCreate: typed => setNewVendor(typed) } : undefined}/>
             <AssetField label="Purchase order number" name="poNumber" defaultValue={record?.poNumber ?? ''} maxLength={60}/>
             <AssetField label="Purchase date" name="purchaseDate" type="date" defaultValue={record?.purchaseDate ?? ''} max={assetDate()}/>
@@ -556,7 +559,7 @@ function ProcurementDecisionDialog({ record, action, actions, onClose }) {
                     defaultValue={record.invoiceDate ?? ''} max={assetDate()}/>
                 <ProcurementDocuments id={record.id} actions={actions}/>
             </AssetFormSection> : <AssetFormSection title="Cancellation">
-                <AssetField label="Cancellation reason" name="reason" maxLength={255} required disabled={pending}/>
+                <AssetField label="Cancellation reason" name="reason" maxLength={255} disabled={pending}/>
             </AssetFormSection>}
             {error && <p role="alert" className="asset-ops-error">{error}</p>}
             <AssetFormActions action={action === 'post' ? 'Post procurement' : 'Cancel procurement'}

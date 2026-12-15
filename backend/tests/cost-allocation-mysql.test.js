@@ -1373,7 +1373,6 @@ test('isolated MySQL preserves legacy allocations and enforces transactional ver
       assert.deepEqual(await allocationSnapshot(db), before);
 
       const rule = { method: 'equal', effectiveFrom: '2025-04-01', targets: [{ departmentId: 1 }] };
-      await assert.rejects(service.addRule('35', rule, '1'), { code: 'ALLOCATION_PRICING_MODEL_UNCONFIRMED' });
       await assert.rejects(service.addRule('34', { ...rule, method: 'license_based' }, '1'),
         { code: 'INCOMPATIBLE_COST_ALLOCATION_METHOD' });
       await assert.rejects(service.addRule('34', { ...rule, method: 'dedicated', targets: [] }, '1'),

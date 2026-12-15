@@ -4,6 +4,7 @@ const { AuthError } = require('../auth/auth.service.js');
 const { createLicenseAllocationRepository } = require('./license-allocation.repository.js');
 const { readAllocationChange, readAllocationText, readId } = require('./license-allocation.validation.js');
 const { sourceKeyPattern } = require('./license-bulk-allocation-source.js');
+const { readEmployeeAllocation, readEmployeeQuery } = require('./license-bulk-employee-allocation.js');
 const { portfolioIds, readPortfolioFilters, readPortfolioMode } = require('../dashboard/portfolio-filters.js');
 
 const fields = new Set(['q', 'status', 'licenseTypeId', 'poolId', 'page', 'pageSize']);
@@ -121,6 +122,21 @@ function createLicenseAllocationService(repository = createLicenseAllocationRepo
         sourceKeys, revision,
       };
       return mutateAllocation(() => repository.bulkConfirm(input, audit));
+    },
+
+    async bulkDepartments(query) {
+      readBulkInput(query, []);
+      return withAllocationSchema(() => repository.bulkDepartments());
+    },
+
+    async bulkEmployees(query) {
+      const input = readEmployeeQuery(query);
+      return withAllocationSchema(() => repository.bulkEmployees(input));
+    },
+
+    async bulkAllocateEmployees(body, actorUserId, audit = {}) {
+      const input = readEmployeeAllocation(body, actorUserId);
+      return mutateAllocation(() => repository.bulkAllocateEmployees(input, audit));
     },
 
     async allocate(body, actorUserId, audit = {}) {

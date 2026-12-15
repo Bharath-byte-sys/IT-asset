@@ -364,11 +364,11 @@ function readProposedPurchase(value) {
   return draft;
 }
 
-function readDraft(value, { domainOnly = false, allowCurrencyOnly = true, allowMissingVendor = false } = {}) {
+function readDraft(value, { domainOnly = false, allowCurrencyOnly = true, allowMissingVendor = false, allowMissingProduct = false } = {}) {
   supportedFields(value, draftFields, 'Provide only supported draft fields.');
   const subscriptionName = readText(value.subscriptionName, domainOnly ? 'domain name' : 'subscription name', 255);
   const vendorId = allowMissingVendor && value.vendorId == null ? null : readId(value.vendorId, 'vendor');
-  const productId = readId(value.productId, 'product');
+  const productId = allowMissingProduct && value.productId == null ? null : readId(value.productId, 'product');
   const billingCycle = value.billingCycle ?? null;
   if (billingCycle !== null && !isBillingCycle(billingCycle)) invalid('Select a supported billing cycle.');
   const scopeType = value.scopeType ?? 'unassigned';

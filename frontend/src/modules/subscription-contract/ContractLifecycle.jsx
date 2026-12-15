@@ -1,3 +1,4 @@
+import { expenseText } from '../finance/expense-text.js';
 import { useCallback, useRef, useState } from 'react';
 import { contractApi } from '../../api/subscription-contract.api.js';
 import { statusLabel } from '../admin/records/subscriptionPresentation.js';
@@ -8,7 +9,7 @@ import { ContractActionButtons, ContractResourceStatus, stringFields, useContrac
 const transitions = {
     suspend: ['Suspend', 'New license allocations will stop. Existing assignments and financial history are preserved.'],
     reactivate: ['Reactivate', 'An eligible current term can resume license operations.'],
-    cancel: ['Cancel subscription', 'Cancellation stops new allocations. Existing assignments and pending reservations must be revoked separately. The applicable financial period closes and previously closed expenditure is preserved.'],
+    cancel: ['Cancel subscription', 'Cancellation stops new allocations. Existing assignments and pending reservations must be revoked separately. The applicable financial period closes and previously closed expenses are preserved.'],
     expire: ['Expire', 'New license allocations will stop. You can still view the contract and its history.'],
     archive: ['Archive', 'The contract will move to the Archived filter. Its financial and operational history stays available.'],
 };
@@ -40,10 +41,6 @@ export function ContractLifecycle({ subscriptionId, subscriptionName, domain = f
         if (!eligibleActions.includes(action) || pending.current) return;
         const value = stringFields(event.currentTarget);
         const reason = value('reason');
-        if (!reason) {
-            setError('Enter a reason for the status change.');
-            return;
-        }
         const values = { reason };
         if (action === 'cancel') {
             if (!value('confirmed')) {
@@ -118,7 +115,7 @@ export function ContractLifecycle({ subscriptionId, subscriptionName, domain = f
             {action && <form className="subscription-form" onSubmit={submit}>
                 <h4>{labelFor(action)}</h4>
                 <p>{domain && action === 'cancel'
-                    ? 'Cancellation closes the applicable financial period and preserves previously closed expenditure.'
+                    ? 'Cancellation closes the applicable financial period and preserves previously closed expenses.'
                     : transitions[action][1]}</p>
                 {action === 'cancel' && <section aria-label="Cancellation impact" className="contract-panel">
                     <h5>Financial impact</h5>
@@ -139,9 +136,9 @@ export function ContractLifecycle({ subscriptionId, subscriptionName, domain = f
                     </label>
                 </section>}
                 <fieldset className="subscription-form-fields" disabled={saving}>
-                    <label>Reason<textarea name="reason" rows={3} required maxLength={255}/></label>
+                    <label>Reason<textarea name="reason" rows={3} maxLength={255}/></label>
                 </fieldset>
-                {error && <p role="alert" className="subscription-form-error">{error}</p>}
+                {error && <p role="alert" className="subscription-form-error">{expenseText(error)}</p>}
                 <ContractActionButtons saving={saving} submitLabel={'Confirm ' + labelFor(action).toLowerCase()}
                     onCancel={() => selectAction('')}/>
             </form>}

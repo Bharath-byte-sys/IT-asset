@@ -49,9 +49,6 @@ function repairError(values, repairCost, parts) {
     if (completedStatuses.has(values.status) && (!values.repairCompletionDate || !values.repairStartDate)) {
         return 'Enter the repair start and completion dates.';
     }
-    if ((completedStatuses.has(values.status) || values.status === 'rejected') && !values.resolutionRemarks.trim()) {
-        return 'Enter the resolution remarks.';
-    }
     if (repairCost && !/^\d{1,16}(?:\.\d{1,2})?$/u.test(repairCost)) {
         return 'Enter a nonnegative repair cost with at most two decimal places.';
     }
@@ -204,7 +201,7 @@ export function MaintenanceRequestForm({ record, data, actions, onClose, pending
                     {record?.parts && <div><strong>Recorded parts</strong><p>{record.parts}</p></div>}
                 </>}
                 {(showResolution || showWork) && <AssetField label="Resolution remarks" as="textarea"
-                    maxLength={2000} {...field('resolutionRemarks')} required={showResolution}/>}
+                    maxLength={2000} {...field('resolutionRemarks')}/>}
             </div> : <p>Repair details become available when work begins.</p>}
         </details>
         {error && <p role="alert" className="organization-form-error">{error}</p>}

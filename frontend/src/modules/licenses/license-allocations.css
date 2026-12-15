@@ -201,3 +201,26 @@
   gap: 8px;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr));
 }
+
+/* Bulk allocation by department */
+.license-bulk-departments { display: grid; gap: 8px; min-width: 0; border: 1px solid var(--ui-border, #d0d7de); border-radius: 8px; padding: 10px 12px; }
+.license-bulk-departments legend span { font-weight: 400; }
+.license-bulk-department-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 240px), 1fr));
+  gap: 4px 12px;
+  max-height: 14rem;
+  overflow-y: auto;
+}
+.license-bulk-department-list label {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  column-gap: 8px;
+  font-weight: 400;
+}
+.license-bulk-department-list small { grid-column: 2; color: var(--ui-muted, #57606a); }
+.license-bulk-dialog .license-bulk-department-list input[type="checkbox"] {
+  width: 1rem; min-height: 1rem; margin: 0; padding: 0; accent-color: var(--ui-accent);
+}
+.license-bulk-selection input[type="search"] { max-width: 18rem; }

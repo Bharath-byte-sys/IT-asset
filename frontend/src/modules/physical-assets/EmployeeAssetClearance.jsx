@@ -165,7 +165,6 @@ function ClearanceDetails({ api, id, actions, onClose, onUpdated }) {
             return;
         }
         const reason = String(form.get('reason')).trim();
-        if (!reason) { setError('Enter the reason for this decision.'); return; }
         if (command.type === 'exception') void save(() => api.approveClearanceException(id, reason));
         else if (command.type === 'cancel') void save(() => api.cancelClearance(id, reason));
         else void save(() => api.changeClearanceItem(id, command.item.id, command.type, reason));
@@ -197,7 +196,7 @@ function ClearanceDetails({ api, id, actions, onClose, onUpdated }) {
                     {command.type === 'edit' ? <>
                         <AssetField label="Exit date" name="exitDate" type="date" defaultValue={item.exitDate} required disabled={pending}/>
                         <AssetField label="Notes" name="remarks" as="textarea" maxLength={500} defaultValue={item.remarks ?? ''} disabled={pending}/>
-                    </> : <AssetField label="Reason" name="reason" as="textarea" maxLength={500} required disabled={pending}/>}
+                    </> : <AssetField label="Reason" name="reason" as="textarea" maxLength={500} disabled={pending}/>}
                 </AssetFormSection>
                 <AssetFormActions action={commandLabels[command.type]} pending={pending} onClose={() => { setCommand(null); setError(''); }}/>
             </form> : <div className="admin-records-actions">

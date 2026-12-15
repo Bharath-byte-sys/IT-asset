@@ -193,8 +193,11 @@ function openActionRegister({ actions = allActions, beforeWrite, bulkPreview } =
                 actions, filterOptions,
             } };
         }
-        if (request === bulkPath + '/sources' && bulkPreview) return { data: { items: [bulkPreview.subscription] } };
-        if (request === bulkPath + '/preview' && bulkPreview) return { data: bulkPreview };
+        if (request === bulkPath + '/departments' && bulkPreview) return { data: { items: bulkPreview.departments } };
+        if (request === bulkPath + '/employees' && bulkPreview) {
+            const ids = params.departmentIds.split(',').map(Number);
+            return { data: { items: bulkPreview.employees.filter(row => ids.includes(row.departmentId)) } };
+        }
         if (request === path + '/lookups') {
             const source = params.kind === 'pools' ? pools : actionEmployees;
             return { data: { items: source.filter(item => item.name.toLowerCase().includes(params.q.toLowerCase())) } };
@@ -206,11 +209,11 @@ function openActionRegister({ actions = allActions, beforeWrite, bulkPreview } =
 
     const post = vi.spyOn(apiClient, 'post').mockImplementation(async (request, payload) => {
         if (beforeWrite) await beforeWrite();
-        if (request === bulkPath + '/confirm' && bulkPreview) {
-            const allocated = payload.sourceKeys.map((key, index) => {
-                const employee = bulkPreview.rows.find(row => row.sourceKey === key);
-                return { ...rows[0], id: 80 + index, employeeId: employee.employeeId, employeeName: employee.employeeName,
-                    emailAddress: employee.email, subscriptionName: bulkPreview.subscription.subscriptionName };
+        if (request === bulkPath + '/employees' && bulkPreview) {
+            const allocated = payload.employeeIds.map((id, index) => {
+                const employee = bulkPreview.employees.find(row => row.id === id);
+                return { ...rows[0], id: 80 + index, employeeId: employee.id, employeeName: employee.name,
+                    emailAddress: employee.email, departmentName: employee.departmentName };
             });
             items.unshift(...allocated);
             return { data: { items: allocated } };
@@ -386,90 +389,82 @@ it('preserves form selections on a concurrent capacity conflict without refreshi
     expect(post).toHaveBeenCalledTimes(1);
 });
 
-const workbookSubscription = { id: 39, subscriptionName: 'Claude Code', vendorName: 'Anthropic', status: 'active' };
-const verifiedPool = { id: 51, licenseTypeName: 'Named User', eligible: true, availableQuantity: 2, purchasedQuantity: 8 };
-const workbookRows = ['matched', 'matched', 'matched', 'unmatched', 'duplicate', 'inactive', 'already_allocated'].map((matchStatus, index) => ({
-    sourceKey: index === 6 ? 'row-5' : 'row-' + (index + 1), employeeId: matchStatus === 'unmatched' ? null : 100 + index,
-    employeeName: matchStatus === 'unmatched' ? null : 'Workbook Employee ' + (index + 1),
-    email: 'workbook' + (index + 1) + '@example.test', departmentName: 'Engineering',
-    divisionName: 'Technology', buhName: 'Fixture BUH', licenseTypeName: 'Named User',
-    matchStatus, selectable: matchStatus === 'matched',
-    flags: index === 6 ? ['already_allocated', 'duplicate'] : matchStatus === 'matched' ? [] : [matchStatus],
-}));
+const bulkDepartments = [
+    { id: 5, name: 'Engineering', divisionName: 'Technology', employeeCount: 3, status: 'active' },
+    { id: 6, name: 'Finance', divisionName: 'Corporate', employeeCount: 1, status: 'active' },
+    { id: 7, name: 'Legal', divisionName: 'Corporate', employeeCount: 0, status: 'active' },
+];
+const bulkEmployees = [
+    { id: 101, name: 'Engineer One', email: 'one@example.test', departmentId: 5, departmentName: 'Engineering',
+        divisionName: 'Technology', status: 'eligible', selectable: true },
+    { id: 102, name: 'Engineer Two', email: 'two@example.test', departmentId: 5, departmentName: 'Engineering',
+        divisionName: 'Technology', status: 'already_allocated', selectable: false },
+    { id: 103, name: 'Engineer Three', email: 'three@example.test', departmentId: 5, departmentName: 'Engineering',
+        divisionName: 'Technology', status: 'inactive', selectable: false },
+    { id: 104, name: 'Finance Person', email: 'four@example.test', departmentId: 6, departmentName: 'Finance',
+        divisionName: 'Corporate', status: 'eligible', selectable: true },
+];
 
 async function openBulkDialog(browser) {
     await browser.click(await screen.findByRole('button', { name: 'Bulk Allocate Licenses', exact: true }));
     const dialog = within(await screen.findByRole('dialog', { name: 'Bulk Allocate Licenses' }));
-    await dialog.findByRole('option', { name: /Claude Code.*Anthropic/ });
-    await browser.selectOptions(dialog.getByLabelText('Source subscription'), '39');
+    await dialog.findByRole('checkbox', { name: /Engineering/ });
     return dialog;
 }
 
-it('previews workbook matches for a Draft while keeping all allocation controls disabled', async () => {
-    const browser = userEvent.setup();
-    const { post } = openActionRegister({ actions: { ...allActions, bulkAllocate: true }, bulkPreview: {
-        subscription: { ...workbookSubscription, status: 'draft' }, pools: [], pool: null, revision: 'draft-preview',
-        rows: workbookRows.map(row => ({ ...row, licenseTypeName: null, selectable: false })),
-        blocker: 'Workbook entries are grouped for review. Bulk allocation requires an Active subscription with an approved shared contract and verified seats.',
-    } });
-    const dialog = await openBulkDialog(browser);
-    expect(await dialog.findByText('Workbook entries are grouped for review. Bulk allocation requires an Active subscription with an approved shared contract and verified seats.')).toBeVisible();
-    const table = dialog.getByRole('table', { name: 'Source employee matches' });
-    expect(within(table).getAllByRole('columnheader').map(cell => cell.textContent)).toEqual([
-        'Select', 'Employee', 'Email', 'Department', 'Division', 'BUH', 'License Type', 'Match Status',
-    ]);
-    expect(within(table).getByText('Unmatched', { exact: true })).toBeVisible();
-    expect(within(table).getByText('Workbook entry row-4', { exact: true })).toBeVisible();
-    expect(within(table).getAllByRole('checkbox').every(box => box.disabled)).toBe(true);
-    expect(dialog.getByRole('button', { name: 'Confirm allocations' })).toBeDisabled();
-    expect(post).not.toHaveBeenCalled();
-});
+async function chooseBulkPool(browser, dialog, name) {
+    const box = dialog.getByRole('combobox', { name: 'License pool' });
+    await browser.click(box);
+    await browser.click(await dialog.findByRole('option', { name: new RegExp(name) }));
+}
 
-it('confirms only selected matched source rows within verified capacity and reloads the register', async () => {
+it('lists employees of the selected departments and allocates the ticked ones in one request', async () => {
     const browser = userEvent.setup();
-    const { get, post } = openActionRegister({ actions: { ...allActions, bulkAllocate: true }, bulkPreview: {
-        subscription: workbookSubscription, pools: [verifiedPool], pool: verifiedPool, revision: 'active-preview',
-        rows: workbookRows, blocker: null,
-    } });
+    const { get, post } = openActionRegister({ actions: { ...allActions, bulkAllocate: true },
+        bulkPreview: { departments: bulkDepartments, employees: bulkEmployees } });
     const dialog = await openBulkDialog(browser);
-    expect(await dialog.findByText('2 of 8 purchased seats available.')).toBeVisible();
-    for (const issue of ['Duplicate source match', 'Inactive employee', 'Already allocated']) {
-        for (const flag of dialog.getAllByText(issue, { exact: true })) {
-            expect(within(flag.closest('tr')).getByRole('checkbox')).toBeDisabled();
-        }
-    }
-    const alreadyAllocated = dialog.getByText('Already allocated', { exact: true }).closest('tr');
-    expect(within(alreadyAllocated).getByText('Duplicate source match', { exact: true })).toBeVisible();
-    await browser.click(dialog.getByRole('checkbox', { name: 'Select Workbook Employee 1', exact: true }));
-    await browser.click(dialog.getByRole('checkbox', { name: 'Select Workbook Employee 2', exact: true }));
-    expect(dialog.getByRole('checkbox', { name: 'Select Workbook Employee 3', exact: true })).toBeDisabled();
-    expect(dialog.getByRole('button', { name: 'Confirm allocations' })).toBeDisabled();
-    fireEvent.change(dialog.getByLabelText('Reason'), { target: { value: '  Workbook allocation verified.  ' } });
-    await browser.click(dialog.getByRole('button', { name: 'Confirm allocations' }));
+    expect(dialog.getByRole('button', { name: 'Allocate licenses' })).toBeDisabled();
+    await chooseBulkPool(browser, dialog, 'Fixture open pool');
+    expect(await dialog.findByText('2 of 4 purchased seats available.')).toBeVisible();
+    await browser.click(dialog.getByRole('checkbox', { name: /Engineering/ }));
+    await browser.click(dialog.getByRole('checkbox', { name: /Finance/ }));
+    const table = await dialog.findByRole('table', { name: 'Employees in the selected departments' });
+    expect(within(table).getAllByRole('columnheader').map(cell => cell.textContent)).toEqual(['Select', 'Employee', 'Email', 'Department', 'Division', 'Status']);
+    expect(await within(table).findByText('Finance Person')).toBeVisible();
+    expect(dialog.getByRole('checkbox', { name: 'Select Engineer Two' })).toBeDisabled();
+    expect(dialog.getByRole('checkbox', { name: 'Select Engineer Three' })).toBeDisabled();
+    await browser.click(dialog.getByRole('button', { name: 'Select all shown' }));
+    expect(dialog.getByRole('checkbox', { name: 'Select Engineer One' })).toBeChecked();
+    expect(dialog.getByRole('checkbox', { name: 'Select Finance Person' })).toBeChecked();
+    expect(dialog.getByRole('button', { name: 'Allocate 2 licenses' })).toBeDisabled();
+    fireEvent.change(dialog.getByLabelText('Reason'), { target: { value: '  Department rollout.  ' } });
+    await browser.click(dialog.getByRole('button', { name: 'Allocate 2 licenses' }));
     expect(await screen.findByText('2 licenses allocated.')).toBeVisible();
-    expect(post).toHaveBeenCalledExactlyOnceWith(bulkPath + '/confirm', { subscriptionId: 39, poolId: 51,
-        revision: 'active-preview', sourceKeys: ['row-1', 'row-2'], reason: 'Workbook allocation verified.' },
-        { headers: { 'X-CSRF-Token': 'allocation-csrf' } });
-    expect(await screen.findByText('Workbook Employee 1', { exact: true })).toBeVisible();
+    expect(post).toHaveBeenCalledExactlyOnceWith(bulkPath + '/employees', { poolId: 51, employeeIds: [101, 104],
+        effectiveDate: dateIn(0), reason: 'Department rollout.' }, { headers: { 'X-CSRF-Token': 'allocation-csrf' } });
     expect(get.mock.calls.filter(([request]) => request === path)).toHaveLength(2);
 });
 
-it('requires a refreshed preview before retrying a bulk confirmation conflict', async () => {
+it('limits ticked employees to the free seats and keeps the form after a conflict', async () => {
     const browser = userEvent.setup();
-    const { get, post } = openActionRegister({ actions: { ...allActions, bulkAllocate: true },
-        beforeWrite: () => { throw new ApiError('The preview changed.', 409, 'BULK_ALLOCATION_CONFLICT'); },
-        bulkPreview: { subscription: workbookSubscription, pools: [verifiedPool], pool: verifiedPool, revision: 'active-preview',
-            rows: workbookRows, blocker: null },
-    });
+    const { post } = openActionRegister({ actions: { ...allActions, bulkAllocate: true },
+        beforeWrite: () => { throw new ApiError('Only 1 seat is free in this license pool. Select fewer employees.', 409, 'LICENSE_POOL_FULL'); },
+        bulkPreview: { departments: bulkDepartments, employees: [...bulkEmployees,
+            { id: 105, name: 'Engineer Five', email: 'five@example.test', departmentId: 5, departmentName: 'Engineering',
+                divisionName: 'Technology', status: 'eligible', selectable: true },
+            { id: 106, name: 'Engineer Six', email: 'six@example.test', departmentId: 5, departmentName: 'Engineering',
+                divisionName: 'Technology', status: 'eligible', selectable: true }] } });
     const dialog = await openBulkDialog(browser);
-    await browser.click(await dialog.findByRole('checkbox', { name: 'Select Workbook Employee 1', exact: true }));
-    fireEvent.change(dialog.getByLabelText('Reason'), { target: { value: 'Workbook allocation verified.' } });
-    await browser.click(dialog.getByRole('button', { name: 'Confirm allocations' }));
-    expect(await dialog.findByRole('alert')).toHaveTextContent('The preview changed.');
-    expect(dialog.getByRole('button', { name: 'Confirm allocations' })).toBeDisabled();
-    await browser.click(dialog.getByRole('button', { name: 'Refresh preview' }));
-    expect(await dialog.findByRole('checkbox', { name: 'Select Workbook Employee 1', exact: true })).not.toBeChecked();
-    expect(dialog.getByLabelText('Reason')).toHaveValue('Workbook allocation verified.');
-    expect(get.mock.calls.filter(([request]) => request === bulkPath + '/preview')).toHaveLength(2);
+    await chooseBulkPool(browser, dialog, 'Fixture open pool');
+    await browser.click(dialog.getByRole('checkbox', { name: /Engineering/ }));
+    await browser.click(await dialog.findByRole('checkbox', { name: 'Select Engineer One' }));
+    await browser.click(dialog.getByRole('checkbox', { name: 'Select Engineer Five' }));
+    expect(dialog.getByRole('checkbox', { name: 'Select Engineer Six' })).toBeDisabled();
+    expect(dialog.queryByRole('button', { name: 'Select all shown' })).not.toBeInTheDocument();
+    fireEvent.change(dialog.getByLabelText('Reason'), { target: { value: 'Department rollout.' } });
+    await browser.click(dialog.getByRole('button', { name: 'Allocate 2 licenses' }));
+    expect(await dialog.findByRole('alert')).toHaveTextContent('Only 1 seat is free in this license pool.');
+    expect(dialog.getByRole('checkbox', { name: 'Select Engineer One' })).toBeChecked();
+    expect(dialog.getByLabelText('Reason')).toHaveValue('Department rollout.');
     expect(post).toHaveBeenCalledTimes(1);
 });

@@ -226,7 +226,7 @@ test('rule validation rejects duplicate departments, inexact percentage shares, 
     targets: [{ departmentId: 1, amount: '123.4' }] }).targets[0].amount, '123.40');
 });
 
-test('saving Fixed Shared requires confirmed fixed pricing and preserves per-seat eligibility', async t => {
+test('every category saves whatever the pricing model', async t => {
   const compiler = knex({ client: 'mysql2' });
   t.after(() => compiler.destroy());
   const database = table => compiler(table);
@@ -246,13 +246,12 @@ test('saving Fixed Shared requires confirmed fixed pricing and preserves per-sea
     },
   }) });
   const rule = { method: 'equal', targets: [{ departmentId: 11 }], effectiveFrom: '2026-12-01' };
-  await assert.rejects(service.addRule('21', rule, '1'), { code: 'ALLOCATION_PRICING_MODEL_UNCONFIRMED' });
-  pricingModel = 'per_seat';
-  await assert.rejects(service.addRule('21', rule, '1'), { code: 'INCOMPATIBLE_COST_ALLOCATION_METHOD' });
-  const seatRule = await service.addRule('21', { ...rule, method: 'seat_based', targets: [] }, '1');
-  assert.equal(seatRule.method, 'seat_based');
-  pricingModel = 'fixed';
-  assert.equal((await service.addRule('21', rule, '1')).method, 'equal');
+  for (pricingModel of [null, 'per_seat', 'fixed']) {
+    assert.equal((await service.addRule('21', rule, '1')).method, 'equal');
+    assert.equal((await service.addRule('21', { ...rule, method: 'seat_based', targets: [] }, '1')).method, 'seat_based');
+  }
+  await assert.rejects(service.addRule('21', { ...rule, method: 'dedicated', targets: [] }, '1'),
+    { code: 'ALLOCATION_DEPARTMENT_REQUIRED' });
 });
 
 test('invalid dates, client policy input, and missing policy stop before any SQL', async () => {

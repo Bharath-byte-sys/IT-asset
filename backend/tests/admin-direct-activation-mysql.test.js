@@ -150,7 +150,7 @@ test('isolated MySQL lets the saved policy give IT Admins direct activation with
       await assert.rejects(activate(missing), /responsible IT Manager/u);
       await untouched(missing.id);
       const saved = await draft('Validation');
-      for (const patch of [{ verified: false }, { purchasedQuantity: 0 }, { licenseTypeId: null }, { reason: '' }]) {
+      for (const patch of [{ verified: false }, { purchasedQuantity: 0 }, { licenseTypeId: null }]) {
         assert.ok(await purchase.activate(saved.id, { ...saved.body, ...patch }, people.admin.id, audit).then(() => false, () => true));
       }
       await assert.rejects(purchase.activate(saved.id, { ...saved.body, revision: 'f'.repeat(64) }, people.admin.id, audit), { status: 409 });

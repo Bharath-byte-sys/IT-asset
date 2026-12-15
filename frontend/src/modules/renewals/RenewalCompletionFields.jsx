@@ -92,7 +92,7 @@ export function RenewalCompletionFields({ item, disabled }) {
             </label>
         </>}
         <label>Completion reason
-            <textarea name="reason" maxLength={246} rows={3} required/>
+            <textarea name="reason" maxLength={246} rows={3}/>
         </label>
         <label className="subscription-purchase-verification">
             <input name="verified" type="checkbox" required/> I verified the renewed contract and approved quote.

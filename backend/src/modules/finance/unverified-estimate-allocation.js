@@ -51,7 +51,10 @@ function splitUnverifiedEstimate(estimate, { month, rules, owningDepartmentId })
   const result = (basis, lines, issue = null) => {
     const allocated = lines.reduce((sum, line) => sum + line.amount, 0n);
     return {
-      basis, method: rule?.method ?? null, ruleId: rule?.id ?? null,
+      basis, ruleId: rule?.id ?? null,
+      // A single 100% share is how "Dedicated" to a non-owning department is saved.
+      method: rule?.method === 'percentage' && rule.targets?.length === 1 && Number(rule.targets[0].percentage) === 100
+        ? 'dedicated' : rule?.method ?? null,
       lines: lines.map(line => ({ ...line, amount: decimalText(line.amount) })),
       unattributedAmount: decimalText(total - allocated), issue,
     };
