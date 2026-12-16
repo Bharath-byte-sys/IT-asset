@@ -23,7 +23,7 @@ function ApprovalFacts({ item }) {
     const purchasedDomain = snapshot.domainPurchase === true;
     const domain = purchasedDomain || snapshot.domainRenewal === true;
     const fields = [
-        ['Request ID', item.id], ['Request type', approvalTypes[item.requestType]],
+        ['Request ID', item.id], ['Request type', item.amendment ? 'Contract amendment' : approvalTypes[item.requestType]],
         ['Status', approvalStatuses[item.status]], ['Requested by', item.requesterName], ['Submitted date (UTC)', approvalDate(item.submittedAt)],
         [domain ? 'Domain' : 'Subscription', item.subscriptionName], ['Vendor', item.vendorName], ['Product', item.productName],
         ...(statusChange ? [
@@ -34,7 +34,14 @@ function ApprovalFacts({ item }) {
             ...(purchasedDomain ? [['Invoice number', snapshot.invoiceNumber], ['Invoice date', snapshot.invoiceDate]]
                 : domain ? [] : [['Plan', snapshot.planName], ['License type', snapshot.licenseTypeName], ['Purchased seats', snapshot.purchasedQuantity]]),
             ['Billing cycle', cycles[snapshot.billingCycle] ?? snapshot.billingCycle],
-            [domain ? 'Registration date' : 'Start date', snapshot.startDate ?? snapshot.effectiveFrom], ['Billing start date', snapshot.billingStartDate],
+            ...(item.amendment ? [
+                ['Amendment reason', snapshot.reason], ['Auto renewal', snapshot.autoRenewal ? 'Yes' : 'No'],
+                ['Renewal notice days', snapshot.renewalNoticeDays], ['PO number', snapshot.purchaseOrderNumber],
+                ['Maximum allowed users', snapshot.maximumAllowedUsers], ['Billing months', snapshot.billingMonths],
+                ['Pricing model', snapshot.pricingModel === 'per_seat' ? 'Per seat' : 'Fixed price'],
+                ['Exchange currency', snapshot.exchangeCurrency], ['Exchange rate', snapshot.exchangeRate],
+            ] : []),
+            [domain ? 'Registration date' : 'Start date', item.amendment && snapshot.effectiveOnApproval ? 'On approval (UTC)' : snapshot.startDate ?? snapshot.effectiveFrom], ['Billing start date', snapshot.billingStartDate],
             [domain ? 'Expiry date' : 'End date', snapshot.endDate], ['Renewal date', snapshot.renewalDate],
             [domain ? 'Base purchase amount' : 'Unit price', amount(snapshot.unitPrice)], ['Discount', amount(snapshot.discountAmount)],
             ['Tax percentage', snapshot.taxPercentage == null ? null : snapshot.taxPercentage + '%'],

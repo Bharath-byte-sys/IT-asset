@@ -4,7 +4,7 @@ const { Router } = require('express');
 const { authenticate } = require('../../middleware/authenticate.js');
 const { authorize, listRolePermissions } = require('../../middleware/authorize.js');
 const { authOrigin, cookieSettings, requireCsrf } = require('../auth/auth.http.js');
-const { createApprovalsService, subscriptionSubmissionGrants, statusChangeSubmissionGrants } = require('./approvals.service.js');
+const { createApprovalsService, subscriptionSubmissionGrants, statusChangeSubmissionGrants, amendmentGrants } = require('./approvals.service.js');
 const { expectFields, outcomes } = require('./approvals.validation.js');
 
 function createApprovalRoutes(auth, loadPermissions = listRolePermissions, service = createApprovalsService()) {
@@ -23,6 +23,8 @@ function createApprovalRoutes(auth, loadPermissions = listRolePermissions, servi
     (id, role, permission) => check(id, role, [permission]));
   const submit = authorize(Object.keys(subscriptionSubmissionGrants), { permission: 'requests.submit', scope: 'global' },
     (id, role) => check(id, role, subscriptionSubmissionGrants[role]));
+  const amend = authorize(Object.keys(amendmentGrants), { permission: 'requests.submit', scope: 'global' },
+    (id, role) => check(id, role, amendmentGrants[role]));
   const requestStatusChange = authorize(['it_manager'], { permission: 'requests.submit', scope: 'global' },
     (id, role) => check(id, role, statusChangeSubmissionGrants));
   const decide = authorize(['admin'], { permission: 'requests.monitor', scope: 'global' },
@@ -74,6 +76,14 @@ function createApprovalRoutes(auth, loadPermissions = listRolePermissions, servi
     .post(origin, authenticateSession, requestStatusChange, csrf, async (request, response) => {
       response.set('Cache-Control', 'no-store');
       response.status(201).json(await service.submitStatusChange(user(response), request.params.id, request.body, context(request)));
+    });
+  router.route('/subscriptions/:id/amendment').options(origin)
+    .get(origin, authenticateSession, amend, async (request, response) => {
+      response.set('Cache-Control', 'no-store').json(await service.amendmentOptions(user(response), request.params.id));
+    })
+    .post(origin, authenticateSession, amend, csrf, async (request, response) => {
+      response.set('Cache-Control', 'no-store').status(201)
+        .json(await service.submitAmendment(user(response), request.params.id, request.body, context(request)));
     });
   router.route('/subscriptions/:id/submit').options(origin)
     .post(origin, authenticateSession, submit, csrf, async (request, response) => {

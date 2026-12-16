@@ -49,7 +49,7 @@ export function SubscriptionApprovalHistory({ subscriptionId, workspace, handleS
         {current?.items?.map(item => <div className="approval-history-request" key={item.id}>
             <div className="approval-history-heading">
                 <Link to={approvalPath(workspace, item.id)}>Request #{item.id}</Link>
-                <span>{approvalTypes[item.requestType]}</span>
+                <span>{item.amendment ? 'Contract amendment' : approvalTypes[item.requestType]}</span>
                 <span className="admin-records-status-badge" data-status={item.status}>{approvalStatuses[item.status]}</span>
             </div>
             <dl className="admin-records-details">

@@ -1078,6 +1078,7 @@ test('Domain purchase and editing use existing staff permissions and the configu
   const patch = (token, input) => request('/subscriptions/domains/5', { token, method: 'PATCH', csrf: true, body: input });
   assert.equal((await patch(viewer, body)).status, 403);
   assert.equal((await patch(manager, { ...body, status: 'cancelled' })).status, 400);
+  assert.equal((await patch(manager, { ...body, costCenterId: 1 })).status, 400);
   assert.equal((await patch(manager, body)).status, 200);
   assert.deepEqual(edits, [{ id: 5, input: body, domainOnly: true }]);
 });

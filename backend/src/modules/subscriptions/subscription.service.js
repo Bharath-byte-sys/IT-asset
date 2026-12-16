@@ -71,7 +71,7 @@ function createSubscriptionService(repository = createSubscriptionRepository(), 
     },
     updateMetadata(value, payload, options) {
       const id = readSubscriptionId(value);
-      const input = readMetadataPatch(payload);
+      const input = readMetadataPatch(payload, options);
       return subscriptionOperation(() => repository.updateMetadata(id, input, options));
     },
     createImportedDrafts(entries, options) {

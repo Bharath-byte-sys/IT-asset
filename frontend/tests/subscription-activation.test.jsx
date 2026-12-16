@@ -616,7 +616,66 @@ it('requires assignment and term fields for confirmation while allowing an incom
     expect(post).not.toHaveBeenCalled();
 });
 
-it('shows saved active contract terms without including them in a commercial metadata edit', async () => {
+it('saves an edited draft with server-assigned vendor and product placeholders', async () => {
+    const browser = userEvent.setup();
+    const { patch } = openRegister({ item: { ...draft, vendorUnspecified: true, productUnspecified: true } });
+    const dialog = await openEditor(browser);
+    const name = dialog.getByLabelText('Subscription name');
+    await browser.clear(name);
+    await browser.type(name, 'Renamed placeholder draft');
+    await browser.click(dialog.getByRole('button', { name: 'Save as Draft' }));
+    expect(await screen.findByText('Subscription draft saved.')).toBeVisible();
+    expect(patch).toHaveBeenCalledOnce();
+    expect(patch.mock.calls[0][1]).toMatchObject({ subscriptionName: 'Renamed placeholder draft', revision: draft.revision });
+    expect(patch.mock.calls[0][1]).not.toHaveProperty('vendorId');
+    expect(patch.mock.calls[0][1]).not.toHaveProperty('productId');
+});
+
+it('sets and clears an optional Cost Center on an active subscription using its saved department', async () => {
+    const browser = userEvent.setup();
+    let item = { ...draft, status: 'active', scopeType: 'department', scopeId: 11, departmentId: 11,
+        departmentName: 'Operations', divisionName: 'Technology', costCenterId: null };
+    const catalogs = vi.fn(async () => ({ data: { items: [
+        { id: 51, costCenterName: 'Shared services', costCenterCode: 'OPS-01', status: 'active' },
+    ], pagination: { page: 1, hasNext: false } } }));
+    vi.spyOn(apiClient, 'get').mockImplementation(async (path, options) => {
+        if (path === '/subscriptions/42') return { data: { item, actions: { edit: true } } };
+        if (path === '/auth/csrf') return { data: { csrfToken: 'purchase-csrf' } };
+        if (path === '/subscriptions/catalog') return catalogs(options.params);
+        throw new Error('Unexpected fixture GET ' + path);
+    });
+    const patch = vi.spyOn(apiClient, 'patch').mockImplementation(async (_path, body) => {
+        item = { ...item, costCenterId: body.costCenterId, revision: savedRevision,
+            costCenterName: body.costCenterId == null ? null : 'Shared services' };
+        return { data: { item } };
+    });
+    const onSaved = vi.fn();
+    const editor = () => render(<MemoryRouter><SubscriptionEditor record={item} workspace="admin"
+        onClose={vi.fn()} onSaved={onSaved} handleSessionError={() => false}/></MemoryRouter>);
+    const first = editor();
+    const dialog = within(await screen.findByRole('dialog', { name: 'Edit Subscription' }));
+    const center = await dialog.findByRole('combobox', { name: 'Cost Center' });
+    expect(center).not.toBeRequired();
+    await browser.click(center);
+    await browser.click(await dialog.findByRole('option', { name: /Shared services/ }));
+    expect(catalogs).toHaveBeenCalledWith(expect.objectContaining({ kind: 'costCenters', departmentId: '11' }));
+    await browser.click(dialog.getByRole('button', { name: 'Save Changes' }));
+    await vi.waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
+    expect(patch.mock.calls[0][1]).toEqual({ costCenterId: 51, revision: draft.revision });
+    first.unmount();
+
+    editor();
+    const reopened = within(await screen.findByRole('dialog', { name: 'Edit Subscription' }));
+    const savedCenter = await reopened.findByRole('combobox', { name: 'Cost Center' });
+    expect(savedCenter).toHaveValue('Shared services');
+    await browser.click(savedCenter);
+    await browser.click(await reopened.findByRole('option', { name: 'No Cost Center' }));
+    await browser.click(reopened.getByRole('button', { name: 'Save Changes' }));
+    await vi.waitFor(() => expect(onSaved).toHaveBeenCalledTimes(2));
+    expect(patch.mock.calls[1][1]).toEqual({ costCenterId: null, revision: savedRevision });
+});
+
+it('edits active subscription details without changing the saved contract terms', async () => {
     const browser = userEvent.setup();
     const item = { ...draft, status: 'active', planName: 'Saved plan', licenseTypeName: 'Named user',
         purchasedSeats: 4, cost: { currency: 'USD', totalAmount: '48.00' },
@@ -633,7 +692,12 @@ it('shows saved active contract terms without including them in a commercial met
     render(<MemoryRouter><SubscriptionEditor record={item} workspace="admin"
         onClose={vi.fn()} onSaved={onSaved} handleSessionError={() => false}/></MemoryRouter>);
     const dialog = within(await screen.findByRole('dialog', { name: 'Edit Subscription' }));
-    expect(await dialog.findByText('Saved plan')).toBeVisible();
+    const name = await dialog.findByRole('textbox', { name: 'Subscription name' });
+    expect(name).toHaveValue(item.subscriptionName);
+    await browser.clear(name);
+    await browser.type(name, 'Renamed active subscription');
+    await browser.click(dialog.getByText('Current contract', { exact: true }));
+    expect(dialog.getByText('Saved plan')).toBeVisible();
     expect(dialog.getByText('$48.00 / year', { exact: true })).toBeVisible();
     expect(dialog.getByText('Named user', { exact: true })).toBeVisible();
     expect(dialog.getByText('SAVED-PO', { exact: true })).toBeVisible();
@@ -645,8 +709,55 @@ it('shows saved active contract terms without including them in a commercial met
     await browser.click(dialog.getByRole('button', { name: 'Save Changes' }));
     await vi.waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
     expect(patch).toHaveBeenCalledExactlyOnceWith('/subscriptions/42', {
-        vendorPortalUrl: 'https://vendor.example.test', revision: item.revision,
+        vendorPortalUrl: 'https://vendor.example.test', revision: item.revision, editActive: true,
+        subscriptionName: 'Renamed active subscription', scopeType: 'organization', scopeId: null,
     }, { headers: { 'X-CSRF-Token': 'purchase-csrf' } });
+});
+
+it('prefills active terms and pricing and submits edits through the approval API', async () => {
+    const browser = userEvent.setup();
+    const item = { ...draft, status: 'active', planName: 'Saved plan', purchaseOrderNumber: 'SAVED-12',
+        autoRenewal: true, renewalDate: '2099-12-28', endDate: '2099-12-31' };
+    vi.spyOn(apiClient, 'get').mockImplementation(async path => {
+        if (path === '/subscriptions/42') return { data: { item, actions: { edit: true } } };
+        if (path === '/subscriptions/42/amendment') return { data: { available: true, effectiveFrom: '2026-12-16',
+            licenseTypeId: 5, pricingModel: 'per_seat', purchasedQuantity: 4, currency: 'USD', unitPrice: '12.00',
+            occupiedQuantity: 2, minimumQuantity: 3 } };
+        if (path === '/licenses/types') return { data: { items: licenseTypes } };
+        if (path === '/auth/csrf') return { data: { csrfToken: 'purchase-csrf' } };
+        throw new Error('Unexpected fixture request ' + path);
+    });
+    const post = vi.spyOn(apiClient, 'post').mockResolvedValue({ data: { item: { id: '11', status: 'pending' } } });
+    const patch = vi.spyOn(apiClient, 'patch');
+    const onSaved = vi.fn();
+    render(<MemoryRouter><SubscriptionEditor record={item} workspace="admin"
+        onClose={vi.fn()} onSaved={onSaved} handleSessionError={() => false}/></MemoryRouter>);
+    const dialog = within(await screen.findByRole('dialog', { name: 'Edit Subscription' }));
+    await browser.click(await dialog.findByRole('button', { name: 'Edit contract and pricing' }));
+    const plan = await dialog.findByLabelText('Plan name');
+    expect(plan).toHaveValue('Saved plan');
+    expect(dialog.getByLabelText('Purchase order number')).toHaveValue('SAVED-12');
+    expect(dialog.getByLabelText('Purchase currency')).toHaveValue('USD');
+    expect(dialog.getByLabelText('Unit price')).toHaveValue('12.00');
+    expect(await dialog.findByRole('option', { name: 'Named user' })).toBeVisible();
+    expect(dialog.getByLabelText('License type')).toHaveValue('5');
+    const quantity = dialog.getByLabelText('Purchased quantity');
+    expect(quantity).toHaveValue(4);
+    await browser.type(dialog.getByLabelText('Amendment reason'), 'Updated contract and entitlement');
+    await browser.click(dialog.getByRole('checkbox', { name: /I verified the purchase details/ }));
+    fireEvent.change(quantity, { target: { value: '2' } });
+    await browser.click(dialog.getByRole('button', { name: 'Submit contract changes for approval' }));
+    expect(await dialog.findByRole('alert')).toHaveTextContent('Release any seats');
+    expect(post).not.toHaveBeenCalled();
+    fireEvent.change(quantity, { target: { value: '6' } });
+    fireEvent.change(plan, { target: { value: 'Revised plan' } });
+    await browser.click(dialog.getByRole('button', { name: 'Submit contract changes for approval' }));
+    await vi.waitFor(() => expect(onSaved).toHaveBeenCalledWith({ item: { id: '11', status: 'pending' } }, 'amendment'));
+    expect(patch).not.toHaveBeenCalled();
+    expect(post).toHaveBeenCalledExactlyOnceWith('/subscriptions/42/amendment', expect.objectContaining({
+        revision: item.revision, licenseTypeId: 5, purchasedQuantity: 6, planName: 'Revised plan',
+        billingCycle: 'yearly', currency: 'USD', unitPrice: '12.00', verified: true, autoRenewal: true,
+    }), { headers: { 'X-CSRF-Token': 'purchase-csrf' } });
 });
 
 it('saves an incomplete Domain Draft from the compact form', async () => {

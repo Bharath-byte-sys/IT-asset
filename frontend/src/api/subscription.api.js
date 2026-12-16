@@ -32,9 +32,12 @@ async function save(method, id, draft, basePath = subscriptionPath) {
     const item = itemOf(data, id);
     const savedCenterId = item.costCenterId == null ? null : Number(item.costCenterId);
     const savedVendorId = Number(item.vendorId);
-    const confirmVendor = method !== 'post' || draft.vendorId != null;
+    const savedProductId = Number(item.productId);
+    // The server fills missing catalogue values with placeholders or the product's vendor.
     if (item.status !== 'draft' || !Number.isSafeInteger(savedVendorId) || savedVendorId < 1
-        || (confirmVendor && savedVendorId !== draft.vendorId) || Number(item.productId) !== draft.productId
+        || !Number.isSafeInteger(savedProductId) || savedProductId < 1
+        || (draft.vendorId != null && savedVendorId !== draft.vendorId)
+        || (draft.productId != null && savedProductId !== draft.productId)
         || (Object.hasOwn(draft, 'costCenterId') && savedCenterId !== draft.costCenterId)) {
         throw new Error('The API did not confirm the saved draft. Refresh the directory before retrying.');
     }
@@ -45,7 +48,26 @@ async function updateCommercialMetadata(id, metadata, basePath = subscriptionPat
     const { data: { csrfToken } } = await apiClient.get('/auth/csrf');
     const path = basePath + '/' + encodeURIComponent(id);
     const { data } = await apiClient.patch(path, metadata, { headers: { 'X-CSRF-Token': csrfToken } });
-    return itemOf(data, id);
+    const item = itemOf(data, id);
+    if (Object.hasOwn(metadata, 'costCenterId')
+        && (!Object.hasOwn(item, 'costCenterId') || (item.costCenterId == null ? null : Number(item.costCenterId)) !== metadata.costCenterId)) {
+        throw new Error('The API did not confirm the saved Cost Center. Reopen the subscription before retrying.');
+    }
+    return item;
+}
+
+async function amendmentOptions(id, signal) {
+    const { data } = await apiClient.get(subscriptionPath + '/' + encodeURIComponent(id) + '/amendment', { signal });
+    if (typeof data?.available !== 'boolean') throw new Error('The API did not return contract revision options.');
+    return data;
+}
+
+async function submitAmendment(id, revision) {
+    const { data: { csrfToken } } = await apiClient.get('/auth/csrf');
+    const { data } = await apiClient.post(subscriptionPath + '/' + encodeURIComponent(id) + '/amendment', revision,
+        { headers: { 'X-CSRF-Token': csrfToken } });
+    if (!data?.item?.id || data.item.status !== 'pending') throw new Error('The API did not confirm the contract amendment. Check Approval Requests.');
+    return data;
 }
 
 async function updateSourceEntries(id, revision, entries) {
@@ -100,6 +122,8 @@ export const subscriptionApi = {
     previewOpeningPurchase,
     submitForApproval,
     updateCommercialMetadata,
+    amendmentOptions,
+    submitAmendment,
     updateSourceEntries,
     createDraft: draft => save('post', null, draft),
     updateDraft: (id, draft) => save('patch', id, draft),

@@ -100,7 +100,8 @@ function createSubscriptionRoutes(auth, loadPermissions, service = createSubscri
   async function update(request, response, queryOptions) {
     const options = { ...queryOptions, userId: response.locals.auth.user.id, ipAddress: request.ip };
     const input = request.body;
-    const metadataOnly = input && Object.hasOwn(input, 'revision') && !Object.hasOwn(input, 'subscriptionName');
+    const metadataOnly = input && (input.editActive === true
+      || (Object.hasOwn(input, 'revision') && !Object.hasOwn(input, 'subscriptionName')));
     const item = metadataOnly
       ? await service.updateMetadata(request.params.id, input, options)
       : await service.updateDraft(request.params.id, input, options);

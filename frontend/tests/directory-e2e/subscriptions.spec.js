@@ -1247,7 +1247,6 @@ test('cost center choices follow the department and preserve an existing inactiv
 
     await table.getByRole('button', { name: 'Edit Test Cost Center Draft' }).click();
     const configure = page.getByRole('dialog', { name: 'Edit Subscription' });
-    await configure.getByText('Optional contract terms', { exact: true }).click();
     const center = configure.getByRole('combobox', { name: 'Cost Center', exact: true });
     await expect(center).toHaveCount(0);
     await configure.getByRole('combobox', { name: 'Organizational scope' }).selectOption('department');
@@ -1289,7 +1288,6 @@ test('cost center choices follow the department and preserve an existing inactiv
 
     await row.getByRole('button', { name: 'Edit Test Cost Center Draft' }).click();
     const edit = page.getByRole('dialog', { name: 'Edit Subscription' });
-    await edit.getByText('Optional contract terms', { exact: true }).click();
     const savedCenter = edit.getByRole('combobox', { name: 'Cost Center', exact: true });
     await expect(savedCenter).toHaveValue(/Second Test Center \(Inactive\)/u);
     await edit.getByRole('button', { name: 'Save as Draft' }).click();
@@ -1306,7 +1304,6 @@ test('cost center choices follow the department and preserve an existing inactiv
     await view.getByRole('button', { name: 'Close', exact: true }).click();
 
     await row.getByRole('button', { name: 'Edit Test Cost Center Draft' }).click();
-    await edit.getByText('Optional contract terms', { exact: true }).click();
     await expect(edit.getByRole('combobox', { name: 'BUH', exact: true })).toHaveValue('52');
     await expect(edit.getByRole('combobox', { name: 'Division', exact: true })).toHaveValue('43');
     await expect(edit.getByRole('combobox', { name: 'Department', exact: true })).toHaveValue('63');
@@ -1317,7 +1314,6 @@ test('cost center choices follow the department and preserve an existing inactiv
     expect(state.writes.at(-1).draft).toMatchObject({ scopeId: 63, costCenterId: 202 });
 
     await row.getByRole('button', { name: 'Edit Test Cost Center Draft' }).click();
-    await edit.getByText('Optional contract terms', { exact: true }).click();
     await expect(savedCenter).toHaveValue(/Second Test Center \(Archived\)/u);
     await edit.getByRole('combobox', { name: 'Organizational scope' }).selectOption('unassigned');
     await expect(savedCenter).toHaveCount(0);

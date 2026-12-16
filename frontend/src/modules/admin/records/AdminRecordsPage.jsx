@@ -594,6 +594,10 @@ function RecordsPanel({ definition, loading, records, actions, error, retry, han
               if (intent === 'activate') {
                   retry();
                   setSavedStatus(item?.poolId == null ? 'Subscription activated.' : 'Subscription activated and license pool created.');
+              } else if (intent === 'amendment') {
+                  retry();
+                  setSavedStatus(<>Contract amendment submitted. <Link to={approvalPath(workspace, item.item.id)}>
+                      Request #{item.item.id} &mdash; Pending Approval</Link></>);
               } else if (intent === 'submit') {
                   retry();
                   setSavedStatus(item.subscriptionStatus === 'active' ? 'Subscription activated under the configured policy.'

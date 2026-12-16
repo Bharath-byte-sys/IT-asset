@@ -20,6 +20,8 @@ const { createSubscriptionLifecycleRoutes } = require('../src/modules/subscripti
 const { createSubscriptionLifecycleService } = require('../src/modules/subscription-lifecycle/subscription-lifecycle.service.js');
 const { createSubscriptionRepository } = require('../src/modules/subscriptions/subscription.repository.js');
 const { createSubscriptionPurchaseService } = require('../src/modules/subscriptions/subscription-purchase.service.js');
+const { createApprovalRoutes } = require('../src/modules/approvals/approvals.routes.js');
+const { createApprovalsService } = require('../src/modules/approvals/approvals.service.js');
 const { createSubscriptionRoutes } = require('../src/modules/subscriptions/subscription.routes.js');
 const { createSubscriptionService } = require('../src/modules/subscriptions/subscription.service.js');
 const { createCatalogRepository } = require('../src/modules/vendors/catalog.repository.js');
@@ -65,13 +67,13 @@ async function fixture(db) {
       status: 'active', password_change_required: false });
     ids[role] = { id, employee, email };
   }
-  async function contract(name, status = 'active', endDate = dates.after) {
+  async function contract(name, status = 'active', endDate = dates.after, financial = {}) {
     const [id] = await db('subscriptions').insert({ subscription_name: name, vendor_id: vendorId, product_id: productId,
       responsible_it_manager_user_id: ids.it_manager.id, status });
     const [term] = await db('subscription_terms').insert({ subscription_id: id, billing_cycle: 'monthly',
       start_date: dates.originalStartDate, end_date: endDate, renewal_date: endDate });
     const [period] = await db('subscription_financial_history').insert({ subscription_term_id: term,
-      currency: 'USD', quantity: 3, total_amount: '30.00', monthly_equivalent: '30.00', effective_from: dates.originalStartDate });
+      currency: 'USD', quantity: 3, total_amount: '30.00', monthly_equivalent: '30.00', effective_from: dates.originalStartDate, ...financial });
     const [pool] = await db('subscription_license_pools').insert({ subscription_id: id, license_type_id: licenseTypeId,
       purchased_quantity: 3 });
     return { id, term, period, pool };
@@ -93,6 +95,7 @@ async function withHttp(db, service, ids, run) {
   app.use(express.json());
   const authConfig = { enabled: true, origin, secureCookies: false, service: auth };
   app.use('/api/v1', createSubscriptionLifecycleRoutes(authConfig, loadPermissions, service));
+  app.use('/api/v1', createApprovalRoutes(authConfig, loadPermissions, createApprovalsService({ database: () => db })));
   app.use('/api/v1', createSubscriptionRoutes(authConfig, loadPermissions,
     createSubscriptionService(createSubscriptionRepository(() => db), createSubscriptionPurchaseService(() => db))));
   app.use(errorHandler);
@@ -602,5 +605,141 @@ test('source entry corrections operate within five groups on isolated MySQL', {
     if (db) await db.destroy();
     if (created) await owner.raw('DROP DATABASE ??', [schema]);
     await owner.destroy();
+  }
+});
+
+test('draft edits and approved active amendments persist separately in isolated MySQL', {
+  skip: process.env.SUBSCRIPTION_LIFECYCLE_MYSQL_TEST !== '1',
+}, async () => {
+  const config = readDatabaseConfig(loadEnvironment());
+  assert.ok(['localhost', '127.0.0.1', '::1'].includes(config.connection.host));
+  const { database: _main, ...connection } = config.connection;
+  const schema = 'subscription_amendment_fixture_' + randomBytes(6).toString('hex');
+  const owner = knex({ ...config, connection });
+  let created = false;
+  let db;
+  try {
+    await owner.raw('CREATE DATABASE ?? CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_as_ci', [schema]);
+    created = true;
+    db = knex({ ...config, connection: { ...connection, database: schema } });
+    await migrate(db);
+    const { dates, ids, contract, vendorId, productId, licenseTypeId } = await fixture(db);
+    for (const [role, code] of [['admin', 'requests.monitor'], ['it_manager', 'requests.submit']]) {
+      let permission = await db('permissions').where({ code }).first('id');
+      if (!permission) {
+        const [id] = await db('permissions').insert({ code });
+        permission = { id };
+      }
+      const { id: roleId } = await db('roles').where({ code: role }).first('id');
+      await db('role_permissions').insert({ role_id: roleId, permission_id: permission.id });
+    }
+    await db('app_settings').insert({ setting_key: 'purchase_approval',
+      setting_value: JSON.stringify({ mode: 'always_required', basis: 'contract_total' }), revision: 1, updated_by: ids.admin.id,
+      updated_at: db.raw('UTC_TIMESTAMP(3)') });
+    await db('approval_decision_makers').insert({ user_id: ids.admin.id, configured_by: ids.admin.id,
+      configured_at: db.raw('UTC_TIMESTAMP(3)') });
+    const [buh] = await db('buh_master').insert({ buh_code: 'AMEND' });
+    const [division] = await db('divisions').insert({ buh_id: buh, division_name: 'Amendment division' });
+    const [department] = await db('departments').insert({ division_id: division, department_name: 'Amendment department' });
+    const [center] = await db('cost_centers').insert({ department_id: department, cost_center_code: 'AMEND001', cost_center_name: 'Amendment costs' });
+    const [updatedVendor] = await db('vendors').insert({ vendor_name: 'Amended vendor' });
+    const [updatedProduct] = await db('products').insert({ vendor_id: updatedVendor, product_name: 'Amended product' });
+    const row = await contract('Active amendment', 'active', dates.after, { unit_price: '10.00', pricing_model: 'per_seat' });
+    const locked = await contract('Amendment with posted costs', 'active', dates.after, { unit_price: '10.00', pricing_model: 'per_seat' });
+    const [posted] = await db('subscription_cost_allocations').insert({ subscription_id: locked.id,
+      period_month: dates.today.slice(0, 7) + '-01', allocation_basis: 'organization_wide', amount: '9.00', is_locked: true });
+    const licenses = createLicenseAllocationService(createLicenseAllocationRepository(() => db));
+    await licenses.allocate({ poolId: row.pool, employeeId: ids.admin.employee, effectiveDate: dates.today, reason }, ids.admin.id);
+    await licenses.allocate({ poolId: row.pool, employeeId: ids.it_manager.employee, effectiveDate: dates.after, reason }, ids.admin.id);
+
+    await withHttp(db, createSubscriptionLifecycleService(() => db), ids, async (_request, api) => {
+      const draft = { subscriptionName: 'Original draft', vendorId, productId, scopeType: 'department', scopeId: department,
+        costCenterId: center, billingCycle: 'monthly', sourceCost: null };
+      const createdDraft = await api('/subscriptions', 'POST', 'it_manager', draft);
+      assert.equal(createdDraft.status, 201, JSON.stringify(createdDraft.body));
+      const draftPath = '/subscriptions/' + createdDraft.body.item.id;
+      const updatedDraft = await api(draftPath, 'PATCH', 'it_manager', { ...draft, subscriptionName: 'Changed draft',
+        revision: createdDraft.body.item.revision, purchaseOrderNumber: 'DRAFT-PO' });
+      assert.equal(updatedDraft.status, 200, JSON.stringify(updatedDraft.body));
+      assert.equal((await api(draftPath, 'GET', 'admin')).body.item.purchaseOrderNumber, 'DRAFT-PO');
+
+      const endpoint = '/subscriptions/' + row.id;
+      const original = (await api(endpoint, 'GET', 'it_manager')).body.item;
+      const details = { editActive: true, revision: original.revision, subscriptionName: 'Renamed active contract',
+        scopeType: 'department', scopeId: department, costCenterId: center, vendorId: updatedVendor, productId: updatedProduct };
+      assert.equal((await api(endpoint, 'PATCH', 'business_user', details)).status, 403);
+      assert.equal((await api(endpoint, 'PATCH', 'it_manager', { ...details, productId })).status, 400);
+      const edited = await api(endpoint, 'PATCH', 'it_manager', details);
+      assert.equal(edited.status, 200, JSON.stringify(edited.body));
+      const fresh = (await api(endpoint, 'GET', 'admin')).body.item;
+      assert.equal(fresh.subscriptionName, details.subscriptionName);
+      assert.deepEqual([fresh.vendorId, fresh.productId, fresh.buhId, fresh.divisionId, fresh.departmentId, fresh.costCenterId],
+        [updatedVendor, updatedProduct, buh, division, department, center]);
+      const amendment = endpoint + '/amendment';
+      const choices = await api(amendment, 'GET', 'it_manager');
+      assert.equal(choices.status, 200, JSON.stringify(choices.body));
+      assert.deepEqual([choices.body.available, choices.body.licenseTypeId, choices.body.purchasedQuantity,
+        choices.body.occupiedQuantity, choices.body.unitPrice], [true, licenseTypeId, 3, 2, '10.00']);
+      const input = { revision: fresh.revision, effectiveFrom: dates.today, endDate: dates.after, renewalDate: dates.after,
+        planName: 'New plan', billingCycle: 'quarterly', billingStartDate: dates.today, purchaseOrderNumber: 'AMEND-PO',
+        autoRenewal: true, renewalNoticeDays: 2, maximumAllowedUsers: 5, discountAmount: '1', taxPercentage: '5',
+        pricingModel: 'per_seat', currency: 'EUR', purchasedQuantity: 4, licenseTypeId, unitPrice: '12.00',
+        reason: 'Approved amendment fixture', verified: true };
+      const lockedPath = '/subscriptions/' + locked.id;
+      const lockedRecord = (await api(lockedPath, 'GET', 'it_manager')).body.item;
+      const lockedChange = await api(lockedPath + '/amendment', 'POST', 'it_manager', { ...input, revision: lockedRecord.revision });
+      assert.equal(lockedChange.status, 409, JSON.stringify(lockedChange.body));
+      assert.match(lockedChange.body.error.message, /posted expense month/);
+      assert.equal((await db('subscription_cost_allocations').where({ id: posted }).first()).amount, '9.00');
+      assert.equal((await savedFinancialPeriod(db, locked.period)).effectiveTo, null);
+      const refused = await api(amendment, 'POST', 'it_manager', { ...input, purchasedQuantity: 1 });
+      assert.equal(refused.body.error.code, 'SUBSCRIPTION_AMENDMENT_BLOCKED', JSON.stringify(refused.body));
+      assert.match(refused.body.error.message, /reserved seats/);
+      const submitted = await api(amendment, 'POST', 'it_manager', input);
+      assert.equal(submitted.status, 201, JSON.stringify(submitted.body));
+      assert.equal(submitted.body.item.amendment, true);
+      const approval = '/approvals/' + submitted.body.item.id + '/approve';
+      assert.equal((await api(approval, 'POST', 'it_manager', {})).status, 403);
+      assert.equal((await api(endpoint, 'GET', 'admin')).body.item.billingCycle, 'monthly');
+      assert.equal((await savedFinancialPeriod(db, row.period)).effectiveTo, null);
+      const approved = await api(approval, 'POST', 'admin', {});
+      assert.equal(approved.status, 200, JSON.stringify(approved.body));
+      assert.equal(approved.body.item.status, 'approved');
+      const result = (await api(endpoint, 'GET', 'admin')).body.item;
+      assert.equal(result.status, 'active');
+      assert.equal(result.planName, input.planName);
+      assert.equal(result.purchaseOrderNumber, input.purchaseOrderNumber);
+      assert.equal(result.billingCycle, input.billingCycle);
+      assert.equal(result.autoRenewal, true);
+      assert.deepEqual([result.cost.currency, result.cost.totalAmount], ['EUR', '49.35']);
+      assert.equal((await db('subscription_license_pools').where({ id: row.pool }).first()).purchased_quantity, 4);
+      assert.equal((await db('subscription_terms').where({ id: row.term }).first()).status, 'superseded');
+      const originalPeriod = await savedFinancialPeriod(db, row.period);
+      assert.equal(originalPeriod.total_amount, '30.00');
+      assert.equal(originalPeriod.monthly_equivalent, '30.00');
+      assert.ok(originalPeriod.effectiveTo < dates.today);
+      assert.equal((await db('audit_logs').where({ record_id: row.id, action: 'contract_amendment_applied' }).first()).actor_user_id, ids.admin.id);
+      // Retire the original pool when its type changes so its dated capacity remains readable.
+      const [newType] = await db('license_types').insert({ code: 'AMEND-NAMED', name: 'Revised license type', is_exclusive: false });
+      const replaceable = await contract('Type-amended subscription', 'active', dates.after, { unit_price: '10.00', pricing_model: 'per_seat' });
+      const typePath = '/subscriptions/' + replaceable.id;
+      const typeRecord = (await api(typePath, 'GET', 'it_manager')).body.item;
+      const switchType = await api(typePath + '/amendment', 'POST', 'it_manager',
+        { ...input, revision: typeRecord.revision, licenseTypeId: newType, purchasedQuantity: 3 });
+      assert.equal(switchType.status, 201, JSON.stringify(switchType.body));
+      const typeApproved = await api('/approvals/' + switchType.body.item.id + '/approve', 'POST', 'admin', {});
+      assert.equal(typeApproved.status, 200, JSON.stringify(typeApproved.body));
+      assert.equal((await api(typePath, 'GET', 'admin')).body.item.licenseTypeId, newType);
+      assert.deepEqual(await db('subscription_license_pools').where('subscription_id', replaceable.id).orderBy('id')
+        .select('license_type_id', 'status', 'purchased_quantity'), [
+        { license_type_id: licenseTypeId, status: 'inactive', purchased_quantity: 3 },
+        { license_type_id: newType, status: 'active', purchased_quantity: 3 },
+      ]);
+    });
+  } finally {
+    try {
+      if (db) await db.destroy();
+      if (created) await owner.raw('DROP DATABASE ??', [schema]);
+    } finally { await owner.destroy(); }
   }
 });

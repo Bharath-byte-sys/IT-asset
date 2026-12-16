@@ -43,6 +43,10 @@ const subscriptionSubmissionGrants = Object.freeze({
   it_manager: Object.freeze(['requests.submit', 'subscriptions.update']),
 });
 
+const amendmentGrants = Object.freeze({
+  admin: subscriptionSubmissionGrants.admin,
+  it_manager: Object.freeze(['subscriptions.view', 'licenses.view', ...subscriptionSubmissionGrants.it_manager]),
+});
 const statusChangeSubmissionGrants = Object.freeze(['subscriptions.view', ...subscriptionSubmissionGrants.it_manager]);
 
 async function requireStatusChangeAccess(db, actor, lock = false) {
@@ -235,6 +239,11 @@ function createApprovalsService({ database = getDatabase } = {}) {
 
     if (statusChange) {
       if (outcome === 'approved') await applyApprovedStatusChange(db, lifecycleContext, request, { actorId: actor.id, ipAddress });
+    } else if (request.requestType === 'subscription' && request.snapshot.amendment === true) {
+      if (outcome === 'approved') {
+        const { applyAmendment } = require('../subscriptions/subscription-amendment.js');
+        await applyAmendment(db, request, actor.id, ipAddress);
+      }
     } else if (request.requestType === 'renewal') {
       const { applyRenewalDecision } = require('../renewals/renewal.service.js');
       await applyRenewalDecision(db, { request, outcome, actorUserId: actor.id, remarks });
@@ -366,6 +375,39 @@ function createApprovalsService({ database = getDatabase } = {}) {
       });
     },
 
+    amendmentOptions(principal, subscriptionId) {
+      const actor = readActor(principal);
+      const id = readUserId(subscriptionId, 'Subscription ID');
+      return read(async db => {
+        for (const permission of amendmentGrants[actor.role]) await requireGrant(db, actor, permission);
+        const { readAmendment } = require('../subscriptions/subscription-amendment.js');
+        const options = await readAmendment(db, id);
+        if (!options.available) return options;
+        if (await db('approval_requests').where({ subscription_id: id, status: 'pending' }).first('id')) {
+          return { ...options, available: false, blocker: 'Resolve the pending approval before requesting a contract amendment.' };
+        }
+        if (!await readPolicy(db) || !(await eligibleAdmins(db, { configured: true, excludeId: actor.id })).length) {
+          return { ...options, available: false, blocker: 'An eligible IT Admin must be configured to review this contract amendment.' };
+        }
+        return options;
+      });
+    },
+
+    submitAmendment(principal, subscriptionId, body, { ipAddress } = {}) {
+      const actor = readActor(principal);
+      const id = readUserId(subscriptionId, 'Subscription ID');
+      return transaction(async db => {
+        for (const permission of amendmentGrants[actor.role]) await requireGrant(db, actor, permission);
+        const { lockAmendmentTarget, prepareAmendment } = require('../subscriptions/subscription-amendment.js');
+        await lockAmendmentTarget(db, id);
+        const prepared = await prepareAmendment(db, id, body);
+        const policy = await requirePurchasePolicy(db);
+        const pending = await insertPending(db, { requestType: 'subscription', subscriptionId: id,
+          renewalId: null, termId: null, requesterId: actor.id, ...prepared }, policy, ipAddress);
+        return { item: await readRequestDetail(db, actor, pending.id, false) };
+      }, { isolationLevel: 'read committed' });
+    },
+
     decide(principal, requestId, action, body, { ipAddress } = {}) {
       const actor = readActor(principal);
       const id = readApprovalId(requestId);
@@ -377,6 +419,9 @@ function createApprovalsService({ database = getDatabase } = {}) {
         let lifecycleContext;
         if (initial.requestType === 'status_change' && action === 'approve') {
           lifecycleContext = await lockStatusChangeTarget(db, initial.subscriptionId);
+        } else if (initial.requestType === 'subscription' && initial.snapshot.amendment === true && action === 'approve') {
+          const { lockAmendmentTarget } = require('../subscriptions/subscription-amendment.js');
+          await lockAmendmentTarget(db, initial.subscriptionId);
         } else {
           await db('subscriptions').where('id', initial.subscriptionId).first('id').forUpdate();
         }
@@ -464,6 +509,6 @@ function createApprovalsService({ database = getDatabase } = {}) {
   };
 }
 
-module.exports = { statusChangeSubmissionGrants,
+module.exports = { statusChangeSubmissionGrants, amendmentGrants,
   createApprovalsService, submitRenewalApproval, canDecideApproval, requirePurchasePolicy, requiresApproval, subscriptionSubmissionGrants,
 };

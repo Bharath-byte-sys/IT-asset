@@ -300,6 +300,32 @@ test('Cost Center HTTP workflows persist and enforce department-scoped subscript
       'cost_center_created', 'cost_center_modified', 'cost_center_deactivated', 'cost_center_activated',
     ]);
 
+    const { item: activeDraft } = await addDraft({ ...draft, subscriptionName: 'Fixture Active Cost Center', costCenterId: null });
+    const activePath = subscriptionsPath + '/' + activeDraft.id;
+    await db('subscriptions').where({ id: activeDraft.id }).update({ status: 'pending_approval' });
+    await db('subscriptions').where({ id: activeDraft.id }).update({ status: 'active' });
+    const { item: active } = await call(activePath);
+    const saveCenter = (revision, costCenterId, options) => call(activePath, {
+      method: 'PATCH', body: { revision, costCenterId }, ...options,
+    });
+    await saveCenter(active.revision, third.id, { status: 400, code: 'INVALID_SUBSCRIPTION_COST_CENTER' });
+    await saveCenter(active.revision, second.id, { status: 400, code: 'INVALID_SUBSCRIPTION_COST_CENTER' });
+    const { item: assigned } = await saveCenter(active.revision, first.id);
+    assert.notEqual(assigned.revision, active.revision);
+    assert.equal(assigned.status, 'active');
+    assert.equal(assigned.costCenterId, first.id);
+    assert.deepEqual(await db('subscriptions').where({ id: active.id }).first('cost_center_id', 'department_id'), {
+      cost_center_id: first.id, department_id: 31,
+    });
+    assert.equal((await call(activePath)).item.costCenterId, first.id);
+    await saveCenter(active.revision, null, { status: 409, code: 'SUBSCRIPTION_SAVE_CONFLICT' });
+    const { item: cleared } = await saveCenter(assigned.revision, null);
+    assert.equal(cleared.costCenterId, null);
+    assert.equal((await db('subscriptions').where({ id: active.id }).first('cost_center_id')).cost_center_id, null);
+    const audit = await db('audit_logs').where({ module: 'subscriptions', action: 'commercial_metadata_updated', record_id: active.id })
+      .orderBy('id').pluck('new_values');
+    assert.deepEqual(audit.map(value => (typeof value === 'string' ? JSON.parse(value) : value).costCenterId), [first.id, null]);
+
     const archivedAt = db.fn.now();
     await db('cost_centers').where('id', first.id).update({ archived_at: archivedAt });
     await setStatus(first.id, 'active', { status: 409, code: 'COST_CENTER_ARCHIVED' });

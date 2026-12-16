@@ -183,7 +183,7 @@ export function readOpeningPurchase(value, {
 export function OpeningPurchaseFields({
     item, types, seatless, preparation = false, submission = false, domain = false, embedded = false, simplify = false,
     billingCycle: draftCycle, defaultCurrency, defaultLicenseTypeId, handleSessionError, disabled = false, onDraftChanged,
-    validationId, validationErrors, onFieldChanged,
+    validationId, validationErrors, onFieldChanged, fixedCapacity, showPreview = true,
 }) {
     const today = currentUtcDate();
     const source = item?.openingPurchase;
@@ -284,7 +284,7 @@ export function OpeningPurchaseFields({
             <input name="planName" defaultValue={item.planName ?? ''} required maxLength={255} autoFocus/>
         </label>}
         {!seatless && <>
-        {(!preparation || choices.length > 0 || simplify) && <div className="subscription-form-row">
+        {fixedCapacity == null && (!preparation || choices.length > 0 || simplify) && <div className="subscription-form-row">
             <label>License type
                 <select {...validation('licenseTypeId')} name="licenseTypeId" required={required} disabled={!choices.length} value={selectedType}
                     onChange={event => setLicenseType(event.target.value)}>
@@ -299,7 +299,8 @@ export function OpeningPurchaseFields({
                     max={required ? 2147483647 : undefined} step="1" defaultValue={saved.purchasedQuantity ?? ''} required={required}/>
             </label>
         </div>}
-        {types.items && !choices.length && <p role="status">
+        {fixedCapacity != null && <p>{fixedCapacity} purchased licenses across existing pools</p>}
+        {fixedCapacity == null && types.items && !choices.length && <p role="status">
             {preparation ? 'License type and purchased entitlement are still needed for this contract.'
                 : submission ? 'An IT Admin must configure an active license type before submission.'
                 : <>Create an active type in <Link to={adminHome + '/licenses/pools?section=types'}>Manage License Types</Link> before activating.</>}
@@ -390,6 +391,7 @@ export function OpeningPurchaseFields({
                 : seatless ? 'I verified the fixed service purchase against the applicable contract or invoice.'
                     : 'I verified the purchase details against the actual contract or invoice and confirmed the quantity represents distinct purchased seats.'}
         </label>
+        {showPreview && <>
         {currentPreview?.error && <p role="alert">{currentPreview.error}</p>}
         {currentPreview?.cost && <dl className="admin-records-details" aria-label="Opening cost preview">
             {currentPreview.cost.discountAmount != null && <div><dt>Discount amount</dt>
@@ -406,6 +408,7 @@ export function OpeningPurchaseFields({
                 disabled={disabled || !canPreview || currentPreview?.loading}>{currentPreview?.loading ? 'Previewing cost...' : 'Preview cost'}</button>
         </div>
         {!canPreview && <p className="subscription-form-hint">Save the draft once to preview the server-calculated cost.</p>}
+        </>}
     </div>;
 }
 

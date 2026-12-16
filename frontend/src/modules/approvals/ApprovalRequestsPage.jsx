@@ -31,7 +31,7 @@ const initialQuery = { page: 1, pageSize: DEFAULT_PAGE_SIZE, sort: 'submittedAt'
 
 function cellValue(item, field) {
     if (field === 'id' || field === 'subscriptionId') return item[field] == null ? approvalText(null) : '#' + item[field];
-    if (field === 'requestType') return approvalTypes[item.requestType] ?? approvalText(item.requestType);
+    if (field === 'requestType') return item.amendment ? 'Contract amendment' : approvalTypes[item.requestType] ?? approvalText(item.requestType);
     if (field === 'status') {
         return <span className="admin-records-status-badge" data-status={item.status}>{approvalStatuses[item.status]}</span>;
     }

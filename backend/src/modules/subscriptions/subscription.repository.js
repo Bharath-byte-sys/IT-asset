@@ -968,6 +968,21 @@ function createSubscriptionRepository(database = getDatabase) {
     updateMetadata(id, input, options = {}) {
       return database().transaction(async db => {
         const category = options.domainOnly ? { domainOnly: true } : { nonDomainOnly: true };
+        let catalog;
+        let vendors;
+        if (Object.hasOwn(input, 'vendorId') || Object.hasOwn(input, 'productId')) {
+          const current = await db('subscriptions').where({ id }).first('vendor_id', 'product_id');
+          if (!current) throw new AuthError(404, 'SUBSCRIPTION_NOT_FOUND', 'The subscription could not be found.');
+          let { vendorId = current.vendor_id, productId = current.product_id } = input;
+          if (vendorId !== current.vendor_id && !Object.hasOwn(input, 'productId')) productId = null;
+          if (productId != null && vendorId == null) {
+            const product = await db('products').where({ id: productId }).first('vendor_id');
+            if (!product) throw new AuthError(400, 'INVALID_SUBSCRIPTION_PRODUCT', 'Select an available product.');
+            vendorId = product.vendor_id;
+          }
+          catalog = await withPlaceholderCatalog(db, { vendorId, productId }, category);
+          vendors = await lockVendors(db, [current.vendor_id, catalog.vendorId]);
+        }
         const record = await scopeSubscriptions(linkedCatalog(db), category).where('s.id', id)
           .first(...savedFields, ...commercialFields).forUpdate();
         if (!record) throw new AuthError(404, 'SUBSCRIPTION_NOT_FOUND', 'The subscription could not be found.');
@@ -980,13 +995,40 @@ function createSubscriptionRepository(database = getDatabase) {
         }
         const metadata = await subscriptionMetadata(db, input, record);
         const { original, metadata: intake } = readDraftNotes(record.internalNotes);
-        const notes = Object.hasOwn(input, 'internalNotes') ? packDraftNotes({
-          ...resolvedScope(record, intake), sourceCost: intake.sourceCost ?? null, internalNotes: input.internalNotes,
+        const priorScope = resolvedScope(record, intake);
+        const nextScope = input.scopeType == null ? priorScope : { scopeType: input.scopeType, scopeId: input.scopeId };
+        const moved = nextScope.scopeType !== priorScope.scopeType || nextScope.scopeId !== priorScope.scopeId;
+        const scope = moved ? await checkScope(db, nextScope, priorScope) : {};
+        const departmentId = moved ? scope.department_id : record.departmentId;
+        const centerInput = moved && !Object.hasOwn(input, 'costCenterId') ? { costCenterId: null } : input;
+        const costCenterId = await resolveCostCenter(db, centerInput, departmentId, record);
+        const nextCatalog = catalog ?? { vendorId: record.vendorId, productId: record.productId };
+        const catalogChanged = nextCatalog.vendorId !== record.vendorId || nextCatalog.productId !== record.productId;
+        if (catalogChanged) {
+          await checkCatalog(db, vendors, nextCatalog, record, category);
+          // Posted vendor/product reports refer to the subscription's saved catalogue IDs.
+          const posted = await officialOnly(db('subscription_cost_allocations as l'), 'l')
+            .where('l.subscription_id', id).where(q => q.whereNotNull('l.posting_id').orWhere('l.is_locked', true)).first('l.id');
+          if (posted) throw new AuthError(409, 'SUBSCRIPTION_CATALOG_POSTED', 'The vendor and product are locked by posted expenses.');
+        }
+        const subscriptionName = input.subscriptionName ?? record.subscriptionName;
+        if (catalogChanged || moved || subscriptionName !== record.subscriptionName) {
+          await rejectDuplicate(db, { subscriptionName, ...nextCatalog, ...nextScope }, id);
+        }
+        const notes = moved || Object.hasOwn(input, 'internalNotes') ? packDraftNotes({
+          ...nextScope, sourceCost: intake.sourceCost ?? null,
+          ...(Object.hasOwn(input, 'internalNotes') && { internalNotes: input.internalNotes }),
         }, record.internalNotes) : record.internalNotes;
-        const before = metadataAuditSnapshot(record, original);
-        const changes = changedAuditValues(before, metadataAuditSnapshot({ ...before, ...input }));
+        const before = { ...metadataAuditSnapshot(record, original), ...priorScope, costCenterId: record.costCenterId,
+          subscriptionName: record.subscriptionName, vendorId: record.vendorId, productId: record.productId };
+        const after = { ...metadataAuditSnapshot({ ...before, ...input }), ...nextScope, costCenterId, subscriptionName, ...nextCatalog };
+        const changes = changedAuditValues(before, after);
         if (Object.keys(changes.newValues).length) {
-          await db('subscriptions').where({ id }).update({ ...metadata, internal_notes: notes, updated_at: bumpRevision(db) });
+          await db('subscriptions').where({ id }).update({ ...metadata, ...scope,
+            ...(catalogChanged && { vendor_id: nextCatalog.vendorId, product_id: nextCatalog.productId }),
+            ...(subscriptionName !== record.subscriptionName && { subscription_name: subscriptionName }),
+            ...(Object.hasOwn(changes.newValues, 'costCenterId') && { cost_center_id: costCenterId }),
+            internal_notes: notes, updated_at: bumpRevision(db) });
           await writeAuditEvent(db, { actorUserId: options.userId, module: 'subscriptions', action: 'commercial_metadata_updated',
             recordId: id, ...changes, ipAddress: options.ipAddress });
         }

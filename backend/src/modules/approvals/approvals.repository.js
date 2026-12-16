@@ -13,7 +13,8 @@ const publicFields = [
   'taxAmount', 'totalAmount', 'monthlyEquivalent', 'currency', 'ownerId', 'ownerName', 'responsibleManagerId',
   'responsibleManagerName', 'buhId', 'buhName', 'divisionId', 'divisionName', 'departmentId', 'departmentName',
   'scopeType', 'expectedRenewalCost', 'renewalCurrency', 'expectedSeats', 'renewalId', 'termId',
-  'domainPurchase', 'domainRenewal', 'previousRenewalId', 'previousApprovalRequestId', 'invoiceId', 'invoiceNumber', 'invoiceDate', 'invoiceDocumentId',
+  'amendment', 'effectiveOnApproval', 'reason', 'autoRenewal', 'renewalNoticeDays', 'purchaseOrderNumber',
+  'maximumAllowedUsers', 'billingMonths', 'exchangeCurrency', 'exchangeRate', 'domainPurchase', 'domainRenewal', 'previousRenewalId', 'previousApprovalRequestId', 'invoiceId', 'invoiceNumber', 'invoiceDate', 'invoiceDocumentId',
 ];
 const snapshotNames = ['subscriptionName', 'vendorName', 'productName', 'buhName', 'divisionName', 'departmentName'];
 const statusChangeFields = [...snapshotNames, 'subscriptionReferenceId', 'currentStatus', 'requestedStatus', 'action', 'reason', 'effectiveDate', 'impact'];
@@ -141,7 +142,7 @@ function requestView(row, actor, authorized) {
   const own = Number(request.requesterId) === Number(actor.id);
   const decide = pending && authorized && !own;
   return {
-    ...request, ...(isDemo && { isDemo }), ...(isSample && { isSample }),
+    ...request, ...(snapshot.amendment === true && { amendment: true }), ...(isDemo && { isDemo }), ...(isSample && { isSample }),
     requestedAmount: request.requestedAmount == null ? null : String(request.requestedAmount), requesterName: row.requesterName,
     submittedAt: row.submittedAt, decisionAt: row.decisionAt, decisionActorName: row.decisionActorName,
     ...Object.fromEntries(snapshotNames.map(key => [key, snapshot[key] ?? null])),
