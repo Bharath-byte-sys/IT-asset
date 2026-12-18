@@ -2,6 +2,7 @@ import { ChevronDown, X } from 'lucide-react';
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { vendorApi } from '../../../api/vendor.api.js';
 import { MonthlyCost } from './MonthlyCost.jsx';
+import { initialBillingFields, vendorBillingCycleLabel, vendorBillingDetails, VendorBillingFields } from './VendorBillingFields.jsx';
 import { amountText, preferredContact, statusLabel, suggestVendorCode, vendorCategories, vendorText } from './vendorValues.js';
 
 function DetailFields({ entries }) {
@@ -46,6 +47,16 @@ function VendorDetails({ vendor }) {
             ['Number of Subscriptions', vendor.subscriptionCount], ['Monthly Cost', <MonthlyCost key="cost" vendor={vendor} showNote/>],
             ['Address', vendor.address], ['GST Number', vendor.gstNumber], ['Notes', vendor.notes],
         ]}/>
+        {vendor.billingDetails && <section>
+            <h3>Billing Details</h3>
+            <DetailFields entries={[
+                ['Billing Cycle', vendorBillingCycleLabel(vendor.billingDetails.billingCycle)],
+                ['Currency', vendor.billingDetails.currency],
+                ['Amount', amountText(vendor.billingDetails.currency, vendor.billingDetails.amount)],
+                ['Monthly Equivalent Cost', amountText(vendor.billingDetails.currency, vendor.billingDetails.monthlyEquivalentCost)],
+                ['Annual Equivalent Cost', amountText(vendor.billingDetails.currency, vendor.billingDetails.annualizedRecurringCost)],
+            ]}/>
+        </section>}
         <section>
             <h3>Contacts</h3>
             {vendor.contacts.length ? <ul>
@@ -201,6 +212,7 @@ function VendorEditor({ vendor, directoryVendors, saving, save, close, onVendorS
     const [fields, setFields] = useState(() => initialFields(vendor, contact));
     const [knownVendors, setKnownVendors] = useState(directoryVendors);
     const [product, setProduct] = useState({ productName: '', categoryId: '' });
+    const [billing, setBilling] = useState(() => initialBillingFields(vendor?.billingDetails));
     const [categories, setCategories] = useState([]);
     // Set when the vendor was saved but its product was not, so a retry saves only the product.
     const savedVendorId = useRef(null);
@@ -267,6 +279,8 @@ function VendorEditor({ vendor, directoryVendors, saving, save, close, onVendorS
             ...((!vendor || statusChanged) && { status: fields.status }),
             ...(statusChanged && { reason: fields.reason.trim() }),
         };
+        const billingDetails = vendorBillingDetails(billing, vendor?.billingDetails);
+        if (billingDetails !== undefined) payload.billingDetails = billingDetails;
         for (const field of ['vendorCategory', 'website', 'address', 'gstNumber', 'notes']) {
             if (!vendor || fields[field] !== (vendor[field] ?? '')) payload[field] = optional(fields[field]);
         }
@@ -350,6 +364,8 @@ function VendorEditor({ vendor, directoryVendors, saving, save, close, onVendorS
                     <label>Notes<textarea name="notes" value={fields.notes} onChange={update} rows={2} maxLength={3000}/></label>
                 </div>
             </details>
+            <VendorBillingFields fields={billing} disabled={saving || vendorSaved}
+                onChange={change => setBilling(current => ({ ...current, ...change }))}/>
         </fieldset>
         <fieldset className="vendor-editor-fields" disabled={saving}>
             <VendorProductFields existing={Boolean(vendor)} fields={product} categories={categories}

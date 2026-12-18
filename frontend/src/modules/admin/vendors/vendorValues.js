@@ -68,9 +68,16 @@ export function monthlyCostState(vendor) {
     const verified = vendor.verifiedMonthlyCost ?? vendor.monthlyCost ?? [];
     const demo = vendor.demoMonthlyCost ?? [];
     const estimate = vendor.sourceMonthlyEstimate ?? [];
-    if (!verified.length && !demo.length && !estimate.length) return verifiedCostState(vendor);
+    const direct = vendor.directMonthlyCost;
+    if (!verified.length && !demo.length && !estimate.length && !direct) return verifiedCostState(vendor);
     const costGroups = [];
     if (verified.length) costGroups.push({ key: 'official', text: monthlyCostText(verified) });
+    if (direct) costGroups.push({
+        badge: 'Direct billing', text: amountText(direct.currency, direct.amount),
+        note: vendor.directBillingExcluded ? (vendor.status === 'inactive'
+            ? 'The vendor is inactive.'
+            : 'Subscription expenses take precedence in dashboard totals.') : undefined,
+    });
     if (demo.length) costGroups.push({ key: 'demo', text: monthlyCostText(demo) });
     if (estimate.length) {
         const estimateState = sourceEstimateState(vendor);

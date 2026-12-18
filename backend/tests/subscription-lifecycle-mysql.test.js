@@ -735,6 +735,138 @@ test('draft edits and approved active amendments persist separately in isolated 
         { license_type_id: licenseTypeId, status: 'inactive', purchased_quantity: 3 },
         { license_type_id: newType, status: 'active', purchased_quantity: 3 },
       ]);
+      const { createCostAllocationRepository } = require('../src/modules/cost-allocation/cost-allocation.repository.js');
+      const { loadCostAllocationPreview } = require('../src/modules/finance/cost-allocation-preview.repository.js');
+      const rules = createCostAllocationRepository(() => db);
+      const month = dates.today.slice(0, 7);
+      const [[{ monthEnd }]] = await db.raw("SELECT CAST(LAST_DAY(UTC_DATE()) AS CHAR) AS monthEnd");
+      const [otherDepartment] = await db('departments').insert({ division_id: division, department_name: 'Other amendment department' });
+      await db('employees').where({ id: ids.admin.employee }).update({ department_id: department });
+      async function submitChange(target, changes) {
+        const saved = (await api('/subscriptions/' + target.id, 'GET', 'it_manager')).body.item;
+        return api('/subscriptions/' + target.id + '/amendment', 'POST', 'it_manager', {
+          revision: saved.revision, effectiveFrom: dates.today, reason, verified: true, ...changes,
+        });
+      }
+      async function approveChange(request) {
+        assert.equal(request.status, 201, JSON.stringify(request.body));
+        const result = await api('/approvals/' + request.body.item.id + '/approve', 'POST', 'admin', {});
+        assert.equal(result.status, 200, JSON.stringify(result.body));
+        return result;
+      }
+      async function addRule(target, method, targets = [{ departmentId: department }]) {
+        await db('subscription_cost_allocation_rules').insert(targets.map(entry => ({
+          subscription_id: target.id, rule_set_id: randomBytes(16).toString('hex'), allocation_method: method,
+          department_id: ['dedicated', 'seat_based'].includes(method) ? null : entry.departmentId,
+          allocation_percentage: entry.percentage ?? null, manual_amount: entry.amount ?? null,
+          manual_currency: method === 'manual' ? 'USD' : null,
+          effective_from: month + '-01', effective_to: method === 'manual' ? monthEnd : null, created_by: ids.admin.id,
+        })));
+      }
+
+      // Each transition uses a separate contract so the existing same-day amendment restriction remains intact.
+      for (const from of ['per_seat', 'fixed']) {
+        for (const configured of [false, true]) {
+          const target = await contract('Pricing transition ' + from + configured, 'active', dates.after,
+            { pricing_model: from, unit_price: from === 'fixed' ? '30.00' : '10.00' });
+          await db('subscription_terms').where({ id: target.term }).update({
+            plan_name: 'Preserved plan', purchase_order_number: 'KEEP-PO', auto_renewal: true,
+            maximum_allowed_users: 9, renewal_notice_days: 2,
+          });
+          await licenses.allocate({ poolId: target.pool, employeeId: ids.admin.employee, effectiveDate: dates.today, reason }, ids.admin.id);
+          const assigned = await db('license_allocations').where('subscription_id', target.id);
+          const allocationsBefore = await db('license_allocation_history').whereIn('license_allocation_id', assigned.map(row => row.id));
+          if (configured) {
+            const set = randomBytes(16).toString('hex');
+            await db('subscription_cost_allocation_rules').insert([department, otherDepartment].map(departmentId => ({
+              subscription_id: target.id, rule_set_id: set, allocation_method: 'percentage', department_id: departmentId,
+              allocation_percentage: '50.0000', effective_from: month + '-01', created_by: ids.admin.id,
+            })));
+          }
+          const savedRules = await rules.listRules(target.id);
+          const to = from === 'fixed' ? 'per_seat' : 'fixed';
+          await approveChange(await submitChange(target, { pricingModel: to, [to === 'fixed' ? 'fixedPrice' : 'unitPrice']: to === 'fixed' ? '45.00' : '15.00' }));
+          const fresh = (await api('/subscriptions/' + target.id, 'GET', 'admin')).body.item;
+          assert.equal(fresh.planName, 'Preserved plan');
+          assert.equal(fresh.purchaseOrderNumber, 'KEEP-PO');
+          assert.equal(fresh.autoRenewal, true);
+          assert.equal(fresh.maximumAllowedUsers, 9);
+          assert.equal(fresh.renewalNoticeDays, 2);
+          assert.equal(fresh.endDate, dates.after);
+          assert.equal(fresh.renewalDate, dates.after);
+          assert.equal(fresh.billingCycle, 'monthly');
+          assert.equal((await db('subscriptions').where({ id: target.id }).first()).pricing_model, to);
+          assert.equal((await db('subscription_license_pools').where({ id: target.pool }).first()).purchased_quantity, 3);
+          assert.deepEqual(await db('license_allocations').where('subscription_id', target.id), assigned);
+          assert.deepEqual(await db('license_allocation_history').whereIn('license_allocation_id', assigned.map(row => row.id)), allocationsBefore);
+          assert.deepEqual(await rules.listRules(target.id), savedRules);
+          const preview = await loadCostAllocationPreview(db, target.id, month, savedRules);
+          assert.ok(preview.totals.every(total => total.reconciled));
+          const newest = await db('subscription_financial_history as f').join('subscription_terms as t', 't.id', 'f.subscription_term_id')
+            .where('t.subscription_id', target.id).orderBy('f.id', 'desc').first('f.id', 'f.pricing_model', 'f.total_amount');
+          assert.equal(newest.total_amount, '45.00');
+          assert.ok(preview.lines.some(line => line.financialPeriodId === newest.id
+            && line.method === (configured ? 'percentage' : to === 'fixed' ? 'license_based' : 'seat_based')));
+          assert.equal((await savedFinancialPeriod(db, target.period)).total_amount, '30.00');
+        }
+      }
+
+      const reduced = await contract('Safe capacity reduction', 'active', dates.after, { pricing_model: 'per_seat', unit_price: '10.00' });
+      await licenses.allocate({ poolId: reduced.pool, employeeId: ids.admin.employee, effectiveDate: dates.today, reason }, ids.admin.id);
+      const occupiedRows = await db('license_allocations').where('subscription_id', reduced.id);
+      const incompatibleType = await submitChange(reduced, { licenseTypeId: newType });
+      assert.equal(incompatibleType.status, 409, JSON.stringify(incompatibleType.body));
+      assert.match(incompatibleType.body.error.message, /Release all assigned/);
+      await approveChange(await submitChange(reduced, { purchasedQuantity: 2 }));
+      assert.equal((await db('subscription_license_pools').where({ id: reduced.pool }).first()).purchased_quantity, 2);
+      assert.deepEqual(await db('license_allocations').where('subscription_id', reduced.id), occupiedRows);
+
+      for (const method of ['license_based', 'seat_based']) {
+        const target = await contract('Seatless conflict ' + method, 'active', dates.after, { pricing_model: 'per_seat', unit_price: '10.00' });
+        await addRule(target, method);
+        const before = await rules.listRules(target.id);
+        const refused = await submitChange(target, { pricingModel: 'fixed', fixedPrice: '30.00', purchasedQuantity: 0, licenseTypeId: null });
+        assert.equal(refused.status, 409, JSON.stringify(refused.body));
+        assert.equal(refused.body.error.code, 'INCOMPATIBLE_COST_ALLOCATION_METHOD');
+        assert.deepEqual(await rules.listRules(target.id), before);
+        assert.equal((await db('subscription_license_pools').where({ id: target.pool }).first()).status, 'active');
+      }
+
+      const manual = await contract('Manual amount protection', 'active', dates.after, { pricing_model: 'fixed', unit_price: '30.00' });
+      const recognized = await loadCostAllocationPreview(db, manual.id, month, []);
+      await addRule(manual, 'manual', [{ departmentId: department, amount: recognized.totals[0].recognizedAmount }]);
+      const manualBefore = await rules.listRules(manual.id);
+      assert.equal((await submitChange(manual, { fixedPrice: '60.00' })).status, 409);
+      assert.equal((await submitChange(manual, { currency: 'EUR' })).status, 409);
+      await approveChange(await submitChange(manual, { planName: 'Same cost, new plan' }));
+      assert.deepEqual(await rules.listRules(manual.id), manualBefore);
+
+      const lateRule = await contract('Recheck rule at approval', 'active', dates.after, { pricing_model: 'per_seat', unit_price: '10.00' });
+      const pending = await submitChange(lateRule, { pricingModel: 'fixed', fixedPrice: '30.00', purchasedQuantity: 0, licenseTypeId: null });
+      assert.equal(pending.status, 201, JSON.stringify(pending.body));
+      await addRule(lateRule, 'license_based');
+      const blockedApproval = await api('/approvals/' + pending.body.item.id + '/approve', 'POST', 'admin', {});
+      assert.equal(blockedApproval.status, 409, JSON.stringify(blockedApproval.body));
+      assert.equal((await db('approval_requests').where({ id: pending.body.item.id }).first()).status, 'pending');
+      assert.equal((await savedFinancialPeriod(db, lateRule.period)).effectiveTo, null);
+      assert.equal((await db('subscription_license_pools').where({ id: lateRule.pool }).first()).status, 'active');
+
+      const dedicated = await contract('Dedicated scope protection', 'active', dates.after, { pricing_model: 'fixed', unit_price: '30.00' });
+      await db('subscriptions').where({ id: dedicated.id }).update({ department_id: department, division_id: division, buh_id: buh });
+      await addRule(dedicated, 'dedicated');
+      const dedicatedPath = '/subscriptions/' + dedicated.id;
+      const dedicatedRecord = (await api(dedicatedPath, 'GET', 'it_manager')).body.item;
+      const missingOwnerDepartment = await api(dedicatedPath, 'PATCH', 'it_manager',
+        { editActive: true, revision: dedicatedRecord.revision, scopeType: 'organization', scopeId: null });
+      assert.equal(missingOwnerDepartment.status, 409, JSON.stringify(missingOwnerDepartment.body));
+      assert.equal(missingOwnerDepartment.body.error.code, 'ALLOCATION_DEPARTMENT_REQUIRED');
+      const wrongOwner = await api(dedicatedPath, 'PATCH', 'it_manager',
+        { revision: dedicatedRecord.revision, ownerEmployeeId: ids.business_user.employee });
+      assert.equal(wrongOwner.status, 400, JSON.stringify(wrongOwner.body));
+      assert.equal(wrongOwner.body.error.code, 'INVALID_SUBSCRIPTION_OWNER_SCOPE');
+      assert.equal((await db('subscriptions').where({ id: dedicated.id }).first()).department_id, department);
+      assert.equal((await db('subscription_cost_allocations').where({ id: posted }).first()).amount, '9.00');
+
     });
   } finally {
     try {

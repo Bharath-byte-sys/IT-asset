@@ -1,4 +1,5 @@
 'use strict';
+const { checkSubscriptionAllocation } = require('./subscription-allocation-compatibility.js');
 const { FINANCIAL_TABLES, officialOnly } = require('../finance/financial-data-class.js');
 
 const { buhDisplayLabelSql } = require('../organization/buh-display-label.js');
@@ -622,9 +623,11 @@ function storedFields(values, columns) {
     .map(([key, column]) => [column, values[key]]));
 }
 
-async function subscriptionMetadata(db, input, previous, validateOwnerScope = false) {
-  const { ownerEmployeeId, responsibleManagerUserId, subscriptionReferenceId } = input;
-  if (ownerEmployeeId != null && ownerEmployeeId !== previous?.ownerEmployeeId) {
+async function subscriptionMetadata(db, input, previous, validateOwnerScope = false, scopeChanged = false) {
+  const { responsibleManagerUserId, subscriptionReferenceId } = input;
+  const ownerEmployeeId = Object.hasOwn(input, 'ownerEmployeeId') ? input.ownerEmployeeId
+    : scopeChanged ? previous?.ownerEmployeeId : undefined;
+  if (ownerEmployeeId != null && (ownerEmployeeId !== previous?.ownerEmployeeId || scopeChanged)) {
     const ownerScope = validateOwnerScope && Object.hasOwn(ownerScopeColumns, input.scopeType) ? input.scopeType : undefined;
     const owner = await activeOwners(db, ownerScope, input.scopeId).where('e.id', ownerEmployeeId).first('e.id').forShare();
     if (!owner) {
@@ -899,7 +902,8 @@ function createSubscriptionRepository(database = getDatabase) {
         await checkCatalog(transaction, vendors, draft, previous, options);
         const { original: previousNotes, metadata: previousIntake } = readDraftNotes(previous.internalNotes);
         const previousScope = resolvedScope(previous, previousIntake);
-        const contractMetadata = await subscriptionMetadata(transaction, draft, previous);
+        const contractMetadata = await subscriptionMetadata(transaction, draft, previous, Boolean(options?.nonDomainOnly),
+          Boolean(options?.nonDomainOnly && (draft.scopeType !== previousScope.scopeType || draft.scopeId !== previousScope.scopeId)));
         const priorTerm = { ...term, billingCycle };
         const termChanges = changedTerm(draft, priorTerm);
         const amendedTerm = { ...priorTerm, ...termChanges };
@@ -993,12 +997,16 @@ function createSubscriptionRepository(database = getDatabase) {
         if (input.revision !== draftRevision({ ...record, billingCycle: term?.billing_cycle ?? null })) {
           throw new AuthError(409, 'SUBSCRIPTION_SAVE_CONFLICT', 'The subscription changed. Reload and try again.');
         }
-        const metadata = await subscriptionMetadata(db, input, record);
         const { original, metadata: intake } = readDraftNotes(record.internalNotes);
         const priorScope = resolvedScope(record, intake);
         const nextScope = input.scopeType == null ? priorScope : { scopeType: input.scopeType, scopeId: input.scopeId };
         const moved = nextScope.scopeType !== priorScope.scopeType || nextScope.scopeId !== priorScope.scopeId;
         const scope = moved ? await checkScope(db, nextScope, priorScope) : {};
+        const metadata = await subscriptionMetadata(db, { ...input, ...nextScope }, record, !options.domainOnly, moved && !options.domainOnly);
+        if (moved && !options.domainOnly) {
+          const [clock] = await db.select(db.raw("DATE_FORMAT(UTC_DATE(), '%Y-%m-%d') AS today"));
+          await checkSubscriptionAllocation(db, id, { departmentId: scope.department_id }, clock.today);
+        }
         const departmentId = moved ? scope.department_id : record.departmentId;
         const centerInput = moved && !Object.hasOwn(input, 'costCenterId') ? { costCenterId: null } : input;
         const costCenterId = await resolveCostCenter(db, centerInput, departmentId, record);

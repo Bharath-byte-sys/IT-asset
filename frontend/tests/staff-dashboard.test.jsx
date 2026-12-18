@@ -208,3 +208,29 @@ it.each([['admin', 'admin'], ['it_manager', 'it-manager']])(
         expect(get.mock.calls.map(([path]) => path)).toEqual(['/dashboards/' + slug + '/overview']);
     },
 );
+
+it('shows direct vendor billing by currency in the vendor panel and recurring cards', async () => {
+    vi.spyOn(apiClient, 'get').mockResolvedValue({ data: staffDashboardFixture({
+        financial: { directVendorCount: 2, recurringByCurrency: [
+            { currency: 'GBP', monthlyEquivalentCost: '120.00', annualizedRecurringCost: '1440.00' },
+            { currency: 'USD', monthlyEquivalentCost: '100.00', annualizedRecurringCost: '1200.00' },
+        ] },
+        expenditure: { directVendors: [
+            { id: 11, name: 'Annual Provider', currency: 'GBP', amount: '120.00' },
+            { id: 12, name: 'Quarterly Provider', currency: 'USD', amount: '100.00' },
+        ] },
+    }) });
+    renderOverview();
+    const vendorChart = within(await screen.findByRole('region', { name: 'Vendor-wise expenses' }));
+    expect(vendorChart.getByText('Recorded vendor billing (monthly equivalents)')).toBeVisible();
+    expect(vendorChart.getByText('Annual Provider')).toBeVisible();
+    expect(vendorChart.getByText('Quarterly Provider')).toBeVisible();
+    expect(vendorChart.getByText('GBP 120.00')).toBeVisible();
+    expect(vendorChart.getByText('USD 100.00')).toBeVisible();
+    expect(vendorChart.queryByRole('link')).not.toBeInTheDocument();
+    const monthly = screen.getByText('Total Monthly Recurring Cost').closest('dt').nextElementSibling;
+    expect(monthly).toHaveTextContent('GBP 120.00');
+    expect(monthly).toHaveTextContent('USD 100.00');
+    expect(screen.getByText('Recurring totals include recorded vendor billing.')).toBeVisible();
+    expect(screen.getByRole('region', { name: 'Monthly subscription expenses' })).not.toHaveTextContent('Annual Provider');
+});

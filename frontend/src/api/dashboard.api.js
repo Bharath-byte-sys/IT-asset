@@ -37,6 +37,9 @@ export async function getStaffDashboardOverview(role, search, signal) {
     if (!validExpenditure(expenditure, expenditure?.source === 'sample')) {
         throw new Error('The API returned invalid approved expenses data.');
     }
+    if (Object.hasOwn(expenditure, 'directVendors') && !validExpenditureSeries(expenditure.directVendors, 'vendors', false)) {
+        throw new Error('The API returned invalid vendor billing data.');
+    }
     return data;
 }
 

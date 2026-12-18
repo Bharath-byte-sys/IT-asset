@@ -110,3 +110,115 @@ it('announces saves only, and reloads once for several saves in another tab', ()
     act(() => vi.advanceTimersByTime(200));
     expect(refresh).toHaveBeenCalledTimes(2);
 });
+
+it('conditionally requires billing details and omits billing when disabled', async () => {
+    const { user, onSaved } = await openAdd();
+    const toggle = screen.getByRole('checkbox', { name: 'Add Billing Details' });
+    expect(toggle).not.toBeChecked();
+    expect(screen.queryByLabelText('Billing Cycle')).toBeNull();
+    await user.click(toggle);
+    for (const name of ['Billing Cycle', 'Currency', 'Amount']) expect(screen.getByLabelText(name)).toBeRequired();
+    await user.click(screen.getByRole('button', { name: 'Save Vendor' }));
+    expect(vendorApi.addVendor).not.toHaveBeenCalled();
+    await user.click(toggle);
+    expect(screen.queryByLabelText('Amount')).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'Save Vendor' }));
+    await waitFor(() => expect(onSaved).toHaveBeenCalledWith('Vendor saved.'));
+    expect(vendorApi.addVendor.mock.calls[0][0]).not.toHaveProperty('billingDetails');
+});
+
+it('recalculates both equivalents across all billing cycles', async () => {
+    const { user, onSaved } = await openAdd();
+    await user.click(screen.getByRole('checkbox', { name: 'Add Billing Details' }));
+    await user.selectOptions(screen.getByLabelText('Currency'), 'INR');
+    const amount = screen.getByLabelText('Amount');
+    expect(within(amount.parentElement).getByText('₹')).toBeVisible();
+    await user.type(amount, '100');
+    const monthly = screen.getByText('Monthly Equivalent Cost').parentElement;
+    const annual = screen.getByText('Annual Equivalent Cost').parentElement;
+    for (const [cycle, monthlyText, annualText] of [
+        ['monthly', '₹100.00', '₹1,200.00'], ['every_two_months', '₹50.00', '₹600.00'],
+        ['quarterly', '₹33.33', '₹399.96'], ['half_yearly', '₹16.67', '₹200.04'],
+        ['yearly', '₹8.33', '₹99.96'],
+    ]) {
+        await user.selectOptions(screen.getByLabelText('Billing Cycle'), cycle);
+        expect(monthly).toHaveTextContent(monthlyText);
+        expect(annual).toHaveTextContent(annualText);
+    }
+    await user.clear(amount);
+    await user.type(amount, '120');
+    expect(monthly).toHaveTextContent('₹10.00');
+    expect(annual).toHaveTextContent('₹120.00');
+    await user.click(screen.getByRole('button', { name: 'Save Vendor' }));
+    await waitFor(() => expect(onSaved).toHaveBeenCalledWith('Vendor saved.'));
+    expect(vendorApi.addVendor).toHaveBeenCalledWith(expect.objectContaining({
+        billingDetails: { billingCycle: 'yearly', currency: 'INR', amount: '120' },
+    }));
+});
+
+it('supports USD and requires a searched currency when Other is chosen', async () => {
+    const { user, onSaved } = await openAdd();
+    await user.click(screen.getByRole('checkbox', { name: 'Add Billing Details' }));
+    await user.selectOptions(screen.getByLabelText('Billing Cycle'), 'quarterly');
+    const currency = screen.getByLabelText('Currency', { exact: true });
+    await user.selectOptions(currency, 'USD');
+    const amount = screen.getByLabelText('Amount');
+    expect(within(amount.parentElement).getByText('$')).toBeVisible();
+    await user.type(amount, '90.24');
+    expect(screen.getByText('USD 30.08')).toBeVisible();
+    await user.selectOptions(currency, 'other');
+    const search = screen.getByRole('combobox', { name: 'Other Currency' });
+    await user.click(screen.getByRole('button', { name: 'Save Vendor' }));
+    expect(vendorApi.addVendor).not.toHaveBeenCalled();
+    await user.type(search, 'dirham');
+    await user.click(await screen.findByRole('option', { name: 'AED – UAE Dirham' }));
+    expect(within(amount.parentElement).getByText('AED')).toBeVisible();
+    await user.click(screen.getByRole('button', { name: 'Save Vendor' }));
+    await waitFor(() => expect(onSaved).toHaveBeenCalledWith('Vendor saved.'));
+    expect(vendorApi.addVendor).toHaveBeenCalledWith(expect.objectContaining({
+        billingDetails: { billingCycle: 'quarterly', currency: 'AED', amount: '90.24' },
+    }));
+});
+
+it.each([
+    ['edits', { billingCycle: 'monthly', currency: 'USD', amount: '75.50' }],
+    ['disables', null],
+])('%s existing billing details', async (action, expected) => {
+    const vendor = {
+        id: 45, vendorName: 'Microsoft', status: 'active', contacts: [], products: [], subscriptions: [],
+        billingDetails: { billingCycle: 'monthly', currency: 'USD', amount: '90.24',
+            monthlyEquivalentCost: '90.24', annualizedRecurringCost: '1082.88' },
+    };
+    vi.spyOn(vendorApi, 'getVendor').mockResolvedValue({ item: vendor, actions: { edit: true } });
+    vi.spyOn(vendorApi, 'updateVendor').mockResolvedValue(vendor);
+    const onSaved = vi.fn();
+    render(<VendorDialog mode="edit" vendor={vendor} directoryVendors={[]} onSaved={onSaved}
+        onClose={vi.fn()} handleSessionError={() => false}/>);
+    const user = userEvent.setup();
+    const toggle = await screen.findByRole('checkbox', { name: 'Add Billing Details' });
+    expect(toggle).toBeChecked();
+    const amount = screen.getByLabelText('Amount');
+    expect(amount).toHaveValue('90.24');
+    if (action === 'edits') {
+        await user.clear(amount);
+        await user.type(amount, '75.50');
+    } else await user.click(toggle);
+    await user.click(screen.getByRole('button', { name: 'Save Vendor' }));
+    await waitFor(() => expect(onSaved).toHaveBeenCalledWith('Vendor saved.'));
+    expect(vendorApi.updateVendor).toHaveBeenCalledExactlyOnceWith(45, { vendorName: 'Microsoft', billingDetails: expected });
+});
+
+it('shows the saved billing details and separately identifies direct monthly cost', async () => {
+    const billingDetails = { billingCycle: 'every_two_months', currency: 'EUR', amount: '100.00',
+        monthlyEquivalentCost: '50.00', annualizedRecurringCost: '600.00' };
+    const vendor = { id: 45, vendorName: 'Microsoft', status: 'active', contacts: [], products: [], subscriptions: [],
+        billingDetails, directMonthlyCost: { currency: 'EUR', amount: '50.00' } };
+    vi.spyOn(vendorApi, 'getVendor').mockResolvedValue({ item: vendor, actions: { edit: true } });
+    render(<VendorDialog mode="view" vendor={vendor} directoryVendors={[]} onSaved={vi.fn()}
+        onClose={vi.fn()} handleSessionError={() => false}/>);
+    const billing = within((await screen.findByRole('heading', { name: 'Billing Details' })).closest('section'));
+    for (const text of ['Every 2 Months', 'EUR', 'EUR 100.00', 'EUR 50.00', 'EUR 600.00']) {
+        expect(billing.getByText(text)).toBeVisible();
+    }
+    expect(screen.getByText('Direct billing')).toBeVisible();
+});

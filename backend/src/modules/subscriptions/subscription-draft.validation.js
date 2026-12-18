@@ -339,17 +339,19 @@ function readMetadataPatch(value, { domainOnly = false } = {}) {
   supportedFields(value, [...fields, 'revision'], 'Provide only editable subscription fields.');
   const metadata = readMetadata(value);
   if (editingDetails) {
-    metadata.subscriptionName = readText(value.subscriptionName, 'subscription name', 255);
+    if (Object.hasOwn(value, 'subscriptionName')) metadata.subscriptionName = readText(value.subscriptionName, 'subscription name', 255);
     for (const key of ['vendorId', 'productId']) {
       if (Object.hasOwn(value, key)) metadata[key] = value[key] === null ? null : readId(value[key], key === 'vendorId' ? 'vendor' : 'product');
     }
-    const scopeType = value.scopeType;
-    const scopeId = value.scopeId ?? null;
-    if (!scopes.has(scopeType)) invalid('Select a supported organizational scope.');
-    if (['organization', 'unassigned'].includes(scopeType)) {
-      if (scopeId !== null) invalid('The selected scope does not accept a record ID.');
-    } else readId(scopeId, scopeType.toUpperCase());
-    Object.assign(metadata, { scopeType, scopeId });
+    if (Object.hasOwn(value, 'scopeType') || Object.hasOwn(value, 'scopeId')) {
+      const scopeType = value.scopeType;
+      const scopeId = value.scopeId ?? null;
+      if (!scopes.has(scopeType)) invalid('Select a supported organizational scope.');
+      if (['organization', 'unassigned'].includes(scopeType)) {
+        if (scopeId !== null) invalid('The selected scope does not accept a record ID.');
+      } else readId(scopeId, scopeType.toUpperCase());
+      Object.assign(metadata, { scopeType, scopeId });
+    }
   }
   if (Object.hasOwn(value, 'costCenterId')) {
     metadata.costCenterId = value.costCenterId === null ? null : readId(value.costCenterId, 'Cost Center');

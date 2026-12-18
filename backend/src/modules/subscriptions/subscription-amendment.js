@@ -1,5 +1,6 @@
 'use strict';
 
+const { checkSubscriptionAllocation } = require('./subscription-allocation-compatibility.js');
 const { AuthError } = require('../auth/auth.service.js');
 const { writeAuditEvent } = require('../audit/audit.service.js');
 const { officialOnly } = require('../finance/financial-data-class.js');
@@ -124,6 +125,19 @@ async function prepareAmendment(db, id, body, { applying = false } = {}) {
   const state = await stateForAmendment(db, id);
   const { record, term, prior, pool, today, blocker } = state;
   if (blocker) throw blocked(blocker);
+  // Omitted fields retain saved values. Switching pricing models still requires the corresponding price.
+  const pricingModel = prior?.pricingModel ?? (state.purchasedQuantity ? 'per_seat' : 'fixed');
+  body = {
+    ...Object.fromEntries(['billingCycle', ...termFields.filter(key => key !== 'startDate')]
+      .filter(key => term?.[key] != null).map(key => [key, key === 'autoRenewal' ? Boolean(term[key]) : term[key]])),
+    pricingModel, currency: prior?.currency, purchasedQuantity: state.purchasedQuantity,
+    licenseTypeId: pool?.typeId ?? null, billingMonths: prior?.billingMonths,
+    [pricingModel === 'fixed' ? 'fixedPrice' : 'unitPrice']: prior?.unitPrice,
+    discountAmount: prior?.discountAmount, taxPercentage: prior?.taxPercentage,
+    exchangeCurrency: prior?.exchangeCurrency, exchangeRate: prior?.exchangeRate,
+    ...body,
+  };
+  delete body[body.pricingModel === 'fixed' ? 'unitPrice' : 'fixedPrice'];
   const revision = draftRevision({ ...record, billingCycle: term?.billingCycle ?? null });
   if (revision !== body.revision) throw blocked('The subscription changed. Reopen it to request a fresh review.');
   if (await db('approval_requests').where({ subscription_id: id, status: 'pending' })
@@ -167,6 +181,12 @@ async function prepareAmendment(db, id, body, { applying = false } = {}) {
   const finance = { ...body, currency, pricingModel: body.pricingModel, billingCycle: draft.billingCycle };
   const amounts = calculatePurchaseAmounts(finance);
   const terms = periodInputs(finance);
+  await checkSubscriptionAllocation(db, id, { departmentId: record.departmentId, seatlessPurchase: quantity === 0 },
+    effectiveFrom, { priorPeriodId: prior?.id, period: {
+      id: -1, currency, quantity, pricingModel: terms.pricing_model, billingCycle: draft.billingCycle,
+      billingMonths: terms.billing_months, monthlyEquivalent: amounts.monthly_equivalent,
+      totalAmount: amounts.total_amount, effectiveFrom, serviceStart: effectiveFrom, serviceEnd: draft.endDate,
+    } });
   const termValues = Object.fromEntries(Object.entries(termColumns).map(([key, column]) => [column, draft[key] ?? null]));
   termValues.auto_renewal = draft.autoRenewal === true;
   const snapshot = {

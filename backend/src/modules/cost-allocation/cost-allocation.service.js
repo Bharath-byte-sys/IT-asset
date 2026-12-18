@@ -16,7 +16,7 @@ const { readDraftNotes, readSubscriptionId } = require('../subscriptions/subscri
 const { isSeatlessPurchase, isWorkbookPurchase, openingPurchaseSource } = require('../subscriptions/subscription-opening-source.js');
 const { currentFinancialRecord } = require('../subscriptions/subscription-financial.repository.js');
 const { createCostAllocationRepository, requireCompletedMonth } = require('./cost-allocation.repository.js');
-const { readMonthBody, readMonthQuery, readRule } = require('./cost-allocation.validation.js');
+const { checkRuleTargets, readMonthBody, readMonthQuery, readRule } = require('./cost-allocation.validation.js');
 const { buildSamplePreview } = require('./cost-allocation-sample.js');
 const { loadUserAllocations, publicUserAllocation } = require('./subscription-user-allocation.js');
 
@@ -148,27 +148,6 @@ async function ensureConfigurable(db, subscription) {
   if (subscription.status === 'archived' ||
       (Number(subscription.isDemo) && !await hasDashboardFixturePrice(db, Number(subscription.id)))) {
     throw new AuthError(409, 'SUBSCRIPTION_CONFIGURATION_UNAVAILABLE', 'Cost allocation is read-only for demo or archived subscriptions.');
-  }
-}
-
-async function checkRuleTargets(trx, subscription, rule) {
-  const { method, targets } = rule;
-  if (method === 'dedicated') {
-    if (subscription.departmentId == null) {
-      throw new AuthError(409, 'ALLOCATION_DEPARTMENT_REQUIRED', 'Assign an owning department before configuring dedicated costs.');
-    }
-    return;
-  }
-  // Any category may be chosen whatever the pricing model; only License Based needs license seats to weigh by.
-  if (subscription.seatlessPurchase && method === 'license_based') {
-    throw new AuthError(409, 'INCOMPATIBLE_COST_ALLOCATION_METHOD',
-      'Choose an allocation method that fits a fixed-price service without seats.');
-  }
-  if (targets.length) {
-    const departments = await trx('departments').whereIn('id', targets.map(target => target.departmentId)).select('id');
-    if (departments.length !== targets.length) {
-      throw new AuthError(400, 'INVALID_ALLOCATION_DEPARTMENT', 'Select existing allocation departments.');
-    }
   }
 }
 

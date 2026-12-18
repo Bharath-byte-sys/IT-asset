@@ -771,6 +771,44 @@ test('isolated MySQL staff dashboards keep filtered operations, approved expendi
       assert.deepEqual(report.rows, []);
     });
 
+    await t.test('staff vendor charts preserve billing history and exclude subscription duplicates', async () => {
+      const [vendorId] = await db('vendors').insert({ vendor_name: 'Direct billing fixture', status: 'active' });
+      const [usdVendorId] = await db('vendors').insert({ vendor_name: 'Direct USD fixture', status: 'active' });
+      await db('vendor_billing_periods').insert([
+        { vendor_id: vendorId, billing_cycle: 'yearly', currency: 'INR', amount: '120.00',
+          effective_from: historicalYear + '-02-01 00:00:00', effective_to: historicalYear + '-03-01 00:00:00', changed_by: 1 },
+        { vendor_id: vendorId, billing_cycle: 'every_two_months', currency: 'GBP', amount: '240.00',
+          effective_from: historicalYear + '-03-01 00:00:00', changed_by: 1 },
+        { vendor_id: usdVendorId, billing_cycle: 'quarterly', currency: 'USD', amount: '300.00',
+          effective_from: asOf + ' 00:00:00', changed_by: 1 },
+        { vendor_id: 1, billing_cycle: 'monthly', currency: 'GBP', amount: '999.00',
+          effective_from: historicalYear + '-02-01 00:00:00', changed_by: 1 },
+      ]);
+      const portfolio = await overview();
+      assert.deepEqual(portfolio.financial.recurringByCurrency, [
+        { currency: 'GBP', monthlyEquivalentCost: '120.00', annualizedRecurringCost: '1440.00' },
+        { currency: 'INR', monthlyEquivalentCost: '110.20', annualizedRecurringCost: '1322.40' },
+        { currency: 'USD', monthlyEquivalentCost: '175.25', annualizedRecurringCost: '2103.00' },
+      ]);
+      assert.equal(portfolio.financial.directVendorCount, 2);
+      const february = await overview(feb);
+      const previousBilling = [{ id: vendorId, name: 'Direct billing fixture', currency: 'INR', amount: '10.00' }];
+      assert.deepEqual(february.charts.expenditure.directVendors, previousBilling);
+      assert.deepEqual(currencyTotals(february.charts.expenditure.monthly), { INR: '49.98', USD: '70.20' });
+      const march = await overview({ ...feb, month: 3, vendorId });
+      assert.deepEqual(march.charts.expenditure.directVendors, [
+        { id: vendorId, name: 'Direct billing fixture', currency: 'GBP', amount: '120.00' },
+      ]);
+      assert.equal((await overview({ ...feb, vendorId, status: 'active' })).financial.directVendorCount, undefined);
+      assert.equal((await overview({ ...feb, departmentId: north.id })).charts.expenditure.directVendors, undefined);
+      const official = await readFinancialReport(db, 'vendor-expenditure', { vendorId });
+      assert.deepEqual(official.rows, []);
+      await db('vendors').where('id', vendorId).update({ status: 'inactive' });
+      const inactive = await overview({ ...feb, vendorId });
+      assert.deepEqual(inactive.charts.expenditure.directVendors, previousBilling);
+      assert.deepEqual(inactive.financial.recurringByCurrency, []);
+    });
+
     await t.test('the live grants on the existing session gate portfolio, expenditure and license visibility', async () => {
       const path = '/it-manager/overview?' + new URLSearchParams(feb);
       await request(path, { as: null, status: 401 });

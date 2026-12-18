@@ -121,7 +121,8 @@ function OverviewData({ overview, role, capabilities }) {
         : overview.environmentNotice ? 'Persisted development ledger' : 'Approved ledger postings';
     const onlyOneTimeContracts = hasOnlyOneTimeContracts(financial);
     const showCostNotes = financial.status !== 'forbidden'
-        && (financial.missingPeriodCount > 0 || financial.excludedDemoCount > 0 || financial.draftCount > 0 || onlyOneTimeContracts);
+        && (financial.missingPeriodCount > 0 || financial.excludedDemoCount > 0 || financial.draftCount > 0
+            || financial.directVendorCount > 0 || onlyOneTimeContracts);
     return <>
         <div className="admin-overview__hero admin-overview__period">
             <h2>Current operational snapshot</h2>
@@ -129,6 +130,7 @@ function OverviewData({ overview, role, capabilities }) {
         </div>
         <DashboardStatCards operational={operational} financial={financial} destinations={destinations}/>
         {showCostNotes && <ul className="admin-overview__cost-notes" aria-label="Recurring cost data notes">
+            {financial.directVendorCount > 0 && <li>Recurring totals include recorded vendor billing.</li>}
             {financial.missingPeriodCount > 0 && <li>
                 {formatDashboardCount(financial.missingPeriodCount)} {financial.missingPeriodCount === 1
                     ? 'active subscription lacks' : 'active subscriptions lack'} a usable financial period

@@ -11,6 +11,8 @@ const { operationalSubscriptions } = require('../subscriptions/subscription-demo
 const { readDraftNotes } = require('../subscriptions/subscription-draft.validation.js');
 const { sourceMonthlyEstimate, totalByCurrency } = require('../finance/source-monthly-estimate.js');
 const { readPolicy } = require('../approvals/approvals.repository.js');
+const { readCurrentVendorExpenses } = require('../finance/vendor-billing-expenses.repository.js');
+const { currentVendorBilling, saveVendorBilling } = require('./vendor-billing.repository.js');
 
 const DOMAIN_CATEGORY_NAME = 'Domain Registration';
 
@@ -297,12 +299,14 @@ async function vendorRows(db, vendorId, filters = {}, status) {
   if (vendorId !== undefined) vendorQuery.select('address', 'gst_number as gstNumber', 'notes');
   if (filters.vendorId !== undefined) vendorQuery.where('id', filters.vendorId);
   if (status !== undefined) vendorQuery.where('status', status);
-  if (['buhId', 'divisionId', 'departmentId', 'status'].some(key => filters[key] !== undefined)) {
+  const scopedToSubscriptions = ['buhId', 'divisionId', 'departmentId', 'status'].some(key => filters[key] !== undefined);
+  if (scopedToSubscriptions) {
     const cohort = operationalSubscriptions(subscriptionScope(db)).whereColumn('s.vendor_id', 'vendors.id')
       .select(db.raw('1'));
     vendorQuery.whereExists(filterDashboardSubscriptions(db, cohort, filters, db.raw('UTC_DATE()')));
   }
-  const [vendors, contacts, counts, costRows, sourceRows, policyState] = await Promise.all([
+  const billingVendorId = vendorId ?? filters.vendorId;
+  const [vendors, contacts, counts, costRows, sourceRows, policyState, savedBilling] = await Promise.all([
     vendorQuery,
     forVendor(db('vendor_contacts').select('id', 'vendor_id as vendorId', 'contact_name as contactName',
       'contact_email as contactEmail', 'contact_phone as contactPhone', 'is_primary as isPrimary', 'status')
@@ -314,7 +318,9 @@ async function vendorRows(db, vendorId, filters = {}, status) {
     activeVendorPeriods(db, vendorId),
     vendorCostSources(db, vendorId),
     approvalPolicyState(db),
+    scopedToSubscriptions ? [] : currentVendorBilling(db, billingVendorId),
   ]);
+  const eligibleBilling = savedBilling.length ? await readCurrentVendorExpenses(db, undefined, { vendorId: billingVendorId }) : [];
 
   const contactsByVendor = new Map();
   for (const { vendorId: ownerId, isPrimary, ...contact } of contacts) {
@@ -326,19 +332,29 @@ async function vendorRows(db, vendorId, filters = {}, status) {
   const costsByVendor = monthlyCostsByVendor(costRows.filter(row => !Number(row.isDemo)));
   const demoCostsByVendor = monthlyCostsByVendor(costRows.filter(row => Number(row.isDemo)));
   const coverageByVendor = vendorCostCoverage(sourceRows);
-  return vendors.map(vendor => ({
-    ...vendor,
-    contacts: contactsByVendor.get(vendor.id) ?? [],
-    subscriptionCount: countsByVendor.get(vendor.id) ?? 0,
-    draftSubscriptionCount: draftsByVendor.get(vendor.id) ?? 0,
-    // monthlyCost stays the verified figure for existing clients; verifiedMonthlyCost names it explicitly.
-    monthlyCost: costsByVendor.get(vendor.id) ?? null,
-    verifiedMonthlyCost: costsByVendor.get(vendor.id) ?? null,
-    demoMonthlyCost: demoCostsByVendor.get(vendor.id) ?? null,
-    ...(coverageByVendor.get(vendor.id) ?? emptyCoverage),
-    verifiedCostReasons: costsByVendor.get(vendor.id)?.length ? []
-      : verifiedCostReasons(sourceRows.filter(row => row.vendorId === vendor.id), countsByVendor.get(vendor.id) ?? 0, policyState),
-  }));
+  const billingByVendor = new Map(savedBilling.map(({ vendorId, ...details }) => [Number(vendorId), details]));
+  const eligibleVendorIds = new Set(eligibleBilling.map(row => Number(row.vendorId)));
+  return vendors.map(vendor => {
+    const billingDetails = billingByVendor.get(Number(vendor.id)) ?? null;
+    return {
+      ...vendor,
+      contacts: contactsByVendor.get(vendor.id) ?? [],
+      subscriptionCount: countsByVendor.get(vendor.id) ?? 0,
+      draftSubscriptionCount: draftsByVendor.get(vendor.id) ?? 0,
+      // Existing clients use these fields for verified subscription costs.
+      monthlyCost: costsByVendor.get(vendor.id) ?? null,
+      verifiedMonthlyCost: costsByVendor.get(vendor.id) ?? null,
+      demoMonthlyCost: demoCostsByVendor.get(vendor.id) ?? null,
+      ...(vendorId !== undefined && { billingDetails }),
+      ...(billingDetails && {
+        directMonthlyCost: { currency: billingDetails.currency, amount: billingDetails.monthlyEquivalentCost },
+        directBillingExcluded: !eligibleVendorIds.has(Number(vendor.id)),
+      }),
+      ...(coverageByVendor.get(vendor.id) ?? emptyCoverage),
+      verifiedCostReasons: costsByVendor.get(vendor.id)?.length ? []
+        : verifiedCostReasons(sourceRows.filter(row => row.vendorId === vendor.id), countsByVendor.get(vendor.id) ?? 0, policyState),
+    };
+  });
 }
 
 async function vendorDetail(db, vendorId) {
@@ -398,6 +414,9 @@ function vendorAuditSnapshot(item) {
     vendorName: item.vendorName, vendorCode: item.vendorCode ?? null,
     vendorCategory: item.vendorCategory ?? null, website: item.website ?? null,
     address: item.address ?? null, gstNumber: item.gstNumber ?? null, notes: item.notes ?? null, status: item.status,
+    ...(item.billingDetails && { billingDetails: {
+      billingCycle: item.billingDetails.billingCycle, currency: item.billingDetails.currency, amount: item.billingDetails.amount,
+    } }),
     contacts: (item.contacts ?? []).map(contact => ({
       id: contact.id, contactName: contact.contactName, contactEmail: contact.contactEmail,
       contactPhone: contact.contactPhone ?? null, isPrimary: Boolean(contact.isPrimary), status: contact.status,
@@ -454,17 +473,18 @@ function createCatalogRepository(database = getDatabase) {
     getVendor(id) {
       return database().transaction(trx => vendorDetail(trx, id), { readOnly: true });
     },
-    createVendor({ vendor, contact }, audit) {
+    createVendor({ vendor, contact, billingDetails }, audit) {
       return database().transaction(async trx => {
         const [id] = await trx('vendors').insert(vendor);
         if (contact) await saveContact(trx, id, contact);
+        if (billingDetails) await saveVendorBilling(trx, id, billingDetails, audit?.actorUserId);
         const item = await vendorDetail(trx, id);
         await auditCatalog(trx, audit, { module: 'vendors', action: 'vendor_created', recordId: id,
           newValues: vendorAuditSnapshot(item), remarks: 'Vendor created.' });
         return item;
       });
     },
-    updateVendor(id, { vendor, contact, reason }, audit) {
+    updateVendor(id, { vendor, contact, reason, billingDetails }, audit) {
       return database().transaction(async trx => {
         const record = await trx('vendors').where({ id }).first('id').forUpdate();
         if (!record) return null;
@@ -477,6 +497,7 @@ function createCatalogRepository(database = getDatabase) {
         }
         if (Object.keys(vendor).length) await trx('vendors').where({ id }).update(vendor);
         if (contact) await saveContact(trx, id, contact);
+        if (billingDetails !== undefined) await saveVendorBilling(trx, id, billingDetails, audit?.actorUserId);
         const item = await vendorDetail(trx, id);
         const changes = auditChanges(previous, vendorAuditSnapshot(item));
         if (changes.changed.length) await auditCatalog(trx, audit, { module: 'vendors',

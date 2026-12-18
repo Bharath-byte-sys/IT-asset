@@ -48,6 +48,11 @@ async function readItDashboardFilterOptions(db, { asOf, filters, mayReadSubscrip
     const postings = await db('subscription_cost_allocation_months').whereNotNull('posted_at')
       .whereRaw('CHAR_LENGTH(TRIM(approval_reference)) > 0').distinct(db.raw('YEAR(period_month) AS year'));
     for (const { year } of postings) calendarYears.add(Number(year));
+    const billingYears = await db('vendor_billing_periods').where('effective_from', '<', db.raw('DATE_ADD(?, INTERVAL 1 DAY)', [asOf]))
+      .distinct({ from: db.raw('YEAR(effective_from)'), through: db.raw('YEAR(LEAST(COALESCE(DATE(effective_to), ?), ?))', [asOf, asOf]) });
+    for (const { from, through } of billingYears) {
+      for (let year = Number(from); year <= Number(through); year++) calendarYears.add(year);
+    }
   }
   // Each calendar year with data touches two April-March financial years; list those that have started.
   const currentFinancialYear = financialYearOf(asOf);

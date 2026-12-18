@@ -4,6 +4,7 @@ const { getDatabase } = require('../../config/database.js');
 const { readDashboardFinanceContext, fixtureNotice } = require('../../config/dashboard-finance-fixture.js');
 const { AuthError } = require('../auth/auth.service.js');
 const { readDashboardRecurringCosts } = require('../finance/financial-read.service.js');
+const { canReadDirectExpenses, combineRecurringCosts, readCurrentVendorExpenses } = require('../finance/vendor-billing-expenses.repository.js');
 const { readDashboardExpenditure } = require('../reports/official-expenditure.repository.js');
 const { readRenewalCalendar } = require('../renewals/renewal.repository.js');
 const { loadDashboardPermissions } = require('./dashboard.repository.js');
@@ -68,11 +69,12 @@ function createItDashboardService({ database = getDatabase, loadPermissions = lo
           let financial = { status: 'forbidden' };
           let renewals = { status: 'forbidden', items: [] };
           if (mayReadSubscriptions) {
-            const [vendors, calendar, contractCosts] = await Promise.all([
+            const [vendors, calendar, contractCosts, directCosts] = await Promise.all([
               countActiveVendors(db, cohortFilters, asOf),
               readRenewalCalendar(db, { ...cohortFilters, portfolio: true, status: cohortFilters.status ?? 'active' }, asOf,
                 { scheduleOnly: true }),
               readDashboardRecurringCosts(db, { asOf, subscriptionIds, fixtureFinance }),
+              canReadDirectExpenses(cohortFilters) ? readCurrentVendorExpenses(db, asOf, cohortFilters) : [],
             ]);
             const upcoming = calendar.rows.map(renewalView);
             renewals = { status: statusOf(upcoming), items: upcoming };
@@ -83,13 +85,16 @@ function createItDashboardService({ database = getDatabase, loadPermissions = lo
               expiredSubscriptions: subscriptions.filter(row => row.status === 'expired').length,
               renewalsDue30: calendar.summary.dueWithin30, ...(license && { license }),
             };
+            const recurringByCurrency = directCosts.length
+              ? combineRecurringCosts(contractCosts.recurringByCurrency, directCosts) : contractCosts.recurringByCurrency;
             financial = {
-              status: statusOf(contractCosts.recurringByCurrency), ...contractCosts,
+              status: statusOf(recurringByCurrency), ...contractCosts, recurringByCurrency,
+              ...(directCosts.length > 0 && { directVendorCount: directCosts.length }),
               draftCount: subscriptions.filter(row => row.status === 'draft').length,
             };
           }
           const expenditure = mayReadExpenditure
-            ? await readDashboardExpenditure(db, { ...cohortFilters, ...historical }, fixtureFinance) : {
+            ? await readDashboardExpenditure(db, { ...cohortFilters, ...historical }, fixtureFinance, asOf) : {
               status: 'forbidden', monthly: [], buhs: [], divisions: [], departments: [], vendors: [], categories: [],
             };
           if (expenditure.status === 'empty') {

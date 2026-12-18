@@ -369,15 +369,25 @@ function ContractAmendmentForm({ item, options, saving, setSaving, onBack, onSav
             setError('Release any seats above the proposed quantity before reducing it.');
             return;
         }
+        if (options.occupiedQuantity > 0 && licenseTypeId !== options.licenseTypeId && !options.multiplePools) {
+            setError('Release all assigned and reserved seats before changing the license type.');
+            return;
+        }
         if (!quote.verified || !reason) {
             setError('Verify the revised terms and enter a reason for the amendment.');
             return;
         }
+        const priceField = quote.pricingModel === 'fixed' ? 'fixedPrice' : 'unitPrice';
         const payload = { ...quote, revision: item.revision, reason, purchasedQuantity, licenseTypeId,
+            [priceField]: String(data.get(priceField) ?? '').trim(),
+            currency: String(data.get('currency') ?? '').trim().toUpperCase(),
+            discountAmount: quote.discountAmount ?? '0', taxPercentage: quote.taxPercentage ?? '0',
+            exchangeCurrency: quote.exchangeCurrency ?? null, exchangeRate: quote.exchangeRate ?? null,
             planName: fields.planName.trim() || null, billingCycle: fields.billingCycle,
             billingStartDate: fields.billingStartDate || null, endDate: fields.endDate || null,
             renewalDate: recurring ? fields.renewalDate || null : null,
-            autoRenewal: recurring && fields.autoRenewal === 'true',
+            ...((!recurring || fields.autoRenewal !== idText(item.autoRenewal))
+                && { autoRenewal: recurring && fields.autoRenewal === 'true' }),
             renewalNoticeDays: recurring && fields.renewalNoticeDays !== '' ? Number(fields.renewalNoticeDays) : null,
             maximumAllowedUsers: fields.maximumAllowedUsers ? Number(fields.maximumAllowedUsers) : null,
             purchaseOrderNumber: fields.purchaseOrderNumber.trim() || null,
@@ -405,6 +415,7 @@ function ContractAmendmentForm({ item, options, saving, setSaving, onBack, onSav
                     {field('planName')}{field('purchaseOrderNumber')}
                 </div>
                 <div className="subscription-form-row">
+                    <label>Saved term start date (UTC)<input type="date" value={item.startDate ?? ''} readOnly/></label>
                     {field('billingStartDate')}{field('endDate')}
                 </div>
                 <label>Billing cycle
@@ -527,7 +538,7 @@ function DraftFields({ item: loadedItem, domain, saving, setSaving, onClose, onS
     const divisionValid = savedOrphanDepartment || hasId(eligibleDivisions, divisionId);
     const canChooseCostCenter = !domain && depth === 3 && (hasId(activeDepartments, departmentId) || (activeSubscription && keepsScope));
     const keepsCostCenter = keepsScope && costCenterId === idText(item.costCenterId);
-    const ownerScope = simpleAdd || fullAdd ? addOwnerScope(fields) : null;
+    const ownerScope = simpleAdd || fullAdd || !domain ? addOwnerScope(fields) : null;
     function selectChoice(name, option) {
         update(name, idText(option?.id), option);
     }
@@ -586,7 +597,7 @@ function DraftFields({ item: loadedItem, domain, saving, setSaving, onClose, onS
                 ...(name === 'divisionId' ? { departmentId: '' } : {}),
                 ...(changingScope && { costCenterId: '', costCenterIdChoice: null }),
             };
-            if (!changingScope || !(simpleAdd || fullAdd)) return next;
+            if (!changingScope || !(simpleAdd || fullAdd || !domain)) return next;
             return withScopedOwner(fullAdd ? withChosenScope(next, name, current) : next);
         });
     }
@@ -1100,7 +1111,7 @@ function DraftFields({ item: loadedItem, domain, saving, setSaving, onClose, onS
             </>)}
             {simplified && <>
             <div className="subscription-form-row">
-                {fullAdd ? <>
+                {!domain ? <>
                     {addOwner('Subscription owner', option => option.fullName, ownerScope && ownerScope.scopeType !== 'organization'
                         ? 'No matching active employees in the selected ' + formatScopeLevel(ownerScope.scopeType) + '.' : undefined)}
                     {contact(contactFields[1])}

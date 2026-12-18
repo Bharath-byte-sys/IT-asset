@@ -103,22 +103,29 @@ function expenditureEmptyMessage(expenditure) {
     return 'No approved expenses.';
 }
 
+function expenseGroups(rows = []) {
+    const byCurrency = Map.groupBy(rows, row => row.currency);
+    return [...byCurrency].sort(([left], [right]) => left.localeCompare(right));
+}
+
 function ExpenditurePanel({ definition, expenditure, destinations }) {
     const { key, title, report, scope } = definition;
-    const byCurrency = new Map();
-    for (const row of expenditure[key] ?? []) {
-        if (!byCurrency.has(row.currency)) byCurrency.set(row.currency, []);
-        byCurrency.get(row.currency).push(row);
-    }
-    const currencies = [...byCurrency.keys()].sort();
+    const postedGroups = expenseGroups(expenditure[key]);
+    const directGroups = key === 'vendors' ? expenseGroups(expenditure.directVendors) : [];
     const restricted = expenditure.status === 'forbidden';
-    const to = restricted ? null : destinations.report(report);
+    const to = restricted || (directGroups.length > 0 && postedGroups.length === 0) ? null : destinations.report(report);
     const rowLink = scope ? row => row.id != null ? destinations.report(report, { [scope]: row.id }) : null : undefined;
     return <Panel title={title} to={to} className="admin-overview__expenditure">
         {restricted ? <NoChartData icon={BarChart3}>Your account does not have access to approved expenses.</NoChartData>
-            : currencies.length ? currencies.map(currency =>
-                <ExpenseBars key={currency} currency={currency} rows={byCurrency.get(currency)} rowLink={rowLink}/>)
-                : <NoChartData icon={BarChart3}>{expenditureEmptyMessage(expenditure)}</NoChartData>}
+            : postedGroups.length || directGroups.length ? <>
+                {postedGroups.map(([currency, rows]) =>
+                    <ExpenseBars key={currency} currency={currency} rows={rows} rowLink={rowLink}/>)}
+                {directGroups.length > 0 && <>
+                    <p className="admin-overview__record-hint">Recorded vendor billing (monthly equivalents)</p>
+                    {directGroups.map(([currency, rows]) =>
+                        <ExpenseBars key={currency} currency={currency} rows={rows}/>)}
+                </>}
+            </> : <NoChartData icon={BarChart3}>{expenditureEmptyMessage(expenditure)}</NoChartData>}
     </Panel>;
 }
 

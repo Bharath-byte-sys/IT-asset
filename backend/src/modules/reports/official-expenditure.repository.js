@@ -5,6 +5,7 @@ const {
   buhDemoApprovalReference, buhDemoReferencePrefix, buhDemoReason, buhDemoLabel, buhDemoNotice,
 } = require('../../config/dashboard-finance-fixture.js');
 const { demoCondition } = require('../finance/financial-read.service.js');
+const { readHistoricalVendorExpenses } = require('../finance/vendor-billing-expenses.repository.js');
 const { verifiedDashboardFixturePeriods } = require('../finance/dashboard-fixture-finance.js');
 const { decimalText, readMoney, roundDivide, sumMoney } = require('../finance/cost-calculation.service.js');
 const { restrictToOrganizationGrants } = require('../dashboard/business-dashboard-scope.js');
@@ -253,7 +254,7 @@ function catalogRows(rows, id, name, missingName = null) {
   return rows.map(row => ({ id: row[id], name: row[name] ?? missingName, currency: row.currency, amount: row.amount }));
 }
 
-async function readDashboardExpenditure(db, filters, fixtureFinance = false) {
+async function readDashboardExpenditure(db, filters, fixtureFinance, asOf) {
   let scoped = postedExpenditure(db, filters, fixtureFinance);
   let series = await monthly(db, scoped.clone());
   let illustrative = false;
@@ -264,10 +265,16 @@ async function readDashboardExpenditure(db, filters, fixtureFinance = false) {
   }
   // SAMPLE organization totals include unassigned lines so each chart reconciles with the monthly series.
   const organization = illustrative ? scoped : scoped.clone().whereNotNull('l.department_id');
-  const [departments, divisions, buhs, vendors, categories] = await Promise.all([
+  const [departments, divisions, buhs, vendors, categories, directVendors] = await Promise.all([
     ...Object.values(organizationReports).map(dimension => groupOrganization(db, organization.clone(), dimension)),
     groupCatalog(scoped.clone(), catalogReports['vendor-expenditure']),
     groupCatalog(scoped.clone(), catalogReports['category-expenditure']),
+    readHistoricalVendorExpenses(db, filters, asOf, (vendorIds, from, to) =>
+      postedExpenditure(db, { from, to })
+        .join('subscription_financial_history as f', 'f.id', 'l.financial_period_id')
+        .join('subscription_terms as t', 't.id', 'f.subscription_term_id')
+        .whereNot('t.billing_cycle', 'one_time').whereIn('v.id', vendorIds)
+        .distinct('v.id as vendorId', db.raw("DATE_FORMAT(l.period_month, '%Y-%m') AS month"))),
   ]);
   return {
     status: series.length ? 'ready' : 'empty', monthly: series,
@@ -276,6 +283,7 @@ async function readDashboardExpenditure(db, filters, fixtureFinance = false) {
     divisions: organizationRows(divisions, organizationReports['division-expenditure']),
     buhs: organizationRows(buhs, organizationReports['buh-expenditure']),
     vendors: catalogRows(vendors, 'vendorId', 'vendorName'),
+    ...(directVendors.length > 0 && { directVendors }),
     categories: catalogRows(categories, 'categoryId', 'categoryName', 'Uncategorized'),
   };
 }

@@ -619,6 +619,7 @@ test('vendor reads normalize posted recurring costs and require complete verifie
   ];
   compiler.client.runner = query => ({ async run() {
     const { sql, bindings } = query.toSQL();
+    if (sql.includes('from `vendor_billing_periods`')) return [];
     if (sql.includes('from `vendors`')) {
       return bindings.includes(1) ? [vendors[0]] : vendors;
     }
@@ -691,4 +692,31 @@ test('vendor reads normalize posted recurring costs and require complete verifie
     { currency: 'INR', totalAmount: '141600.00', monthlyEquivalent: '10000.00' },
   ]);
   assert.deepEqual(item.subscriptions.map(row => [row.isSample, row.sourceEstimate]), [[false, null], [true, null]]);
+});
+
+test('vendor billing is optional and validates all required fields on create and edit', async t => {
+  const saved = [];
+  const service = createCatalogService({
+    async createVendor(payload) { saved.push(payload); return { id: 16 }; },
+    async updateVendor(id, payload) { saved.push(payload); return { id }; },
+  });
+  const { request, grant } = await api(t, service);
+  const token = grant('admin', [permission, manage]);
+  const csrf = newAuthToken();
+  const write = (path, method, body) => request(path, { token, method, body, csrfHeader: csrf, csrfCookie: csrf });
+  assert.equal((await write('/vendors', 'POST', { vendorName: 'Vendor without billing' })).status, 201);
+  assert.equal(Object.hasOwn(saved[0], 'billingDetails'), false);
+  const billing = { billingCycle: 'every_two_months', currency: 'GBP', amount: '101.01' };
+  assert.equal((await write('/vendors', 'POST', { vendorName: 'Vendor with billing', billingDetails: billing })).status, 201);
+  assert.deepEqual(saved[1].billingDetails, billing);
+  assert.equal((await write('/vendors/16', 'PATCH', { billingDetails: null })).status, 200);
+  assert.equal(saved[2].billingDetails, null);
+  for (const billingDetails of [true, {}, { ...billing, billingCycle: 'one_time' }, { ...billing, currency: 'Other' },
+    { ...billing, currency: 'ZZZ' }, { ...billing, amount: '' }, { ...billing, amount: -1 },
+    { ...billing, amount: '1.001' }, { ...billing, amount: '1000000000000' },
+    { ...billing, monthlyEquivalentCost: '50.51' }]) {
+    await expectError(await write('/vendors', 'POST', { vendorName: 'Invalid billing', billingDetails }), 400, 'INVALID_VENDOR');
+    await expectError(await write('/vendors/16', 'PATCH', { billingDetails }), 400, 'INVALID_VENDOR');
+  }
+  assert.equal(saved.length, 3);
 });

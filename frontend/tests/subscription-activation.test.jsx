@@ -756,7 +756,7 @@ it('prefills active terms and pricing and submits edits through the approval API
     expect(patch).not.toHaveBeenCalled();
     expect(post).toHaveBeenCalledExactlyOnceWith('/subscriptions/42/amendment', expect.objectContaining({
         revision: item.revision, licenseTypeId: 5, purchasedQuantity: 6, planName: 'Revised plan',
-        billingCycle: 'yearly', currency: 'USD', unitPrice: '12.00', verified: true, autoRenewal: true,
+        billingCycle: 'yearly', currency: 'USD', unitPrice: '12.00', verified: true,
     }), { headers: { 'X-CSRF-Token': 'purchase-csrf' } });
 });
 
@@ -793,4 +793,73 @@ it('saves an incomplete Domain Draft from the compact form', async () => {
     }), { headers: { 'X-CSRF-Token': 'purchase-csrf' } });
     expect(get.mock.calls.some(([path]) => path === '/licenses/types')).toBe(false);
     expect(post).not.toHaveBeenCalled();
+});
+
+it.each(['per_seat', 'fixed'])('edits %s pricing through approval and retains the saved quantity', async pricingModel => {
+    const browser = userEvent.setup();
+    const item = { ...draft, status: 'active', planName: 'Existing plan', endDate: '2099-12-31', renewalDate: '2099-12-28' };
+    vi.spyOn(apiClient, 'get').mockImplementation(async path => {
+        if (path === '/subscriptions/42') return { data: { item, actions: { edit: true } } };
+        if (path === '/subscriptions/42/amendment') return { data: { available: true, effectiveFrom: '2026-12-16',
+            licenseTypeId: 5, pricingModel, purchasedQuantity: 4, currency: 'INR',
+            [pricingModel === 'fixed' ? 'fixedPrice' : 'unitPrice']: pricingModel === 'fixed' ? '10000.00' : '2500.00',
+            occupiedQuantity: 2, minimumQuantity: 3 } };
+        if (path === '/licenses/types') return { data: { items: [...licenseTypes, { id: 9, name: 'Device license', status: 'active' }] } };
+        if (path === '/auth/csrf') return { data: { csrfToken: 'purchase-csrf' } };
+        throw new Error('Unexpected request ' + path);
+    });
+    const post = vi.spyOn(apiClient, 'post').mockResolvedValue({ data: { item: { id: '11', status: 'pending' } } });
+    render(<MemoryRouter><SubscriptionEditor record={item} workspace="admin"
+        onClose={vi.fn()} onSaved={vi.fn()} handleSessionError={() => false}/></MemoryRouter>);
+    const dialog = within(await screen.findByRole('dialog', { name: 'Edit Subscription' }));
+    await browser.click(await dialog.findByRole('button', { name: 'Edit contract and pricing' }));
+    await dialog.findByRole('option', { name: 'Device license' });
+    expect(dialog.getByLabelText('Saved term start date (UTC)')).toHaveValue(item.startDate);
+    expect(dialog.getByLabelText('Saved term start date (UTC)')).toHaveAttribute('readonly');
+    const to = pricingModel === 'fixed' ? 'per_seat' : 'fixed';
+    await browser.selectOptions(dialog.getByLabelText('Pricing model'), to);
+    fireEvent.change(dialog.getByLabelText(to === 'fixed' ? 'Fixed price for the billing cycle' : 'Unit price'),
+        { target: { value: to === 'fixed' ? '12000.00' : '3000.00' } });
+    expect(dialog.getByLabelText('Purchased quantity')).toHaveValue(4);
+    await browser.type(dialog.getByLabelText('Amendment reason'), 'Changed contract model');
+    await browser.click(dialog.getByRole('checkbox', { name: /I verified the purchase details/ }));
+    await browser.selectOptions(dialog.getByLabelText('License type'), '9');
+    await browser.click(dialog.getByRole('button', { name: 'Submit contract changes for approval' }));
+    expect(await dialog.findByRole('alert')).toHaveTextContent('Release all assigned and reserved seats');
+    expect(post).not.toHaveBeenCalled();
+    await browser.selectOptions(dialog.getByLabelText('License type'), '5');
+    await browser.click(dialog.getByRole('button', { name: 'Submit contract changes for approval' }));
+    await vi.waitFor(() => expect(post).toHaveBeenCalledOnce());
+    expect(post.mock.calls[0][1]).toMatchObject({
+        pricingModel: to, purchasedQuantity: 4, licenseTypeId: 5, currency: 'INR',
+        [to === 'fixed' ? 'fixedPrice' : 'unitPrice']: to === 'fixed' ? '12000.00' : '3000.00',
+    });
+    expect(post.mock.calls[0][1]).not.toHaveProperty(to === 'fixed' ? 'unitPrice' : 'fixedPrice');
+    expect(post.mock.calls[0][1]).not.toHaveProperty('startDate');
+    expect(post.mock.calls[0][1]).not.toHaveProperty('autoRenewal');
+});
+
+it.each(['draft', 'active'])('uses scoped owner choices in the %s editor and keeps the saved owner initially', async status => {
+    const browser = userEvent.setup();
+    const item = { ...draft, status, scopeType: 'department', scopeId: 11, departmentId: 11, departmentName: 'Operations' };
+    const catalogs = vi.fn(async () => ({ data: { items: [
+        { id: 19, fullName: 'Scoped replacement', departmentId: 11 },
+    ], pagination: { page: 1, hasNext: false } } }));
+    vi.spyOn(apiClient, 'get').mockImplementation(async (path, options) => {
+        if (path === '/subscriptions/42') return { data: { item, actions: { edit: true } } };
+        if (path === '/subscriptions/catalog') return catalogs(options.params);
+        throw new Error('Unexpected request ' + path);
+    });
+    render(<MemoryRouter><SubscriptionEditor record={item} workspace="admin"
+        onClose={vi.fn()} onSaved={vi.fn()} handleSessionError={() => false}/></MemoryRouter>);
+    const dialog = within(await screen.findByRole('dialog', { name: 'Edit Subscription' }));
+    const owner = await dialog.findByRole('combobox', { name: 'Subscription owner' });
+    expect(owner).toHaveValue('Subscription owner');
+    await browser.click(owner);
+    await browser.click(await dialog.findByRole('option', { name: 'Scoped replacement' }));
+    expect(catalogs).toHaveBeenCalledWith(expect.objectContaining({ kind: 'owners', scopeType: 'department', scopeId: '11' }));
+    await browser.selectOptions(dialog.getByLabelText('Organizational scope'), 'organization');
+    expect(dialog.getByRole('combobox', { name: 'Subscription owner' })).toHaveValue('Scoped replacement');
+    await browser.selectOptions(dialog.getByLabelText('Organizational scope'), 'unassigned');
+    expect(dialog.getByRole('combobox', { name: 'Subscription owner' })).toHaveValue('');
 });

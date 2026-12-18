@@ -3,6 +3,7 @@
 const { AuthError } = require('../auth/auth.service.js');
 const { readPortfolioFilters } = require('../dashboard/portfolio-filters.js');
 const { DOMAIN_CATEGORY_NAME, createCatalogRepository } = require('./catalog.repository.js');
+const { vendorBillingCycles, vendorBillingCurrencies } = require('./vendor-billing.js');
 
 const conflicts = {
   VENDOR_DUPLICATE: 'A vendor with that name or code already exists.',
@@ -108,8 +109,22 @@ function gstNumber(value) {
   return number;
 }
 
+function readBillingDetails(value) {
+  if (value === null) return null;
+  fields(value, ['billingCycle', 'currency', 'amount'], invalid, 'billing');
+  const { billingCycle, currency, amount } = value;
+  if (typeof billingCycle !== 'string' || !Object.hasOwn(vendorBillingCycles, billingCycle)) {
+    throw invalid('Choose a billing cycle.');
+  }
+  if (!vendorBillingCurrencies.has(currency)) throw invalid('Choose a billing currency.');
+  if (typeof amount !== 'string' || !/^\d{1,12}(?:\.\d{1,2})?$/u.test(amount)) {
+    throw invalid('Enter a billing amount with up to 12 whole digits and 2 decimal places.');
+  }
+  return { billingCycle, currency, amount };
+}
+
 function vendorDetails(body, updating = false) {
-  const allowed = ['vendorName', 'vendorCode', 'vendorCategory', 'website', 'address', 'gstNumber', 'notes', 'status', 'contact'];
+  const allowed = ['vendorName', 'vendorCode', 'vendorCategory', 'website', 'address', 'gstNumber', 'notes', 'status', 'contact', 'billingDetails'];
   if (updating) allowed.push('reason');
   fields(body, allowed);
   const vendor = {};
@@ -124,8 +139,9 @@ function vendorDetails(body, updating = false) {
   const reason = Object.hasOwn(body, 'reason') ? text(body.reason, 'Status change reason', 255, true) : undefined;
   if (reason !== undefined && vendor.status === undefined) throw invalid('Choose a status for the change reason.');
   const contact = Object.hasOwn(body, 'contact') ? contactDetails(body.contact, updating) : undefined;
-  if (!Object.keys(vendor).length && !contact) throw invalid('Enter vendor details to save.');
-  return { vendor, contact, ...(reason !== undefined && { reason }) };
+  const billingDetails = Object.hasOwn(body, 'billingDetails') ? readBillingDetails(body.billingDetails) : undefined;
+  if (!Object.keys(vendor).length && !contact && billingDetails === undefined) throw invalid('Enter vendor details to save.');
+  return { vendor, contact, ...(reason !== undefined && { reason }), ...(billingDetails !== undefined && { billingDetails }) };
 }
 
 function statusValue(value, invalidInput) {

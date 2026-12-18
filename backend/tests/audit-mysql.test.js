@@ -369,6 +369,37 @@ test('isolated MySQL central audit writes are redacted, filterable and append-on
     assert.deepEqual(draftAfter, { subscriptionName: 'Audited draft renamed' });
     await assert.rejects(db('audit_logs').where({ id: userEvent }).update({ remarks: 'tamper' }), /immutable/i);
     await assert.rejects(db('audit_logs').where({ id: systemEvent }).del(), /immutable/i);
+
+    assert.equal((await catalog.getVendor(vendor.id)).billingDetails, null);
+    const direct = await catalog.createVendor({ vendorName: 'Vendor with direct billing',
+      billingDetails: { billingCycle: 'monthly', currency: 'INR', amount: '101.01' } }, actor);
+    assert.deepEqual(direct.billingDetails, { billingCycle: 'monthly', currency: 'INR', amount: '101.01',
+      monthlyEquivalentCost: '101.01', annualizedRecurringCost: '1212.12' });
+    assert.deepEqual((await catalog.listVendors({})).find(item => item.id === direct.id).directMonthlyCost,
+      { currency: 'INR', amount: '101.01' });
+    for (const [billingCycle, currency, monthlyEquivalentCost, annualizedRecurringCost] of [
+      ['every_two_months', 'USD', '50.51', '606.12'], ['quarterly', 'GBP', '33.67', '404.04'],
+      ['half_yearly', 'EUR', '16.84', '202.08'], ['yearly', 'JPY', '8.42', '101.04'],
+    ]) {
+      const billingDetails = { billingCycle, currency, amount: '101.01' };
+      const updated = await catalog.updateVendor(direct.id, { billingDetails }, actor);
+      assert.deepEqual(updated.billingDetails, { ...billingDetails, monthlyEquivalentCost, annualizedRecurringCost });
+      await catalog.updateVendor(direct.id, { billingDetails }, actor);
+    }
+    await catalog.updateVendor(direct.id, { billingDetails: null }, actor);
+    assert.equal((await catalog.getVendor(direct.id)).billingDetails, null);
+    const periods = await db('vendor_billing_periods').where('vendor_id', direct.id).orderBy('effective_from')
+      .select('id', 'currency', 'amount', 'changed_by', db.raw("DATE_FORMAT(effective_from, '%Y-%m-%d %H:%i:%s.%f') AS starts"),
+        db.raw("DATE_FORMAT(effective_to, '%Y-%m-%d %H:%i:%s.%f') AS ends"));
+    assert.deepEqual(periods.map(row => row.currency), ['INR', 'USD', 'GBP', 'EUR', 'JPY']);
+    assert.ok(periods.every((row, index) => row.amount === '101.01' && Number(row.changed_by) === Number(userId)
+      && row.starts < row.ends && (index === 0 || row.starts === periods[index - 1].ends)));
+    await assert.rejects(db('vendor_billing_periods').where('id', periods[0].id).update({ amount: '1.00' }), /immutable/i);
+    await assert.rejects(db('vendor_billing_periods').where('id', periods[0].id).del(), /cannot be deleted/i);
+    const billingAudits = await db('audit_logs').where({ module: 'vendors', record_id: direct.id }).orderBy('id');
+    assert.deepEqual(billingAudits.map(row => catalogValues(row, 'new_values').billingDetails?.currency ?? null),
+      ['INR', 'USD', 'GBP', 'EUR', 'JPY', null]);
+    assert.deepEqual(await snapshot(), linkedRows);
   } finally {
     await db.destroy();
     if (created) await admin.raw('DROP DATABASE ??', [schema]);
